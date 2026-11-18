@@ -65,6 +65,8 @@ function loadSection(): Sandbox {
     drawCharts: (r: MiniElement) => { for (const s of r.querySelectorAll('.chart-slot')) { (s as unknown as { _draw(): void })._draw(); } },
     chartSlot: (draw: (w: number) => { html: string; data: unknown }) => { const s = new El('div'); s.className = 'chart-slot'; (s as unknown as { _draw(): void })._draw = () => { const r = draw(400); s.innerHTML = r.html; (s as unknown as { _data: unknown })._data = r.data; }; return s; },
     niceMax: (v: number) => Math.max(1, v),
+    // Table stacking needs layout (ResizeObserver, scrollWidth), which the mini DOM has none of.
+    fitTables: () => undefined,
   };
   const code = `${line('const esc = ')}\n${line('const plural = ')}\nconst el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) { e.className = cls; } if (html !== undefined) { e.innerHTML = html; } return e; };\n${labels}\n${src.slice(frameAt, frameEnd)}\n${src.slice(start, end)}\nout_ = { renderRecovery, hbarChart, diffHtml };`;
   vm.runInNewContext(code, sandbox, { timeout: 5_000 });

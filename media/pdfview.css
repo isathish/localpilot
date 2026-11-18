@@ -25,6 +25,12 @@ body.vscode-light, body.vscode-high-contrast-light {
   --error-text: color-mix(in srgb, var(--error) 80%, #000);
 }
 body.vscode-high-contrast, body.vscode-high-contrast-light { --border: var(--vscode-contrastBorder, currentColor); --border-soft: var(--vscode-contrastBorder, currentColor); --tint: transparent; --tint-2: transparent; --brand-text: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder)); }
+/* Thin scrollbars in the theme's slider colours (WebKit pseudo-elements; scrollbar-color would switch Chromium to plain bars). */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; background-color: var(--vscode-scrollbarSlider-background, rgba(121,121,121,.4)); }
+::-webkit-scrollbar-thumb:hover { background-color: var(--vscode-scrollbarSlider-hoverBackground, rgba(100,100,100,.7)); }
+::-webkit-scrollbar-thumb:active { background-color: var(--vscode-scrollbarSlider-activeBackground, rgba(191,191,191,.4)); }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; overflow: hidden; }
 body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font-family: var(--vscode-font-family); font-size: 13px; }
@@ -145,7 +151,8 @@ body.pc-dark .pdfViewer .page { --page-bg-color: #1f1f1f; box-shadow: 0 1px 4px 
 .btn.primary { border-color: var(--vscode-button-border, transparent); background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
 .btn.primary:hover { background: var(--vscode-button-hoverBackground); }
 .menu { position: fixed; z-index: 30; min-width: 200px; padding: 4px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--bg))); color: var(--vscode-menu-foreground, var(--fg)); box-shadow: var(--shadow); }
-.menu { animation: popUp .1s ease-out; }
+.menu { animation: popUp .1s ease-out; max-width: calc(100vw - 12px); }
+.menu .ml { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @keyframes popUp { from { opacity: 0; transform: translateY(-3px); } }
 .menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 10px 5px 8px; border-radius: 4px; text-align: left; white-space: nowrap; }
 .menu .mi { flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; color: var(--muted); }
@@ -179,6 +186,8 @@ body.vscode-high-contrast .ask-sel, body.vscode-high-contrast-light .ask-sel { b
 }
 @media (max-width: 480px) { select { max-width: 74px; } .pagebox input { width: 36px; } #colors { display: none; } .bar { padding: 0 4px; } }
 @media (max-width: 360px) { #prev, #next { display: none; } }
+/* The tightest tier: Find joins the ⋯ menu (pdfview.js lists it there at the same width), so the bar never clips ⋯. */
+@media (max-width: 300px) { #findToggle { display: none; } .pagebox { margin: 0 2px; } }
 
 /* high contrast: borders instead of tints */
 body.vscode-high-contrast .bar, body.vscode-high-contrast-light .bar { border-bottom-color: var(--vscode-contrastBorder); }

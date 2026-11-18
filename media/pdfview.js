@@ -68,6 +68,7 @@
     zoomOut: '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14M5 7h4"/></svg>',
     rotate: '<svg viewBox="0 0 16 16"><path d="M12.5 7.5A4.5 4.5 0 1 1 11 4.2M11.5 2v2.5H9"/></svg>',
     rotateBack: '<svg viewBox="0 0 16 16"><path d="M3.5 7.5A4.5 4.5 0 1 0 5 4.2M4.5 2v2.5H7"/></svg>',
+    find: '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>',
     up: '<svg viewBox="0 0 16 16"><path d="m4.5 10 3.5-3.5 3.5 3.5"/></svg>',
     down: '<svg viewBox="0 0 16 16"><path d="m4.5 6 3.5 3.5 3.5-3.5"/></svg>',
     image: '<svg viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="11" height="9" rx="1.5"/><circle cx="6" cy="7" r="1.2"/><path d="M13.5 10.5l-3-3-4 4-1.5-1.5-2.5 2.5"/></svg>',
@@ -520,13 +521,14 @@
     { label: 'Sepia', checked: prefs.pageColors === 'sepia', run: () => setColors('sepia') },
   ]);
   // Toolbar buttons hidden by the narrow-width CSS (pdfview.css) move into the ⋯ menu at the same breakpoints.
-  const narrow = { s: matchMedia('(max-width: 560px)'), m: matchMedia('(max-width: 480px)'), l: matchMedia('(max-width: 360px)') };
+  const narrow = { s: matchMedia('(max-width: 560px)'), m: matchMedia('(max-width: 480px)'), l: matchMedia('(max-width: 360px)'), xs: matchMedia('(max-width: 300px)') };
   const syncMoreTitle = () => { els.more.title = narrow.s.matches ? 'More actions (rotate, colours…)' : 'More actions'; };
   narrow.s.addEventListener('change', syncMoreTitle); syncMoreTitle();
   menuButton(els.more, () => {
     const tinted = effectiveColors() === 'dark' || effectiveColors() === 'sepia';
     const page = viewer.currentPageNumber || 1;
     const hidden = [
+      ...(narrow.xs.matches ? [{ label: 'Find in document', icon: 'find', disabled: !pdfDoc, run: () => openFind() }] : []),
       ...(narrow.l.matches ? [
         { label: 'Previous page', icon: 'up', disabled: !pdfDoc || page <= 1, run: () => viewer.previousPage() },
         { label: 'Next page', icon: 'down', disabled: !pdfDoc || page >= viewer.pagesCount, run: () => viewer.nextPage() },

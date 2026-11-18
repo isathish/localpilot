@@ -26,6 +26,12 @@ body.vscode-light, body.vscode-high-contrast-light {
   --warn-text: color-mix(in srgb, var(--warn) 64%, #000);
   --error-text: color-mix(in srgb, var(--error) 80%, #000);
 }
+/* Thin scrollbars in the theme's slider colours (WebKit pseudo-elements; scrollbar-color would switch Chromium to plain bars). */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; background-color: var(--vscode-scrollbarSlider-background, rgba(121,121,121,.4)); }
+::-webkit-scrollbar-thumb:hover { background-color: var(--vscode-scrollbarSlider-hoverBackground, rgba(100,100,100,.7)); }
+::-webkit-scrollbar-thumb:active { background-color: var(--vscode-scrollbarSlider-activeBackground, rgba(191,191,191,.4)); }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font-family: var(--vscode-font-family); font-size: 13px; }
@@ -215,6 +221,7 @@ body.wrap-code .md pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .pop .linkish { margin-left: auto; padding: 2px 4px; color: var(--vscode-textLink-foreground, var(--fg)); border-radius: var(--radius-sm); }
 .pop .linkish:hover { color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground, var(--fg))); text-decoration: underline; }
 .pop.menu { min-width: 160px; display: flex; flex-direction: column; }
+.pop { max-width: calc(100vw - 12px); }
 .pop.menu button { display: flex; align-items: center; gap: 8px; text-align: left; padding: 5px 10px 5px 8px; border-radius: 4px; white-space: nowrap; }
 .pop.menu button > span { flex: 1 1 auto; }
 .pop.menu button svg { color: var(--muted); }

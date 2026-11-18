@@ -20,7 +20,7 @@ function load(): { codePath: (info: string, prev?: string, first?: string) => st
     assert.ok(l, `${prefix} not found in media/chat.js`);
     return l;
   };
-  const sandbox: Record<string, unknown> = { I: { apply: '<svg></svg>', plus: '<svg></svg>', copy: '<svg></svg>', insert: '<svg></svg>' }, highlight: (c: string) => c, normLang: (l: string) => l || 'text', langForPath: () => '' };
+  const sandbox: Record<string, unknown> = { I: { apply: '<svg></svg>', plus: '<svg></svg>', copy: '<svg></svg>', insert: '<svg></svg>', wrap: '<svg></svg>' }, highlight: (c: string) => c, normLang: (l: string) => l || 'text', langForPath: () => '' };
   vm.runInNewContext(`${line('const esc = ')}\n${cut('  /** A file path standing alone on the line before a fence', '  /** `NNN | text` lines')}\nout_ = { codePath, codeBlock, codeApplyButton };`, sandbox, { timeout: 5_000 });
   return sandbox.out_ as ReturnType<typeof load>;
 }
@@ -70,5 +70,19 @@ suite('Chat code blocks: target file and Apply / Create', () => {
     codeApplyButton(block, true);
     assert.strictEqual(b.dataset.code, 'apply');
     assert.strictEqual(b.textContent, 'Apply');
+  });
+
+  test('every block has a labelled Wrap toggle in its head that starts pressed (soft wrap)', () => {
+    const { codeBlock } = load();
+    const doc = miniDocument();
+    const host = doc.body.appendChild(doc.createElement('div'));
+    host.innerHTML = codeBlock('x = 1', 'python') + codeBlock('const a = 1;', 'ts src/a.ts');
+    const toggles = host.querySelectorAll('.code-head [data-wrap]');
+    assert.strictEqual(toggles.length, 2);
+    for (const t of toggles) {
+      assert.strictEqual(t.getAttribute('aria-pressed'), 'true');
+      assert.strictEqual(t.getAttribute('aria-label'), 'Wrap long lines');
+      assert.ok(t.title, 'the toggle explains itself in its tooltip');
+    }
   });
 });

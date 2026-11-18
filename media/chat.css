@@ -49,6 +49,20 @@
   --ease-out: cubic-bezier(.2, .8, .2, 1);
   --dur-fast: 120ms; --dur: 180ms; --dur-panel: 250ms;
 }
+/* Responsive scheme (1.12): one set of width breakpoints for every surface, always as container queries on the surface's own
+   width: `app` (#app, the whole view: tab bar, toasts, menus), `messages` (the transcript), the composer and #approvals
+   (unnamed, their own width, about 24 px less than the view), `cpage` (continuity pages), `sheet`, `bgruns`, `offline`.
+     max 260   tiniest: secondary pickers and meters go, model picker becomes its icon
+     max 300   icon-only rows: code / message / card actions keep only their icons
+     max 340   labels shorten (.long -> .short), composer drops its rarer buttons into the ... menu
+     max 380   page and row actions become icons; one-line meta (speed, model tag) gives way
+     max 420   secondary labels go (Copy, Detach, Wrap); per-row tags drop
+     max 480   approvals and side-by-side compare switch to their compact form
+     max 560   tables become stacked cards; two-line agent rows; tertiary text (why, tokens) drops
+     min 800   editor-tab width: centred reading column, two-pane navigator
+   At every tier a control is either icon + label or icon-only with title / aria-label, never cut mid-word or wrapped onto
+   a line of its own. Nothing scrolls sideways: text wraps (overflow-wrap: anywhere) or truncates with an ellipsis and keeps
+   the full value in its title; code soft-wraps unless its block's Wrap toggle is off. */
 /* Appearance (localpilot.appearance.*, set on <body> by chatViewProvider.ts and live by the 'appearance' message).
    Text size: one scale factor that every font size multiplies (the fixed px sizes too), so code blocks follow it.
    Density: the spacing every surface draws from; compact only changes these tokens, never individual rules.
@@ -73,7 +87,7 @@ body[data-density="compact"] { --lh: 1.42; --gutter: 10px; --turn-y: 3px; --row-
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
 body { background: var(--bg); color: var(--fg); font-family: var(--vscode-font-family); font-size: var(--fs); line-height: var(--lh); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
-#app { display: flex; flex-direction: column; height: 100vh; min-width: 0; position: relative; overflow-x: clip; }
+#app { display: flex; flex-direction: column; height: 100vh; min-width: 0; position: relative; overflow-x: clip; container: app / inline-size; }
 .hidden { display: none !important; }
 .spacer { flex: 1 1 0; min-width: 0; }
 button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; padding: 0; }
@@ -123,7 +137,18 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .tab.loading .t { color: var(--fg); }
 .tab.loading .ind { opacity: .45; }
 /* Close / stop is a sibling button laid over the tab's right end, so it is reachable by keyboard. */
-.tabw { position: relative; display: inline-flex; flex: 0 0 auto; min-width: 0; }
+/* Tabs share the strip evenly before it ever scrolls. Each tab is a small container: when its share gets narrow the
+   title gives way and the tab shows its icon only (state or mode; the title stays in the tooltip and aria-label), the
+   open chat keeps a readable width. The strip scrolls only when even icons do not fit, with the faded edges above. */
+.tabw { position: relative; display: inline-flex; flex: 1 1 150px; min-width: 34px; max-width: 170px; container: tab / inline-size; }
+.tabw:has(> .tab.active) { flex: 0 0 clamp(92px, 42%, 170px); }
+.tabw > .tab { flex: 1 1 auto; min-width: 0; max-width: none; }
+@container tab (max-width: 66px) {
+  .tabw > .tab { justify-content: center; padding: 0 6px !important; gap: 0; }
+  .tabw > .tab .t { display: none; }
+  .tabw > .tab + .close:not(.confirm) { display: none; }
+}
+.tabw > .tab:not(.active):not(.selected) { padding-right: 8px; } .tabw:is(:hover, :focus-within) > .tab, .tabw:has(> .close.confirm) > .tab { padding-right: 26px; }
 .tabw > .tab { padding-right: 26px; }
 .tabs .close { position: absolute; top: 4px; right: 4px; display: inline-grid; place-items: center; min-width: 18px; height: 18px; border-radius: 4px; color: var(--muted); opacity: 0; transition: opacity .12s, background .12s; }
 .tabs .close svg { width: 11px; height: 11px; }
@@ -141,7 +166,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .tabbar .ib { width: 24px; height: 24px; }
 .tabbar .ib.badge { position: relative; }
 .tabbar .ib.badge[data-n]:not([data-n="0"])::after { content: attr(data-n); position: absolute; top: -1px; right: -1px; min-width: 13px; height: 13px; padding: 0 3px; border-radius: 7px; background: var(--brand); color: var(--brand-ink); font-size: calc(9px * var(--fs-scale, 1)); line-height: 13px; text-align: center; font-weight: 700; }
-@media (max-width: 300px) { .tab { max-width: 120px; } }
+@container app (max-width: 300px) { .tabw { max-width: 120px; } }
 
 /* agents working in other tabs */
 .bgruns { display: flex; flex-direction: column; gap: 1px; padding: 3px 8px; border-bottom: 1px solid var(--border-soft); background: color-mix(in srgb, var(--brand) 5%, transparent); flex: none; container: bgruns / inline-size; }
@@ -451,7 +476,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 /* "Edited by you": the user changed the agent's version in the diff before deciding. It gives way first when the head is tight. */
 .card-head .rtag.byyou { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .card-head .rtag.byyou.pending::before { content: "✎ "; }
-@container messages (max-width: 360px) { .card-head .rtag .w, .card-head .rtag .by { display: none; } .card-head .rtag.byyou:not(.pending)::after { content: "✎"; } .card-head .rtag.byyou.pending::before { content: "✎"; } }
+@container messages (max-width: 380px) { .card-head .rtag .w, .card-head .rtag .by { display: none; } .card-head .rtag.byyou:not(.pending)::after { content: "✎"; } .card-head .rtag.byyou.pending::before { content: "✎"; } }
 .card.running .card-head .ico { color: var(--brand-text); } .card.running .card-head .ico svg { animation: spin 1s linear infinite; }
 .card.error .card-head { color: var(--error-text); }
 .card .diff { font-family: var(--mono); font-size: calc(11.5px * var(--fs-scale, 1)); line-height: 1.5; overflow: auto; max-height: 360px; }
@@ -538,9 +563,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .approval .head .kind + .cp { margin-left: 0; }
 .approval .head .cp svg { color: inherit; width: 13px; height: 13px; }
 /* Labels shorten first; the Y / N / A key hints stay at every width. */
-@container (max-width: 460px) { .approval .actions .btn .long { display: none; } .approval .actions .btn .short { display: inline; } }
+@container (max-width: 480px) { .approval .actions .btn .long { display: none; } .approval .actions .btn .short { display: inline; } }
 @container (max-width: 420px) { .approval .actions:has(.split:not(.solo), [data-a="edit"]) .sec { flex-basis: 100%; } .approval .actions .sec { margin-left: -6px; } }
-@container (max-width: 330px) { .approval .head .kind { display: none; } }
+@container (max-width: 340px) { .approval .head .kind { display: none; } }
 
 /* composer */
 .approval.question { border-color: color-mix(in srgb, var(--brand) 35%, var(--border-soft)); }
@@ -688,7 +713,7 @@ body.running #tasksMeter i { background: var(--brand); }
 /* The count is what the head is for: it keeps room before the buttons give up their labels. */
 #changesToggle { min-width: min(10.5em, 45%); }
 /* Clear reviewed keeps its word: it is alone in the head by then, and a bare ✕ would read as "close the panel". */
-@container (max-width: 520px) { #changes .panel-head .btn:not(.primary):not([data-a="clearReviewed"]) .long { display: none; } #changes .panel-head .btn:not(.primary):not([data-a="clearReviewed"]) { padding: 0 7px; } }
+@container (max-width: 560px) { #changes .panel-head .btn:not(.primary):not([data-a="clearReviewed"]) .long { display: none; } #changes .panel-head .btn:not(.primary):not([data-a="clearReviewed"]) { padding: 0 7px; } }
 #changes .panel-head [data-a="clearReviewed"] .long { display: inline; }
 @container (max-width: 300px) { #changes .panel-head [data-a="reviewAll"] { display: none; } }
 /* Narrow: the per-row Accept / Reject keep only their icons (labelled for screen readers), and the meter moves under the
@@ -761,7 +786,7 @@ body.running #tasksMeter i { background: var(--brand); }
 .usage { display: inline-flex; align-items: center; gap: 6px; height: var(--ctl-h); padding: 0 4px; font-size: var(--fs-xs); color: var(--muted); flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
 .usage.hidden, .usage .hidden { display: none; }
 .usage .cost { padding: 0 5px; border-radius: 6px; background: var(--tint-2); color: var(--fg); }
-@container (max-width: 520px) { .usage .tok { display: none; } }
+@container (max-width: 560px) { .usage .tok { display: none; } }
 @container (max-width: 340px) { .usage { display: none; } }
 .send { display: inline-grid; place-items: center; width: calc(var(--ctl-h) + 2px); height: calc(var(--ctl-h) + 2px); border-radius: var(--radius-ctl); background: var(--accent); color: var(--accent-fg); flex: none; margin-left: 4px; transition: opacity .12s, background .12s; }
 .send:hover { background: var(--accent-hover); } .send:disabled { opacity: .35; cursor: default; }
@@ -805,7 +830,7 @@ body.running #tasksMeter i { background: var(--brand); }
 .stickyuser:hover .go, .stickyuser:focus-visible .go { opacity: 1; color: var(--fg); }
 .stickyuser:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
 .stickyuser.hidden { display: none; }
-@media (max-width: 260px) { .stickyuser .lead span, .stickyuser .go { display: none; } }
+@container app (max-width: 260px) { .stickyuser .lead span, .stickyuser .go { display: none; } }
 body:is(.vscode-high-contrast, .vscode-high-contrast-light) .stickyuser { box-shadow: none; border-color: var(--vscode-contrastBorder, var(--border)); }
 /* Paused indicators in tabs and the background strip. */
 .pausedind { display: inline-grid; place-items: center; color: var(--brand-text); } .pausedind svg { width: 11px; height: 11px; stroke-width: 2.2; }
@@ -959,7 +984,7 @@ body.vscode-high-contrast .hist-filter .fchipb.on, body.vscode-high-contrast-lig
 .hist-foot .hist-acts { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .hist-foot .hist-acts.tidy { margin-left: auto; }
 .hist-foot .hist-acts.tidy .lbl { display: none; }
-@container (min-width: 320px) { .hist-foot .hist-acts.tidy .lbl { display: inline; } }
+@container (min-width: 341px) { .hist-foot .hist-acts.tidy .lbl { display: inline; } }
 .hist-foot button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 7px; border-radius: var(--radius-sm); font-size: calc(11px * var(--fs-scale, 1)); color: var(--muted); white-space: nowrap; }
 .hist-foot button:hover:not(:disabled) { background: var(--tint-2); color: var(--fg); }
 .hist-foot button:disabled { opacity: .45; cursor: default; }
@@ -980,7 +1005,7 @@ body.vscode-high-contrast .hist-filter .fchipb.on, body.vscode-high-contrast-lig
 .toast .ti { display: inline-grid; place-items: center; flex: none; height: 20px; margin-left: -2px; } .toast .ti svg { width: 14px; height: 14px; }
 .toast.warn .ti { color: var(--warn-text); } .toast.error .ti { color: var(--error-text); }
 /* A sidebar gives the message the width: the action wraps under it, right-aligned, instead of squeezing it to an ellipsis. */
-@media (max-width: 360px) { .toast { flex-wrap: wrap; row-gap: 2px; } .toast .tt { flex: 1 1 calc(100% - 64px); } .toast .ta { order: 3; margin-left: auto; } }
+@container app (max-width: 380px) { .toast { flex-wrap: wrap; row-gap: 2px; } .toast .tt { flex: 1 1 calc(100% - 64px); } .toast .ta { order: 3; margin-left: auto; } }
 .toast.error { border-color: color-mix(in srgb, var(--error) 60%, transparent); }
 .toast.warn { border-color: color-mix(in srgb, var(--warn) 60%, transparent); }
 .toast .tt { min-width: 0; padding-top: 2px; white-space: normal; overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
@@ -989,7 +1014,7 @@ body.vscode-high-contrast .hist-filter .fchipb.on, body.vscode-high-contrast-lig
 .toast .tx { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-sm); color: var(--muted); font-size: calc(15px * var(--fs-scale, 1)); line-height: 1; }
 .toast .tx:hover { background: var(--tint-2); color: var(--fg); }
 
-@media (max-width: 300px) {
+@container app (max-width: 300px) {
   .turn { padding-left: 10px; padding-right: 10px; }
 }
 /* Composer adapts to its own width: labels collapse to icons as space shrinks. */
@@ -1007,7 +1032,7 @@ body.vscode-high-contrast .hist-filter .fchipb.on, body.vscode-high-contrast-lig
 }
 /* Narrow transcript: file names matter more than their language badges. */
 @container messages (max-width: 420px) { .step .fchip .lang { display: none; } }
-@container (max-width: 330px) { .pick.mode .lbl { display: none; } }
+@container (max-width: 340px) { .pick.mode .lbl { display: none; } }
 @container (max-width: 340px) {
   .pick.model { max-width: 120px; }
   #btnImage { display: none; }
@@ -1023,7 +1048,7 @@ body.vscode-high-contrast .hist-filter .fchipb.on, body.vscode-high-contrast-lig
 /* 300–360 px: Skills, Rules and Improve prompt move into the ⋯ menu, and the model picker takes the freed room with its
    short name (no provider prefix or :tag). The context ring and Send stay. */
 .ib.narrow-only { display: none; }
-@container (max-width: 360px) {
+@container (max-width: 380px) {
   .pick.skills, #btnRules, #btnImprove { display: none; }
   #btnComposerMore { display: inline-grid; }
   .pick.mode .chev { display: none; }
@@ -1032,15 +1057,15 @@ body.vscode-high-contrast .hist-filter .fchipb.on, body.vscode-high-contrast-lig
 @container (max-width: 260px) { .pick.model { flex: none; min-width: 0; } }
 /* The row never overflows the composer: the thinking picker keeps only its bulb, the model name gives way first, and
    while a run is going (Pause + Stop) the context ring steps aside below 320 px. */
-@container (max-width: 360px) {
+@container (max-width: 380px) {
   .pick.think { padding: 0 5px; } .pick.think .chev { display: none; }
   .pick.model { min-width: 56px; }
   .send { margin-left: 2px; }
 }
-@container (max-width: 320px) { #box:has(#btnStop:not(.hidden)) .ctx { display: none; } }
+@container (max-width: 340px) { #box:has(#btnStop:not(.hidden)) .ctx { display: none; } }
 #box .row { min-width: 0; }
 /* Wide hosts (editor tab, a wide Panel): scroll areas stay full width so scrollbars sit at the window edge; the content is centred at a readable measure. */
-@media (min-width: 900px) {
+@container app (min-width: 800px) {
   #messages { padding-inline: max(0px, calc((100% - 884px) / 2)); }
   #composer { padding-inline: max(12px, calc((100% - 860px) / 2)); }
   .tabbar { padding-inline: max(6px, calc((100% - 872px) / 2)); }
@@ -1066,7 +1091,7 @@ body.vscode-high-contrast .hist-filter .fchipb.on, body.vscode-high-contrast-lig
   .approval .sess, .approval pre { grid-column: 1 / -1; }
   .approval pre { max-height: 4.6em; padding-block: 4px; border-bottom: none; }
   /* Too narrow for one row: unfold back to the stacked card. */
-  @container (max-width: 360px) { .approval { display: block; } }
+  @container (max-width: 380px) { .approval { display: block; } }
 }
 @media (max-height: 360px) {
   .bgruns { display: none; }
@@ -1097,7 +1122,7 @@ body.vscode-high-contrast .hist-filter .fchipb.on, body.vscode-high-contrast-lig
 .code-head .lang .fn { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Narrowest: Apply / Create keep their icon and tooltip so the file name keeps the room. */
 @container messages (max-width: 420px) { .code-head:has(.fn) .meta, .code-head:has(.fn) [data-code="copy"] span { display: none; } }
-@container messages (max-width: 280px) { .code-head [data-code="apply"] span, .code-head [data-code="create"] span { display: none; } }
+@container messages (max-width: 300px) { .code-head [data-code="apply"] span, .code-head [data-code="create"] span { display: none; } }
 .code pre { tab-size: 4; }
 .code pre code { font-variant-ligatures: none; }
 
@@ -1267,9 +1292,9 @@ pre.numbered .t { padding-right: 14px; }
 /* The turn's usage ("1.2k↑ 340↓ · $0.004") goes first, at a wider width than the speed; its tooltip keeps the detail. */
 .afoot .info .tuse { font-variant-numeric: tabular-nums; white-space: nowrap; }
 @container messages (max-width: 480px) { .afoot .info .tuse, .afoot .info i:has(+ .tuse) { display: none; } }
-@container messages (max-width: 400px) { .afoot .info .spd, .afoot .info .spd + i, .afoot .info i:has(+ .spd) { display: none; } }
+@container messages (max-width: 420px) { .afoot .info .spd, .afoot .info .spd + i, .afoot .info i:has(+ .spd) { display: none; } }
 @container messages (max-width: 340px) { .afoot .mdl { max-width: 140px; } .afoot .acts [data-act="viewChangesDiff"] { display: none; } }
-@container messages (max-width: 320px) { .afoot .info .mtag { display: none; } }
+@container messages (max-width: 340px) { .afoot .info .mtag { display: none; } }
 @media (hover: none) { .afoot .acts > button:not(.chg), .turn.assistant:not(:last-child) .afoot .acts > button:not(.chg) { opacity: 1; } }
 /* Copied: the button itself confirms. */
 button.copied, button.copied:hover { color: var(--ok-text) !important; }
@@ -1415,7 +1440,7 @@ body.vscode-light pre.numbered .n { opacity: 1; }
 .taskhead .th-text:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
 .taskhead .th-text code { font-family: var(--mono); font-size: .88em; background: var(--tint-2); padding: 1px 4px; border-radius: 4px; }
 .taskhead .path-link { color: var(--link); cursor: pointer; }
-@media (max-width: 340px) { .taskhead .badge { display: none; } }
+@container app (max-width: 340px) { .taskhead .badge { display: none; } }
 
 /* Context ring (U3): hover breakdown and the compact confirmation. */
 .ctx[aria-disabled="true"] { opacity: .55; cursor: default; }
@@ -1572,7 +1597,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) :is(.meter i, .ctxca
 /* Outcome badge at the start of the answer footer. */
 .afoot .info .outcome { flex: none; padding: 0 6px; border-radius: 9px; line-height: 16px; border: 1px solid currentColor; overflow: visible; }
 .afoot .outcome.ok { color: var(--ok-text); } .afoot .outcome.warn { color: var(--warn-text); } .afoot .outcome.bad { color: var(--error-text); }
-@container messages (max-width: 360px) {
+@container messages (max-width: 380px) {
   .rec { padding: 6px 8px; }
   .rec-stepper li + li::before { margin: 0 3px; }
   .rec-acts .btn { flex: 1 1 auto; }
@@ -1603,7 +1628,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .rec { border-top-co
 .modecard .mc-chev { display: inline-grid; place-items: center; flex: none; color: var(--muted); } .modecard .mc-chev svg { width: 12px; height: 12px; }
 @container messages (max-width: 340px) { .modecard .mc-tag { display: none; } }
 /* A sidebar keeps its height for the starters: the mark goes first, and on short panels as well. */
-@container messages (max-width: 360px) { .empty .hero .mark { display: none; } }
+@container messages (max-width: 380px) { .empty .hero .mark { display: none; } }
 @media (max-height: 640px) { .empty .hero .mark { display: none; } }
 .empty .link, .ctx-strip .link { padding: 0; font-size: inherit; color: var(--link); text-align: left; }
 .empty .link:hover, .ctx-strip .link:hover { text-decoration: underline; }
@@ -1629,7 +1654,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .rec { border-top-co
 .empty .sgroup + .sgroup { margin-top: var(--space-3); }
 .empty .sgroup + .recent { margin-top: var(--space-4); }
 /* Four starters: a list in a narrow panel, a 2 × 2 grid once there is room. */
-@container messages (min-width: 420px) { .empty .starters .suggestions { grid-template-columns: 1fr 1fr; column-gap: 6px; } }
+@container messages (min-width: 421px) { .empty .starters .suggestions { grid-template-columns: 1fr 1fr; column-gap: 6px; } }
 /* The error count is information, not a mode name: it stays in a narrow panel, in the warning colour. */
 @container messages (max-width: 340px) { .suggestion .mode.count { display: inline; } }
 .suggestion .mode.count { color: var(--warn-text); }
@@ -1660,15 +1685,15 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .rec { border-top-co
 @container (max-width: 260px) { .pick.model .lbl { display: none; } }
 /* The model chip keeps a readable name: below 520 px the thinking and skills pickers give up their labels before it shrinks. */
 .pick.model { min-width: 72px; }
-@container (max-width: 520px) { .pick.think .lbl, .pick.skills .lbl, .pick.think .chev, .pick.skills .chev, .ctx .txt { display: none; } .pick.think, .pick.skills { padding: 0 6px; } }
-@container (max-width: 360px) { .pick.model .prov { display: none; } }
+@container (max-width: 560px) { .pick.think .lbl, .pick.skills .lbl, .pick.think .chev, .pick.skills .chev, .ctx .txt { display: none; } .pick.think, .pick.skills { padding: 0 6px; } }
+@container (max-width: 380px) { .pick.model .prov { display: none; } }
 /* Mode picker: "Modes" and "More modes" headers; the read-only / edits files tags stay quiet. */
 .popover[data-menu="modes"] .item { padding: 5px 8px; }
 .popover[data-menu="modes"] .item .txt { display: flex; align-items: baseline; gap: 8px; }
 .popover[data-menu="modes"] .item .lbl { flex: none; }
 .popover[data-menu="modes"] .item .desc { flex: 1 1 auto; min-width: 0; display: block; white-space: nowrap; text-overflow: ellipsis; }
 .popover[data-menu="modes"] .item .tag { white-space: nowrap; }
-@media (max-width: 340px) { .popover[data-menu="modes"] .item .desc { display: none; } }
+@container app (max-width: 340px) { .popover[data-menu="modes"] .item .desc { display: none; } }
 
 /* ---- Run cards and failure handling (spec 03/04): failure bar, stopped/paused strip, slow steps, wait/route/retry
    notes, typed error box, test summaries, approval upgrades, todo links, recovery card details. Tokens only. */
@@ -1790,7 +1815,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .rec { border-top-co
 .approval .actions .btn svg { width: 12px; height: 12px; }
 .approval .always { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 2px 10px; text-align: left; } /* spacing, not a "·": the link wraps under the reason in a narrow card */
 .approval .always .link { color: var(--link); font-size: var(--fs-xs); padding: 0; } .approval .always .link:hover { text-decoration: underline; }
-@container (max-width: 330px) { .approval .actions .btn[data-a="edit"] :is(.long, .short) { display: none; } }
+@container (max-width: 340px) { .approval .actions .btn[data-a="edit"] :is(.long, .short) { display: none; } }
 /* Checklist: failed and skipped items, and items linked to the steps that ran them. */
 .todo.failed .box { border-color: var(--error); color: var(--error-text); }
 .todo.failed .title { color: var(--fg); font-style: normal; }
@@ -1844,7 +1869,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .rec { border-top-co
 .rec-fileacts .btn:disabled, .rec-changed .rec-files .btn:disabled { opacity: .5; }
 .afoot .info .partial-tag { flex: none; display: inline-flex; align-items: center; gap: 3px; color: var(--warn-text); overflow: visible; }
 .afoot .info .partial-tag svg { width: 10px; height: 10px; }
-@container messages (max-width: 360px) {
+@container messages (max-width: 380px) {
   .rec-changed .rec-files .btn span { display: none; }
   .rec-ran li .n { max-width: 55%; }
 }
@@ -1854,7 +1879,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .note.route { backgr
 .step.term.running.needs > summary .cmdctl, .step.running.needs > summary .meta .el { display: none; }
 @container messages (max-width: 380px) { .needs-tag > :not(.link) { display: none; } }
 /* A test summary says pass/fail already: on narrow panels the exit chip gives it the room. */
-@container messages (max-width: 400px) { .step.has-tests > summary .meta .exit { display: none; } }
+@container messages (max-width: 420px) { .step.has-tests > summary .meta .exit { display: none; } }
 
 /* Compaction note: what stayed verbatim, what went into the summary, the files involved, then the summary itself. */
 .step.compaction .content { font-family: var(--vscode-font-family); font-size: var(--fs-sm); white-space: normal; }
@@ -1867,7 +1892,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .note.route { backgr
 .step.compaction .more { display: inline; white-space: nowrap; }
 .step.compaction .cmp-h { margin: 8px 0 2px; padding-top: 6px; border-top: 1px solid var(--border-soft); font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
 .step.compaction .cmp-sum { font-family: var(--mono); font-size: calc(11.5px * var(--fs-scale, 1)); white-space: pre-wrap; }
-@container messages (max-width: 330px) { .step.compaction .cmp-r { grid-template-columns: minmax(0, 1fr); gap: 0; } .step.compaction .cmp-r .k { font-size: var(--fs-xs); } }
+@container messages (max-width: 340px) { .step.compaction .cmp-r { grid-template-columns: minmax(0, 1fr); gap: 0; } .step.compaction .cmp-r .k { font-size: var(--fs-xs); } }
 
 /* Multi-root: the folder this chat works in, as a composer chip and as the welcome strip's picker. */
 .ctxbtn.folder { max-width: 45%; min-width: 0; color: var(--fg); }
@@ -1895,13 +1920,13 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .note.route { backgr
 .offline .btn[aria-busy="true"] svg { animation: spin 1s linear infinite; }
 @container offline (max-width: 560px) { .offline .why { display: none; } }
 .offline .what .short { display: none; }
-@container offline (max-width: 400px) { .offline .acts .btn span { display: none; } .offline .what .long { display: none; } .offline .what .short { display: inline; } }
+@container offline (max-width: 420px) { .offline .acts .btn span { display: none; } .offline .what .long { display: none; } .offline .what .short { display: inline; } }
 
 /* ---- Run hint under the composer while the agent works: what Enter and Alt+Enter do now. */
 .runhint button { display: inline-flex; align-items: center; gap: 4px; }
 .runhint kbd { font-family: var(--mono); font-size: calc(10px * var(--fs-scale, 1)); line-height: 14px; padding: 0 4px; border-radius: 3px; border: 1px solid var(--border-soft); background: var(--tint); color: var(--fg); }
 .runhint .short { display: none; }
-@container (max-width: 360px) { .runhint .long { display: none; } .runhint .short { display: inline; } }
+@container (max-width: 380px) { .runhint .long { display: none; } .runhint .short { display: inline; } }
 
 /* ---- Debug report card at the end of a Debug answer. */
 .dbgrep { margin: .7em 0 .4em; border: 1px solid var(--border-soft); border-radius: var(--radius); background: var(--card); overflow: hidden; }
@@ -2061,7 +2086,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .ratecard { backgrou
 .relrow .rel .link:hover { text-decoration: underline; }
 .relrow .rel .x { width: 16px; height: 16px; border-radius: 50%; color: var(--muted); line-height: 1; }
 .relrow .rel .x:hover { background: var(--hover); color: var(--fg); }
-@container (max-width: 330px) { .relrow .rl .long { display: none; } .relrow .rel .t { max-width: 16ch; } }
+@container (max-width: 340px) { .relrow .rl .long { display: none; } .relrow .rel .t { max-width: 16ch; } }
 body.vscode-high-contrast .relrow .rel, body.vscode-high-contrast-light .relrow .rel { border: 1px solid var(--border); }
 /* Image thumbnails are buttons (Enter / Space open the lightbox). */
 :is(.imgs img, .md-img, .content.shot img, .content.inspect .shot-img):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -2122,11 +2147,11 @@ body.paused .status .spinner { border: none; border-radius: 0; animation: none; 
 @container (max-width: 300px) {
   #changesToggle { min-width: 0; flex: 1 1 auto; }
   .approval .actions .btn kbd { display: none; }
-  .approval .actions .pri { flex-wrap: wrap; justify-content: flex-start; row-gap: 4px; }
+  .approval .actions .pri { flex-wrap: nowrap; justify-content: flex-start; gap: 4px; } .approval .actions .pri > * { min-width: 0; }
 }
 /* Model and other menus: a row's name outranks its tags; tags wrap under it rather than squeeze it to "Clau…".
    The popover is fixed to the webview, so the webview's own width (a media query) is its container here. */
-@media (max-width: 360px) {
+@container app (max-width: 380px) {
   .popover[data-menu="models"] .item:has(> .tag) { flex-wrap: wrap; row-gap: 2px; }
   .popover[data-menu="models"] .item:has(> .tag) > .txt { min-width: 9em; }
   .popover[data-menu="models"] .item:has(> .tag) > .tag { margin-left: 24px; }
@@ -2188,3 +2213,106 @@ body[data-motion="reduced"] { --motion-reduced: 1; }
   /* Hover lifts and press feedback hold still too. */
   .send:active, .ib:active, .pick:active, .btn:active { transform: none; }
 }
+
+/* ---- Fit the width (1.12): nothing in the chat scrolls sideways --------------------------------------------------------
+   Prose, paths, URLs and long identifiers wrap (overflow-wrap: anywhere on .body); one-line labels truncate with an ellipsis
+   and keep the full value in their title. Code, terminal output, file listings and diffs soft-wrap by default; each has a
+   "Wrap" toggle in its head (chat.js wrapBtn) that puts long lines back on one row with their own sideways scroll, which is
+   the only horizontal scrolling left and only when the user asks for it. */
+.code pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.code.nowrap pre code { white-space: pre; overflow-wrap: normal; }
+.code.nowrap pre { overflow-x: auto; }
+.card .diff .ln { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.card .diff .ln .c { flex: 1 1 auto; min-width: 0; }
+.nowrap .card .diff .ln, .card.nowrap .diff .ln { white-space: pre; overflow-wrap: normal; min-width: max-content; }
+pre.numbered code { min-width: 0; }
+pre.numbered .l { white-space: pre-wrap; }
+pre.numbered .t { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.nowrap pre.numbered code { min-width: max-content; } .nowrap pre.numbered .l { white-space: pre; } .nowrap pre.numbered .t { overflow-wrap: normal; }
+.termout pre.term, .card .term, .step .content, .approval pre, .ins .ins-text, .step .content.doc .trace pre { overflow-wrap: anywhere; }
+.nowrap :is(.termout pre.term, .card .term) { white-space: pre; overflow-wrap: normal; overflow-x: auto; }
+/* The toggle: an icon button like Copy; its word shows when the head has room, pressed = wrapping. */
+.wrapt { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px; border-radius: 4px; color: var(--muted); font-size: var(--fs-xs); flex: none; transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.wrapt svg { width: 13px; height: 13px; }
+.wrapt:hover { background: var(--tint-2); color: var(--fg); }
+.wrapt[aria-pressed="false"] { color: var(--fg); background: var(--tint-2); }
+.wrapt[aria-pressed="false"] svg { opacity: .55; }
+.wrapt > span { display: none; }
+.card-head .acts .wrapt { width: 22px; padding: 0; justify-content: center; }
+.term-acts .wrapt { height: 20px; }
+.file-head .wrapt { margin-left: 2px; height: 20px; font-family: var(--vscode-font-family); }
+@container messages (min-width: 421px) { .code-head .wrapt > span, .term-acts .wrapt > span { display: inline; } }
+/* Tables: a real table when the transcript is wide, cells wrap; in a sidebar each row becomes a small card of
+   "column: value" lines (the column name comes from data-col), so a wide table never pushes the view sideways. */
+.body table { display: table; width: 100%; max-width: 100%; overflow: visible; table-layout: auto; }
+.body :is(td, th) { overflow-wrap: anywhere; min-width: 3.5em; vertical-align: top; }
+@container messages (max-width: 560px) {
+  .body table:has(td[data-col]) { display: block; border: 0; }
+  .body table:has(td[data-col]) :is(tbody, tr) { display: block; }
+  .body table:has(td[data-col]) thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .body table:has(td[data-col]) tr { margin: 0 0 var(--space-1); padding: 6px 10px; border-radius: var(--radius); background: var(--tint); }
+  .body table:has(td[data-col]) td { display: grid; grid-template-columns: minmax(4.5em, 32%) minmax(0, 1fr); gap: 2px 10px; min-width: 0; padding: 2px 0; border: 0; }
+  .body table:has(td[data-col]) td::before { content: attr(data-col); color: var(--muted); font-size: var(--fs-xs); font-weight: 600; line-height: 1.7; overflow-wrap: anywhere; }
+  .body table:has(td[data-col]) td[data-col=""] { grid-template-columns: minmax(0, 1fr); } .body table:has(td[data-col]) td[data-col=""]::before { display: none; }
+}
+@container messages (max-width: 300px) { .body table:has(td[data-col]) td { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+/* Capped inner areas (long output, listings, diffs): they keep their height limit only with a "Show all" under them. */
+.cap-more { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 22px; font-size: var(--fs-xs); color: var(--muted); background: var(--tint); border-radius: 0 0 var(--radius-sm) var(--radius-sm); transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.cap-more:hover { background: var(--tint-2); color: var(--fg); }
+.cap-more svg { width: 11px; height: 11px; transition: transform var(--dur) var(--ease-out); } .cap-more.up svg { transform: rotate(180deg); }
+.step > .content + .cap-more { width: auto; margin: -8px 6px 8px 30px; }
+.uncapped { max-height: none !important; overflow-y: visible !important; mask-image: none !important; -webkit-mask-image: none !important; }
+/* Scrollbars: thin and in the theme's own slider colour, everywhere (the tab strip and hidden-scroll areas opt out). */
+* { scrollbar-width: thin; scrollbar-color: var(--vscode-scrollbarSlider-background, var(--tint-2)) transparent; }
+:hover { scrollbar-color: var(--vscode-scrollbarSlider-hoverBackground, var(--vscode-scrollbarSlider-background, var(--tint-2))) transparent; }
+/* Workers card head: "Stop all" keeps its icon (and its title) once the count would be cut to "2 ru…". */
+@container messages (max-width: 340px) { .lanectl.host button > span { display: none; } .lanectl.host button { padding: 0 6px; } }
+/* A diff card's Wrap toggle only matters once its diff is open; a file name keeps a readable minimum before the head's
+   numbers and icons. */
+.card:has(> .diff.collapsed) .card-head .wrapt { display: none; }
+.card-head .name { min-width: min(7em, 45%); }
+@container messages (max-width: 300px) { .card-head { gap: 6px; padding-left: 8px; } }
+/* A command row with a test summary: below 340 px the summary moves under the command instead of squeezing it to "py…". */
+@container messages (max-width: 340px) {
+  .step.term.has-tests > summary { flex-wrap: wrap; row-gap: 0; }
+  .step.term.has-tests > summary .label { flex-basis: calc(100% - 50px); }
+  .step.term.has-tests > summary .meta { order: 5; flex-basis: 100%; padding-left: 26px; }
+}
+/* One scroller per surface. A command row's output box is the only scroller in it (the row's .content frame no longer
+   scrolls around it), and the chats menu scrolls its list only: the popover around it stops scrolling as well. */
+.step.term > .content.termout { max-height: none; overflow: visible; }
+.popover:has(> .hist) { display: flex; flex-direction: column; overflow: hidden; min-width: min(220px, calc(100vw - 20px)); }
+.popover > .hist { flex: 1 1 auto; min-height: 0; width: min(340px, calc(100vw - 30px)); }
+.popover > .hist > .navg { flex: 1 1 auto; min-height: 0; }
+.popover > .hist .hist-list { flex: 1 1 auto; min-height: 0; }
+/* Chats menu rows in a narrow sidebar: Favorite, Pin and Rename fold into the row's ⋯ menu (which lists them), so the
+   title keeps its words; Delete and ⋯ stay. */
+@container (max-width: 300px) { .hist-row .acts button:is([data-a="fav"], [data-a="pin"], [data-a="rename"]) { display: none; } }
+/* Multitask launcher footer: in a narrow menu the hint takes its own line above Cancel / Start instead of a one-word column. */
+.par-foot { flex-wrap: wrap; row-gap: 6px; } .par-foot .n { flex: 1 1 180px; }
+.par-foot:has(.n) .btn:first-of-type { margin-left: auto; }
+/* Worker lanes: a status word that no longer fits ellipsizes at its end (it was cut at its start: "…pped"). */
+.step.subagent > summary .meta { justify-content: flex-start; }
+.step.subagent > summary .meta .agst { flex: 0 1 auto; overflow: hidden; }
+/* Calm micro-interactions: every small control eases its hover / press colours the same way (the reduced-motion flag
+   above zeroes these durations). */
+:is(.ib, .btn, .pick, .ctx, .ctxbtn, .code-head button, .card-head .acts button, .afoot .acts button, .term-acts button, .hist-row .acts button, .cp-back, .cmdctl button, .lanectl button, .turn .actions button, .panel-toggle, .change .acts button) {
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out), transform 80ms var(--ease-out);
+}
+/* Code blocks read as one soft surface: the head shares the block's tint, a hairline only where the code starts. */
+.code { border-color: color-mix(in srgb, var(--border-soft) 80%, transparent); }
+.code-head { border-bottom-color: color-mix(in srgb, var(--border-soft) 60%, transparent); }
+/* A running composer (Pause + Stop) in a mid-width sidebar: Skills, Rules and Improve prompt move into the ⋯ menu
+   (it lists them whenever the Skills button is hidden) so the model keeps its name instead of "qwe…". */
+@container (max-width: 480px) { #box:has(#btnStop:not(.hidden)) :is(.pick.skills, #btnRules, #btnImprove) { display: none; } }
+/* An idle composer gets the same treatment one tier down, where the model name started to give way to the icons. */
+@container (max-width: 420px) { .pick.skills, #btnRules, #btnImprove { display: none; } }
+/* Changes head in the tiniest sidebars: Review keeps only its icon (its title says it) so the count stays readable. */
+@container (max-width: 260px) { #changes .panel-head .btn.primary .long { display: none; } #changes .panel-head .btn.primary { padding: 0 7px; } }
+/* Tiny sidebars: the task header drops its "Task" word (the chevron and the tooltip keep the meaning) so the request
+   itself stays readable beside "Waiting for you"; a finished run's facts give way to "Worked for …". */
+@container app (max-width: 300px) { .taskhead .th-toggle .th-k { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+@container messages (max-width: 300px) { .work .facts { display: none; } }
+/* A code block's folder gives way entirely in a narrow transcript: the file name alone, the full path in its tooltip. */
+@container messages (max-width: 380px) { .code-head .lang .dir { display: none; } }
+@container app (max-width: 260px) { .taskhead .th-row > .agst.k-waiting .agl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }

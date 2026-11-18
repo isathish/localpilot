@@ -43,6 +43,7 @@
     refresh: '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.5h-2.5"/></svg>',
     chev: '<svg viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>',
     copy: '<svg viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M3 11V4a1 1 0 0 1 1-1h7"/></svg>',
+    wrap: '<svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h8.5a2 2 0 0 1 0 4H8.5M10 10.5 8.5 12l1.5 1.5M2.5 12h3"/></svg>',
     download: '<svg viewBox="0 0 16 16"><path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M3 12.5h10"/></svg>',
     insert: '<svg viewBox="0 0 16 16"><path d="M5.5 3h3M5.5 13h3M7 3v10M10.5 8h4M12.5 6v4"/></svg>',
     apply: '<svg viewBox="0 0 16 16"><path d="M3 3h7l3 3v7H3z"/><path d="M5 13V9h6v4"/></svg>',
@@ -349,12 +350,15 @@
     const plain = !lang || /^(text|txt|plain|plaintext|console|log|logs|output|stderr|stdout|stacktrace|traceback|trace|pytb|shell|sh|bash|zsh|powershell|ps1)$/i.test(lang);
     return plain ? frames >= 2 || (frames >= 1 && /(?:Error|Exception|Traceback|panic|Caused by)\b/.test(code)) : frames >= 3 && frames / lines.length >= 0.4;
   }
+  /** Soft wrap (the default) or one long line per line with its own sideways scroll: a labelled toggle in a block's head.
+   *  The choice is per block and survives redraws and reloads (webview state, keyed by the block's content or tool call). */
+  function wrapBtn(on = true) { return `<button class="wrapt" data-wrap aria-pressed="${on}" title="${on ? 'Long lines wrap: click to keep each line on one row' : 'Long lines stay on one row: click to wrap them'}" aria-label="Wrap long lines">${I.wrap}<span>Wrap</span></button>`; }
   function codeBlock(code, info, closed = true, prevLine = '') {
     const parts = String(info || '').trim().split(/\s+/);
     const lang = parts[0] && !/[./]/.test(parts[0]) ? parts[0] : '';
     // A pasted or quoted stack trace: frames become file:line links (checked like any path in the answer); no Apply.
     if (closed && isStackTrace(code, lang)) {
-      return `<div class="code stack" data-lang="text"><div class="code-head"><span class="lang">stack trace</span><span class="meta">${code.split('\n').length} lines</span><button data-code="copy" title="Copy">${I.copy}<span>Copy</span></button></div><pre><code>${linkify(code)}</code></pre></div>`;
+      return `<div class="code stack" data-lang="text"><div class="code-head"><span class="lang">stack trace</span><span class="meta">${code.split('\n').length} lines</span>${wrapBtn()}<button data-code="copy" title="Copy">${I.copy}<span>Copy</span></button></div><pre><code>${linkify(code)}</code></pre></div>`;
     }
     const file = codePath(info, prevLine, code.split('\n', 1)[0]);
     const lines = code.split('\n').length;
@@ -364,7 +368,7 @@
     // Apply names its target; once the host says the file does not exist, the same button turns into Create (codeApplyButton).
     const base = file ? file.split('/').pop() : '';
     const apply = file ? `<button data-code="apply" data-target="${esc(file)}" title="Apply to ${esc(file)}: preview the change in a diff, then it waits for review" aria-label="Apply to ${esc(base)}">${I.apply}<span>Apply</span></button>` : `<button data-code="apply" title="Apply to the active file: preview the change in a diff, then it waits for review" aria-label="Apply to the active file">${I.apply}<span>Apply</span></button>`;
-    return `<div class="code" data-lang="${esc(normLang(lang))}"><div class="code-head">${head}<span class="meta">${lines > 1 ? `${lines} lines` : ''}</span><button data-code="copy" title="Copy">${I.copy}<span>Copy</span></button><button data-code="insert" title="Insert at cursor" aria-label="Insert at cursor">${I.insert}</button>${apply}</div><pre><code>${highlight(code, lang || langForPath(file), closed)}</code></pre></div>`;
+    return `<div class="code" data-lang="${esc(normLang(lang))}"><div class="code-head">${head}<span class="meta">${lines > 1 ? `${lines} lines` : ''}</span>${wrapBtn()}<button data-code="copy" title="Copy">${I.copy}<span>Copy</span></button><button data-code="insert" title="Insert at cursor" aria-label="Insert at cursor">${I.insert}</button>${apply}</div><pre><code>${highlight(code, lang || langForPath(file), closed)}</code></pre></div>`;
   }
   /** The block's file does not exist (yet): Apply becomes "Create <path>", which confirms the path and records an added file. */
   function codeApplyButton(block, exists) {
@@ -547,7 +551,7 @@
         flush(); const rows = []; while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(lines[i]); i++; }
         const cells = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => inline(c.trim()));
         const head = cells(rows[0]); const body = rows.slice(2).map(cells);
-        out.push(`<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        out.push(`<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${body.map((r) => `<tr>${r.map((c, j) => `<td data-col="${String(head[j] || '').replace(/<[^>]*>/g, '').replace(/"/g, '&quot;')}">${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
         continue;
       }
       if (!line.trim()) { flush(); i++; continue; }
@@ -648,7 +652,7 @@
       if (tool === 'read_file') {
         const head = /^File: (.+?) \((\d+) lines total, showing (\d+)-(\d+)\)\n?/.exec(text);
         const listing = numberedListing(head ? text.slice(head[0].length) : text, langForPath(head ? head[1] : args.path));
-        if (listing) { c.innerHTML = `${head ? `<div class="file-head"><span class="path-link" data-path="${esc(head[1])}" data-line="${head[3]}">${esc(head[1])}</span><span class="meta">lines ${head[3]}–${head[4]} of ${head[2]}</span></div>` : ''}${listing}`; return; }
+        if (listing) { c.innerHTML = `${head ? `<div class="file-head"><span class="path-link" data-path="${esc(head[1])}" data-line="${head[3]}">${esc(head[1])}</span><span class="meta">lines ${head[3]}–${head[4]} of ${head[2]}</span>${wrapBtn()}</div>` : ''}${listing}`; return; }
         c.classList.remove('file');
       }
       if (isDoc) {
@@ -919,7 +923,7 @@
     const d = renderDiff(oldT, newT);
     card.dataset.path = a.path || ''; card.dataset.add = String(d.add); card.dataset.del = String(d.del); card.dataset.write = isWrite ? '1' : '0';
     // The diff body is parsed into the DOM only when the card is expanded (most edits in a long transcript never are).
-    card.innerHTML = `<div class="card-head"><span class="ico">${result ? (result.isError ? I.x : I.edit) : I.spin}</span><span class="name" title="${esc(a.path || '')}">${esc(a.path || '')}</span><span class="stat"><span class="a">+${d.add}</span> <span class="d">−${d.del}</span></span><span class="rtag hidden"></span><span class="acts"><button data-showdiff title="Review ${esc(a.path || 'the file')} in a side-by-side diff (accept or reject it there)" aria-label="Diff of ${esc(a.path || 'the file')}">${I.diff}</button><button data-open="${esc(a.path || '')}" title="Open file" aria-label="Open ${esc(a.path || 'file')}">${I.open}</button></span></div><div class="diff collapsed"></div>`;
+    card.innerHTML = `<div class="card-head"><span class="ico">${result ? (result.isError ? I.x : I.edit) : I.spin}</span><span class="name" title="${esc(a.path || '')}">${esc(a.path || '')}</span><span class="stat"><span class="a">+${d.add}</span> <span class="d">−${d.del}</span></span><span class="rtag hidden"></span><span class="acts">${wrapBtn()}<button data-showdiff title="Review ${esc(a.path || 'the file')} in a side-by-side diff (accept or reject it there)" aria-label="Diff of ${esc(a.path || 'the file')}">${I.diff}</button><button data-open="${esc(a.path || '')}" title="Open file" aria-label="Open ${esc(a.path || 'file')}">${I.open}</button></span></div><div class="diff collapsed"></div>`;
     card.__diff = d.html; card.__args = a;
     if (result && !result.isError && state.session) { syncEditTag(card, editTagRows(state.session.id)); }
     card.querySelector('.card-head').onclick = (e) => { if (e.target.closest('[data-showdiff]')) { if (state.session && a.path) { post({ type: 'showDiff', sessionId: state.session.id, fsPath: a.path }); } return; } if (e.target.closest('[data-open]')) { post({ type: 'openFile', path: e.target.closest('[data-open]').dataset.open, sessionId: state.session && state.session.id }); return; } const diff = card.querySelector('.diff'); if (card.__diff !== undefined) { diff.innerHTML = card.__diff; card.__diff = undefined; } diff.classList.toggle('collapsed'); };
@@ -982,7 +986,7 @@
     const c = s.querySelector(':scope > .content'); c.className = 'content termout';
     // The folder it ran in when that is not the workspace root; Rerun goes through the agent (same tool, same approval rules).
     const cwd = typeof a.cwd === 'string' && a.cwd.trim() && !/^\.\/?$/.test(a.cwd.trim()) ? a.cwd.trim() : '';
-    c.innerHTML = `<div class="term-acts">${cwd ? `<span class="cwd" title="Ran in ${esc(cwd)}">${I.folder}<span>${esc(short(cwd, 40))}</span></span>` : ''}<span class="sp"></span><button data-copy title="Copy command" aria-label="Copy command">${I.copy}<span>Command</span></button><button data-copyout title="Copy output" aria-label="Copy output">${I.term}<span>Output</span></button><button data-rerun title="Ask the agent to run this command again (your approval settings apply)" aria-label="Rerun">${I.refresh}<span>Rerun</span></button><button data-openterm title="Put this command in a terminal without running it" aria-label="Open in terminal">${I.open}<span>Open in terminal</span></button></div><pre class="term"></pre>`;
+    c.innerHTML = `<div class="term-acts">${cwd ? `<span class="cwd" title="Ran in ${esc(cwd)}">${I.folder}<span>${esc(short(cwd, 40))}</span></span>` : ''}<span class="sp"></span>${wrapBtn()}<button data-copy title="Copy command" aria-label="Copy command">${I.copy}<span>Command</span></button><button data-copyout title="Copy output" aria-label="Copy output">${I.term}<span>Output</span></button><button data-rerun title="Ask the agent to run this command again (your approval settings apply)" aria-label="Rerun">${I.refresh}<span>Rerun</span></button><button data-openterm title="Put this command in a terminal without running it" aria-label="Open in terminal">${I.open}<span>Open in terminal</span></button></div><pre class="term"></pre>`;
     c.onclick = (e) => {
       const b = e.target.closest('button'); if (!b || b.classList.contains('term-more') || b.closest('.tests')) { return; } e.preventDefault();
       const sid = state.session && state.session.id;
@@ -4508,7 +4512,7 @@
     const label = !n ? conf : `${wt ? `${nf} changed in isolated copy${added || removed ? ` · +${added} −${removed}` : ''}` : reviewed ? `${nf} changed · ${reviewed} reviewed` : `${nf} changed`}${conf ? ` · ${conf}` : ''}`;
     // Narrow panels read "2/5 reviewed" (the .short form); the full label stays as the tooltip.
     // An isolated copy keeps its conflict count in the short form: it is the part that needs the user.
-    const shortLabel = wt ? (n && nConf ? `${nf} · ${nConf} conflict${nConf === 1 ? '' : 's'}` : n ? `${nf} in copy` : '') : reviewed ? `${reviewed}/${n} reviewed` : '';
+    const shortLabel = wt ? (n && nConf ? `${nf} · ${nConf} conflict${nConf === 1 ? '' : 's'}` : n ? `${nf} in copy` : '') : reviewed ? `${reviewed}/${n} reviewed` : n ? nf : '';
     const html = shortLabel ? `<span class="long">${esc(label)}</span><span class="short">${esc(shortLabel)}</span>` : esc(label);
     if (els.changesLabel.innerHTML !== html) { els.changesLabel.innerHTML = html; els.changesToggle.title = label; }
     els.changesMeter.classList.toggle('hidden', !!wt || !reviewed);
@@ -5580,6 +5584,40 @@
     if (!list.length) { try { const r = JSON.parse(dt.getData('resourceurls') || '[]'); if (Array.isArray(r)) { list.push(...r.map(String)); } } catch { /* not a resource list */ } }
     return [...new Set(list)];
   }
+  const noWrap = new Set(Array.isArray(persisted.noWrap) ? persisted.noWrap : []);
+  function wrapKey(box) {
+    const call = box.closest('[data-call-id]'); if (call && !box.classList.contains('code')) { return `t:${call.dataset.callId}`; }
+    const pre = box.querySelector('pre, .diff'); const t = pre ? pre.textContent : ''; let h = 5381; for (let i = 0; i < Math.min(t.length, 4000); i++) { h = ((h << 5) + h + t.charCodeAt(i)) | 0; }
+    return `c:${t.length}:${h >>> 0}`;
+  }
+  const WRAPBOX = '.code, .card, .step.term, .step';
+  function setWrap(b, on) { const box = b.closest(WRAPBOX); if (!box) { return; } box.classList.toggle('nowrap', !on); b.setAttribute('aria-pressed', String(on)); b.title = on ? 'Long lines wrap: click to keep each line on one row' : 'Long lines stay on one row: click to wrap them'; }
+  function toggleWrap(b) {
+    const box = b.closest(WRAPBOX); if (!box) { return; } const on = box.classList.contains('nowrap'); setWrap(b, on);
+    const k = wrapKey(box); if (on) { noWrap.delete(k); } else { noWrap.add(k); }
+    if (typeof vscode.setState === 'function') { vscode.setState({ ...((typeof vscode.getState === 'function' && vscode.getState()) || {}), noWrap: [...noWrap].slice(-300) }); }
+  }
+  // One delegated listener (capture, before the rows' own click handlers that fold a diff or open a step).
+  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-wrap]'); if (!b) { return; } e.preventDefault(); e.stopPropagation(); toggleWrap(b); }, true);
+  /** Capped inner areas (long tool output, file listings, diffs) keep a height limit with their own scroll only together
+   *  with a "Show all" button under them; one rAF-batched pass after the transcript changes finds the ones that overflow. */
+  const CAP_SEL = '.step .content:not(.edits):not(.rows):not(.subbody):not(.subs):not(.subrows-wrap):not(.file):not(.doc):not(.args):not(.termout), pre.numbered, .card .diff, .card .term, .termout pre.term, .doc-body, .rec-ex, .ins .ins-text';
+  let capRaf = 0;
+  function capPass() {
+    capRaf = 0;
+    for (const n of els.messages.querySelectorAll(CAP_SEL)) {
+      if (n.classList.contains('uncapped') || !n.offsetParent) { continue; }
+      const over = n.scrollHeight > n.clientHeight + 4 && n.clientHeight > 0;
+      let b = n.nextElementSibling && n.nextElementSibling.classList.contains('cap-more') ? n.nextElementSibling : null;
+      if (over && !b) { b = el('button', 'cap-more', `<span>Show all</span>${I.chevDown || ''}`); b.type = 'button'; b.title = 'Show the whole output here instead of scrolling inside the box'; b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); const up = !n.classList.contains('uncapped'); n.classList.toggle('uncapped', up); b.firstChild.textContent = up ? 'Show less' : 'Show all'; b.classList.toggle('up', up); }; n.after(b); }
+      else if (!over && b && !n.classList.contains('uncapped')) { b.remove(); }
+    }
+    for (const b of els.messages.querySelectorAll('[data-wrap]')) { const box = b.closest(WRAPBOX); if (box && !box.__wrapSeen) { box.__wrapSeen = true; if (noWrap.size && noWrap.has(wrapKey(box))) { setWrap(b, false); } } }
+  }
+  const capSoon = () => { if (!capRaf) { capRaf = requestAnimationFrame(capPass); } };
+  new MutationObserver(capSoon).observe(els.messages, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'class'] });
+  // Settled turns skip layout off screen (content-visibility), so their boxes are measured again as they scroll in.
+  els.messages.addEventListener('scroll', capSoon, { passive: true }); window.addEventListener('resize', capSoon);
   els.messages.addEventListener('click', (e) => {
     const code = e.target.closest('[data-code]');
     if (code) { const pre = code.closest('.code').querySelector('pre'); const text = pre ? pre.textContent : ''; const act = code.dataset.code; if (act === 'copy') { copyTo(code, text); } if (act === 'insert') { post({ type: 'insertCode', code: text }); } if (act === 'apply' || act === 'create') { const blk = code.closest('.code'); const lang = blk.dataset.lang && blk.dataset.lang !== 'text' ? blk.dataset.lang : undefined; post({ type: 'applyCodeToFile', code: text, path: code.dataset.target || undefined, create: act === 'create', lang, sessionId: state.session ? state.session.id : undefined }); } return; }

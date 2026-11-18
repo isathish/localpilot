@@ -8,7 +8,7 @@
   const els = { doc: $('doc'), outline: $('outline'), list: $('outline-list'), filter: $('filter'), title: $('title'), subtitle: $('subtitle'), toc: $('toc'), find: $('find'), wrap: $('wrap'), copy: $('copy'), save: $('save'), open: $('open'), smaller: $('smaller'), larger: $('larger'), toasts: $('toasts'), prefs: $('prefs'), prefsPop: $('prefs-pop'), sizeVal: $('size-val'), more: $('more'), morePop: $('more-pop'), ask: $('ask'), askSel: $('ask-sel') };
   const post = (m) => vscode.postMessage(m);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const state = Object.assign({ outline: null, wrap: false }, vscode.getState() || {});
+  const state = Object.assign({ outline: null, wrap: null }, vscode.getState() || {});
   const save = () => vscode.setState(state);
   let markdown = '';
   let view = { syncScroll: false, isFile: false, outlineDepth: 3, pathRef: '', lineOffset: 0 };
@@ -230,13 +230,20 @@
     else if (e.key === 'Escape' && !drawerOpen()) { els.filter.value = ''; applyFilter(); els.doc.focus(); }
     else if (e.key === 'Enter') { const a = els.list.querySelector('a:not(.hidden)'); if (a) { a.click(); } }
   });
+  // Code wrapping follows the width until the user picks (state.wrap true / false): narrow readers (a sidebar, a split
+  // editor) wrap long lines instead of scrolling sideways, wide ones keep lines intact. The toggle and the menu item
+  // always show what is in effect.
+  const narrowMq = window.matchMedia('(max-width: 700px)');
+  const wrapOn = () => (typeof state.wrap === 'boolean' ? state.wrap : narrowMq.matches);
   function setWrap(on) {
-    state.wrap = on; save();
-    document.body.classList.toggle('wrap-code', on);
-    els.wrap.setAttribute('aria-pressed', String(on));
-    const item = els.morePop.querySelector('[data-act="wrap"]'); if (item) { item.setAttribute('aria-checked', String(on)); }
+    if (typeof on === 'boolean') { state.wrap = on; save(); }
+    const eff = wrapOn();
+    document.body.classList.toggle('wrap-code', eff);
+    els.wrap.setAttribute('aria-pressed', String(eff));
+    const item = els.morePop.querySelector('[data-act="wrap"]'); if (item) { item.setAttribute('aria-checked', String(eff)); }
   }
-  setWrap(!!state.wrap);
+  setWrap();
+  narrowMq.addEventListener('change', () => setWrap());
 
   // ---- Mermaid: loaded on demand from the bundled copy, re-drawn when the theme changes. ----
   let mermaidLoad = null;
@@ -551,7 +558,7 @@
 
   els.toc.onclick = () => setOutline(els.outline.classList.contains('hidden'), true, true);
   els.find.onclick = () => post({ type: 'find' });
-  els.wrap.onclick = () => setWrap(!state.wrap);
+  els.wrap.onclick = () => setWrap(!wrapOn());
   els.copy.onclick = () => post({ type: 'copy' });
   els.save.onclick = () => post({ type: 'saveAs' });
   els.open.onclick = () => post({ type: 'openEditor' });

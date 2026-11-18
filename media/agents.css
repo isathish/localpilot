@@ -145,7 +145,7 @@ body {
 .task-row input.task { border-radius: var(--radius-ctl); }
 /* A 300 px side bar: the launcher fits the popover (it used to keep 300 px and push Start past the edge). */
 .par { min-width: 0; container: par / inline-size; }
-@container par (max-width: 320px) { .par-cards { grid-template-columns: 1fr; } .par-card { grid-template-rows: auto; } }
+@container par (max-width: 340px) { .par-cards { grid-template-columns: 1fr; } .par-card { grid-template-rows: auto; } }
 
 /* ---- High contrast: the strip and chips keep their edges, the waiting pill an outline ---- */
 body.vscode-high-contrast .agst.k-waiting, body.vscode-high-contrast-light .agst.k-waiting { background: none; outline: 1px solid var(--vscode-contrastBorder, var(--st-waiting)); outline-offset: -1px; }
@@ -159,4 +159,4 @@ body.vscode-high-contrast .wk-meter, body.vscode-high-contrast-light .wk-meter {
 
 /* ---- Task header: the open agent's status beside "Task" while it works ---- */
 .taskhead .th-row > .agst { flex: none; margin-right: 2px; }
-@container (max-width: 330px) { .taskhead .th-row > .agst:not(.k-waiting) .agl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+@container (max-width: 340px) { .taskhead .th-row > .agst:not(.k-waiting) .agl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }

@@ -1013,20 +1013,22 @@
     };
     syncAllBtn();
     side.querySelectorAll('[data-cmd],[data-url]').forEach((a) => { a.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); a.click(); } }; });
-    // Narrow layout turns the nav into a scrolling pill strip: show fades where more pills are hidden, and a ⋯ at its
-    // end lists every section. The list lives outside the strip, which would clip and fade it.
-    side.onscroll = () => updateNavFades(side);
+    // Narrow layout turns the nav into a one-line strip of icons (the current section keeps its label); a ⋯ at its end
+    // lists every section. The list lives outside the strip, which would clip it.
     const navOrder = [...NAV_HOME, ...NAV_GROUPS.flatMap((g) => g.items)].map((id) => byId[id]).filter(Boolean);
-    const navMore = moreMenu(navOrder.map(([id, label, icon]) => [icon, label, () => { const a = side.querySelector(`[data-sec="${id}"]`); if (a) { go(a); } }]), 'navmore', {
+    // The Help links leave the strip (CSS) and sit at the end of this menu, after the sections.
+    const helpItems = [...side.querySelectorAll('[data-grp="help"] a')].map((a) => [a.querySelector('svg').outerHTML, a.textContent.trim(), () => a.click(), a.title]);
+    const navMore = moreMenu([...navOrder.map(([id, label, icon]) => [icon, label, () => { const a = side.querySelector(`[data-sec="${id}"]`); if (a) { go(a); } }, label, id]), ...helpItems], 'navmore', {
       html: I.more, label: 'All sections', floating: true,
       onOpen: (menu) => {
-        menu.querySelectorAll('button').forEach((b, i) => { const on = navOrder[i][0] === state.section; b.classList.toggle('on', on); if (on) { b.setAttribute('aria-current', 'page'); } else { b.removeAttribute('aria-current'); } });
+        menu.querySelectorAll('button[data-sec]').forEach((b) => { const on = b.dataset.sec === state.section; b.classList.toggle('on', on); if (on) { b.setAttribute('aria-current', 'page'); } else { b.removeAttribute('aria-current'); } });
         const cur = menu.querySelector('button.on'); if (cur) { cur.focus({ preventScroll: true }); cur.scrollIntoView({ block: 'nearest' }); }
       },
     });
     side.appendChild(navMore);
     layout.appendChild(navMore._menu);
-    if (!renderShell.fades) { renderShell.fades = true; window.addEventListener('resize', () => { const s = app.querySelector('.side'); if (s) { updateNavFades(s); } }); }
+    // The strip never scrolls sideways: entries that do not fit fold into the ⋯ menu (fitStrip), re-fitted on resize.
+    if (typeof ResizeObserver === 'function') { new ResizeObserver(() => fitNav(side)).observe(side); }
     layout.appendChild(side);
     const main = el('main', 'content');
     main.appendChild(el('section', 'sec'));
@@ -1129,9 +1131,7 @@
     const sc = app.querySelector('.top .scope'); if (sc && sc._radioSync) { sc._radioSync(); }
     app.dataset.scope = state.scope;
     app.querySelectorAll('.side [data-sec]').forEach((a) => { const on = a.dataset.sec === state.section; a.classList.toggle('on', on); a.setAttribute('aria-selected', String(on)); a.tabIndex = on ? 0 : -1; if (on) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); } });
-    const side = app.querySelector('.side'); const on = side && side.querySelector('[data-sec].on');
-    if (side && on && side.scrollWidth > side.clientWidth + 2) { on.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' }); }
-    if (side) { updateNavFades(side); }
+    const side = app.querySelector('.side');
     // Sections with something to fix carry a small mark: a shape and a tooltip, with the words for screen readers.
     const st = navStatus();
     app.querySelectorAll('.side [data-sec]').forEach((a) => {
@@ -1140,6 +1140,7 @@
       if (!m) { m = el('span'); a.appendChild(m); }
       m.className = `navst ${s.tone}`; m.title = s.text; m.innerHTML = `<span class="sr-only">: ${esc(s.text)}</span>`;
     });
+    if (side) { fitNav(side); }
   }
   /** What the sidebar flags: enabled providers that are down or missing their key, and a keychain LocalPilot cannot open. */
   function navStatus() {
@@ -1149,10 +1150,28 @@
     if (d.secrets && d.secrets.ok === false && !d.secrets.opening) { out.secrets = { tone: 'err', text: 'Secrets cannot be stored on this machine' }; }
     return out;
   }
-  function updateNavFades(side) {
-    const more = side.scrollWidth > side.clientWidth + 2;
-    side.classList.toggle('fade-l', more && side.scrollLeft > 4);
-    side.classList.toggle('fade-r', more && side.scrollLeft + side.clientWidth < side.scrollWidth - 4);
+  /** Fits a one-line strip (the narrow section nav, "On this page") to its width instead of letting it scroll: trailing
+   *  entries that do not fit are hidden (.ovf) from the end, never `keep` (the current section). The strip's ⋯ menu lists
+   *  every entry, so nothing becomes unreachable. Returns how many were folded away. */
+  function fitStrip(strip, items, keep) {
+    items.forEach((a) => a.classList.remove('ovf')); strip.classList.remove('folded');
+    // Measured at natural widths (.fitting stops flex shrink). Only once everything else is folded (.tight) may the kept
+    // entry shrink to an ellipsis.
+    // .folded goes on first, so a ⋯ button that shows only when something is folded is part of the measurement.
+    strip.classList.add('fitting');
+    // Sub-pixel exact: a strip a quarter pixel too wide would shrink the kept label into an ellipsis.
+    const cs = getComputedStyle(strip); const limit = strip.getBoundingClientRect().right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth) + .5;
+    const over = () => strip.scrollWidth > strip.clientWidth || [...items, ...strip.children].some((c) => c.getClientRects().length && c.getBoundingClientRect().right > limit);
+    let n = 0;
+    if (over()) { strip.classList.add('folded'); for (let i = items.length - 1; i >= 0 && over(); i--) { if (items[i] !== keep) { items[i].classList.add('ovf'); n++; } } }
+    strip.classList.remove('fitting'); strip.classList.toggle('folded', n > 0); strip.classList.toggle('tight', n > 0 && n >= items.length - (keep ? 1 : 0));
+    return n;
+  }
+  /** The section nav folds only in its one-line form (a sidebar narrower than 761 px); as a column every entry shows. */
+  function fitNav(side) {
+    const items = [...side.querySelectorAll('[data-sec]')];
+    if (getComputedStyle(side).display !== 'flex') { items.forEach((a) => a.classList.remove('ovf')); side.classList.remove('folded'); return; }
+    fitStrip(side, items, side.querySelector('[data-sec].on'));
   }
   function renderSection() {
     if (state.section !== 'dashboard' && state.dash.timer) { stopDashboardTimer(); }
@@ -1163,6 +1182,7 @@
     wireGlobal(sec);
     const old = app.querySelector('main.content > .sec');
     if (old) { old.replaceWith(sec); } else { app.querySelector('main.content').appendChild(sec); }
+    fitTables(sec);
   }
   /** A subheading's own words, without its count, badges and buttons. */
   const subLabel = (h) => [...h.childNodes].filter((n) => n.nodeType === 3 || (n.nodeType === 1 && !n.matches('.count, .act, button, .btn, .badge, .hint'))).map((n) => n.textContent).join('').replace(/\s+/g, ' ').replace(/\s*\(\d+\)\s*$/, '').replace(/[\s(·]+$/, '').trim();
@@ -1173,15 +1193,17 @@
     if (labels.length < 4) { return; }
     const nav = el('nav', 'toc'); nav.setAttribute('aria-label', 'On this page');
     nav.appendChild(el('span', 'toc-lbl', 'On this page'));
-    for (const label of labels) {
-      const b = el('button', 'toc-link', esc(label)); b.type = 'button';
-      // Looked up on click: a state push may have redrawn the heading since.
-      b.onclick = () => {
-        const h = [...app.querySelectorAll('main.content > .sec h2.sub')].find((x) => subLabel(x) === label); if (!h) { return; }
-        h.tabIndex = -1; h.scrollIntoView({ block: 'start', behavior: calm() ? 'auto' : 'smooth' }); h.focus({ preventScroll: true });
-      };
-      nav.appendChild(b);
-    }
+    // Looked up on click: a state push may have redrawn the heading since.
+    const jump = (label) => {
+      const h = [...app.querySelectorAll('main.content > .sec h2.sub')].find((x) => subLabel(x) === label); if (!h) { return; }
+      h.tabIndex = -1; h.scrollIntoView({ block: 'start', behavior: calm() ? 'auto' : 'smooth' }); h.focus({ preventScroll: true });
+    };
+    const links = labels.map((label) => { const b = el('button', 'toc-link', esc(label)); b.type = 'button'; b.onclick = () => jump(label); nav.appendChild(b); return b; });
+    // In a sidebar the links stay on one line; the ones that do not fit fold into this menu (it lists them all).
+    const more = moreMenu(labels.map((label) => [I.chev, label, () => jump(label)]), 'toc-more', { html: I.more, label: 'More of this page', floating: true });
+    nav.appendChild(more); sec.appendChild(more._menu);
+    const fit = () => { if (getComputedStyle(nav).flexWrap === 'nowrap') { fitStrip(nav, links); } else { links.forEach((b) => b.classList.remove('ovf')); nav.classList.remove('folded'); } };
+    if (typeof ResizeObserver === 'function') { new ResizeObserver(fit).observe(nav); }
     const at = sec.querySelector(':scope > .policy') || sec.querySelector(':scope > .lead');
     if (at) { at.after(nav); } else { sec.prepend(nav); }
   }
@@ -1708,7 +1730,8 @@
     body.appendChild(row('Default model', `What <code>${esc(p.id)}</code> alone means as a model (<code>-m ${esc(p.id)}</code>). Pick one the ${azure ? 'resource deploys' : 'server lists'} or choose Other… for any id.`, defaultModelCtl(p, probe, upd)));
     const more = state.provMore === p.id;
     const moreRow = el('div', 'btnrow prov-more');
-    const moreBtn = el('button', 'btn sm', `<span class="chev" style="transform:rotate(${more ? 90 : 0}deg)">${I.chev}</span>Headers, timeout and model settings`);
+    const moreBtn = el('button', 'btn sm', `<span class="chev" style="transform:rotate(${more ? 90 : 0}deg)">${I.chev}</span><span class="lbl-long">Headers, timeout and model settings</span><span class="lbl-short">More settings</span>`);
+    moreBtn.title = 'Headers, timeout and model settings';
     moreBtn.setAttribute('aria-expanded', String(more));
     moreBtn.onclick = () => { state.provMore = more ? null : p.id; render(); };
     moreRow.appendChild(moreBtn); body.appendChild(moreRow);
@@ -4241,6 +4264,7 @@
     if (rs.error) { nodes.unshift(recErr()); }
     const refocus = recFocusKey(root);
     root.replaceChildren(...nodes);
+    fitTables(root);
     for (const d of root.querySelectorAll('details[data-open]')) { d.ontoggle = () => { rs.open[d.getAttribute('data-open')] = d.open; }; }
     if (refocus) { const n = root.querySelector(refocus); if (n) { n.focus({ preventScroll: true }); } }
     drawCharts(root);
@@ -4819,10 +4843,14 @@
       return false;
     }
   }
-  // Table scrollers: a right-edge fade while columns are hidden off the edge, kept current on resize and scroll.
+  // Tables never scroll sideways: once a table's columns stop fitting, its scroller gets .stack and every row becomes a
+  // block (first cell as a heading, then "Label value" pairs that wrap; settings.css). It un-stacks when the width it
+  // needed (data-need) is back. The scroll fade below stays as a fallback for content that cannot stack.
   const tblRO = typeof ResizeObserver === 'function' ? new ResizeObserver((es) => es.forEach((e) => edgeFade(e.target))) : null;
   let tblScrollers = [];
   function edgeFade(sc) {
+    if (sc.classList.contains('stack') && sc.clientWidth >= Number(sc.dataset.need || 0)) { sc.classList.remove('stack'); }
+    if (!sc.classList.contains('stack') && sc.scrollWidth - sc.clientWidth > 1) { sc.dataset.need = String(sc.scrollWidth); sc.classList.add('stack'); }
     const scrolls = sc.scrollWidth - sc.clientWidth > 1;
     sc.classList.toggle('scrolls', scrolls);
     sc.classList.toggle('more', scrolls && sc.scrollLeft + sc.clientWidth < sc.scrollWidth - 1);

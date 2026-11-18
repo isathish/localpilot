@@ -4,7 +4,7 @@
 
 /* ---- navigator ---------------------------------------------------------------------------------------------- */
 .popover.nav-pop { max-width: min(560px, calc(100vw - 20px)); }
-.popover.nav-pop .hist { width: min(540px, calc(100vw - 28px)); }
+.popover.nav-pop .hist { width: min(540px, calc(100vw - 30px)); }
 .navg { display: flex; flex-direction: column; min-width: 0; }
 .nav-head { display: flex; align-items: center; gap: 6px; margin: 2px 0 4px; }
 .nav-head .search { flex: 1 1 auto; min-width: 0; margin: 0; }
@@ -38,7 +38,7 @@ body.vscode-high-contrast .vchip.on, body.vscode-high-contrast-light .vchip.on {
 .hist-row .tag svg { width: 10px; height: 10px; vertical-align: -1px; margin-right: 2px; }
 .hist-row .tag.ttag { background: transparent; border: 1px solid var(--border-soft); }
 .hist-bar .lbl { display: none; }
-@container (min-width: 420px) { .hist-bar .lbl { display: inline; } }
+@container (min-width: 421px) { .hist-bar .lbl { display: inline; } }
 .nav-know { margin-top: 2px; border-top: 1px solid var(--border-soft); padding-top: 2px; }
 .nav-know > summary { list-style: none; cursor: pointer; padding: 6px 4px; font-size: var(--fs-label); font-weight: 600; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--muted); border-radius: var(--radius-sm); }
 .nav-know > summary::-webkit-details-marker { display: none; }
@@ -66,7 +66,7 @@ body.vscode-high-contrast .sdot:is(.ok, .warn, .err, .busy), body.vscode-high-co
 @container style(--motion-reduced: 1) { .sdot.busy { animation: none; } .cpage { animation: none; } .cp-row { transition: none; } }
 
 /* Under 360 px the views become one "Show" menu; the head button keeps its icon only. */
-@container (max-width: 359px) {
+@container (max-width: 380px) {
   .nav-views { display: none; }
   .nav-side .vsel { display: block; }
   .nav-side { flex-direction: row; flex-wrap: wrap; }
@@ -76,9 +76,9 @@ body.vscode-high-contrast .sdot:is(.ok, .warn, .err, .busy), body.vscode-high-co
 }
 
 /* An editor tab: two panes, views and projects on the left (220 px), the list on the right. */
-@media (min-width: 800px) {
+@container app (min-width: 800px) {
   .popover.nav-pop { max-width: min(900px, calc(100vw - 20px)); max-height: 78vh; }
-  .popover.nav-pop .hist { width: min(880px, calc(100vw - 28px)); }
+  .popover.nav-pop .hist { width: min(880px, calc(100vw - 30px)); }
 }
 @container (min-width: 800px) {
   .navg { display: grid; grid-template-columns: 220px minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto; grid-template-areas: "head head" "side bar" "side filter" "side list" "know foot"; column-gap: 12px; }
@@ -118,7 +118,7 @@ body.vscode-high-contrast .rbanner, body.vscode-high-contrast-light .rbanner { b
 .cp-head { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 8px 12px 8px 8px; border-bottom: 1px solid var(--border-soft); min-width: 0; }
 /* The page's icon on a tile, the glyph its row has in the navigator's Knowledge & continuity list. */
 .cp-ico { display: inline-grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: var(--radius-ctl); background: var(--tint-2); color: var(--fg); } .cp-ico svg { width: 15px; height: 15px; }
-@container cpage (max-width: 299px) { .cp-ico { display: none; } }
+@container cpage (max-width: 300px) { .cp-ico { display: none; } }
 .cp-back { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-sm); color: var(--muted); flex: none; }
 .cp-back:hover { background: var(--hover); color: var(--fg); } .cp-back svg { width: 14px; height: 14px; }
 .cp-title { flex: 1 1 auto; min-width: 0; }
@@ -129,7 +129,7 @@ body.vscode-high-contrast .rbanner, body.vscode-high-contrast-light .rbanner { b
 .cp-body { flex: 1 1 auto; overflow: auto; padding: 12px 12px 24px; min-width: 0; }
 .cp-body:focus { outline: none; }
 /* As an editor tab (wide), the page keeps a readable column instead of stretching rows and notes edge to edge. */
-@container cpage (min-width: 820px) { .cp-body { padding-inline: calc((100% - 760px) / 2); } .cp-head { padding-inline: max(10px, calc((100% - 780px) / 2)); } }
+@container cpage (min-width: 800px) { .cp-body { padding-inline: calc((100% - 760px) / 2); } .cp-head { padding-inline: max(10px, calc((100% - 780px) / 2)); } }
 .cp-sec + .cp-sec { margin-top: var(--space-5); }
 /* Section labels: the chat's one label style (caps, tracked, muted), with the count in the same line. */
 .cp-sec h3 { margin: 0 0 var(--space-1); font-size: var(--fs-label); font-weight: 600; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--muted); }
@@ -154,7 +154,7 @@ body.vscode-high-contrast .rbanner, body.vscode-high-contrast-light .rbanner { b
 .cp-empty > .btn { margin-top: 4px; }
 .cp-tabs { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 6px; }
 .cp-tabs .cp-tsel { display: none; height: 24px; border-radius: var(--radius-sm); border: 1px solid var(--border-soft); background: var(--input-bg); color: var(--input-fg); font: inherit; font-size: calc(12px * var(--fs-scale, 1)); }
-@container cpage (max-width: 359px) {
+@container cpage (max-width: 380px) {
   .cp-tabs .vchip { display: none; } .cp-tabs .cp-tsel { display: block; width: 100%; }
   .cp-ra .btn span { display: none; } .cp-ra .btn { width: 26px; padding: 0; }
   .cp-acts .btn span { display: none; }
@@ -169,7 +169,7 @@ body.vscode-high-contrast .rbanner, body.vscode-high-contrast-light .rbanner { b
 .cmp-col header b { color: var(--fg); font-size: calc(12px * var(--fs-scale, 1)); }
 .cmp-col header .btn { margin-left: auto; height: 22px; }
 .cmp-col .body { font-size: var(--fs-sm); overflow-wrap: anywhere; }
-@container cpage (max-width: 479px) {
+@container cpage (max-width: 480px) {
   .cmp-tabs { display: flex; }
   .cmp-grid { display: block; }
   .cmp-col { display: none; } .cmp-col.on { display: block; }
@@ -218,12 +218,12 @@ body.vscode-high-contrast .rbanner, body.vscode-high-contrast-light .rbanner { b
 .mm-diff .dl.del { background: var(--del-bg); } .mm-diff .dl.del i { color: var(--error-text); }
 body.vscode-high-contrast .mm-diff .dl.add, body.vscode-high-contrast-light .mm-diff .dl.add { outline: 1px dashed var(--ok); outline-offset: -1px; }
 body.vscode-high-contrast .mm-diff .dl.del, body.vscode-high-contrast-light .mm-diff .dl.del { outline: 1px dashed var(--error); outline-offset: -1px; }
-@container cpage (max-width: 359px) {
+@container cpage (max-width: 380px) {
   .mm-acts .btn span { display: none; } .mm-acts .btn { width: 26px; padding: 0; justify-content: center; }
   .mm-all { flex: 1 1 100%; }
 }
 .cp-list + .cp-sec, .cp-body > .cp-sec:not(:first-child) { margin-top: var(--space-5); }
-@container cpage (max-width: 359px) { .mm-move > span { display: none; } }
+@container cpage (max-width: 380px) { .mm-move > span { display: none; } }
 
 /* ---- Context notices on a chat (local -> cloud, smaller window, restored context) ---- */
 .rbanner.ctxn .t { line-height: 1.45; }
@@ -258,7 +258,7 @@ body.vscode-high-contrast .mm-diff .dl.del, body.vscode-high-contrast-light .mm-
 .cx-bar i::after { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--w); border-radius: 1px; background: color-mix(in srgb, var(--fg) 45%, transparent); }
 .cx-tok { flex: none; font-size: calc(11px * var(--fs-scale, 1)); color: var(--muted); font-variant-numeric: tabular-nums; }
 body.vscode-high-contrast .cx-bar i::after, body.vscode-high-contrast-light .cx-bar i::after { background: var(--fg); }
-@container cpage (max-width: 359px) {
+@container cpage (max-width: 380px) {
   .cx-item { grid-template-columns: minmax(0, 1fr) 22px; }
   .cx-item .cx-kind { grid-column: 1 / -1; }
   .cx-item .cx-text { grid-column: 1 / 2; }
@@ -285,7 +285,7 @@ body.vscode-high-contrast .cx-bar i::after, body.vscode-high-contrast-light .cx-
 .cpk-why { margin: 0 0 0 4px; flex: 1 1 140px; min-width: 0; }
 .cpk-pick { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 4px 8px; }
 .cpk-pick .btn { height: 24px; padding: 0 8px; }
-@container cpage (max-width: 359px) {
+@container cpage (max-width: 380px) {
   .cpk-pick .btn { flex: 1 1 auto; }
   .cpk-why { flex-basis: 100%; margin: 2px 0 0; }
 }
@@ -309,10 +309,10 @@ body.vscode-high-contrast .sy-status, body.vscode-high-contrast-light .sy-status
 .sy-sides > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .sy-sides span { font-size: calc(10.5px * var(--fs-scale, 1)); color: var(--muted); }
 .sy-sides code, .sy-sides pre { margin: 0; padding: 3px 6px; border-radius: var(--radius-sm); background: var(--code-bg, var(--tint-2)); font-size: calc(11px * var(--fs-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 96px; overflow: auto; }
-@container (min-width: 480px) { .sy-sides { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 481px) { .sy-sides { grid-template-columns: 1fr 1fr; } }
 .sy-revoked .cp-name { opacity: .7; }
 .sy-cats { display: grid; grid-template-columns: 1fr; gap: 2px 12px; padding: 2px 4px; }
-@container (min-width: 480px) { .sy-cats { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 481px) { .sy-cats { grid-template-columns: 1fr 1fr; } }
 .sy-cats .mm-check { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--fg); min-width: 0; }
 .sy-cats .mm-check span { min-width: 0; }
 .sy-cats input { accent-color: var(--brand); margin: 0; }
@@ -322,6 +322,6 @@ body.vscode-high-contrast .sy-status, body.vscode-high-contrast-light .sy-status
 .btn.danger.ghost { color: var(--error-text, var(--error)); }
 /* Conflict choices are labelled buttons ("Keep Office desktop's"): they keep their words at every width and wrap. */
 .sy-cf .mm-acts .btn { width: auto; height: auto; min-height: 24px; padding: 2px 8px; white-space: normal; text-align: left; line-height: 1.3; }
-@container (max-width: 359px) { .sy-cf .mm-acts .btn span { display: inline; } .sy-cf .mm-acts .btn { width: auto; padding: 2px 8px; } }
+@container (max-width: 380px) { .sy-cf .mm-acts .btn span { display: inline; } .sy-cf .mm-acts .btn { width: auto; padding: 2px 8px; } }
 /* A Trash row waiting for the host's answer (restore, delete): dimmed, its buttons disabled. */
 .cp-row[aria-busy="true"] { opacity: .6; }
