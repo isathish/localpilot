@@ -361,6 +361,7 @@ jobs:
       url: https://marketplace.visualstudio.com/items?itemName=localpilot.localpilot-visualstudio
     env:
       VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      VS_MARKETPLACE_PUBLISH: ${{ vars.VS_MARKETPLACE_PUBLISH }}
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -384,6 +385,12 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
+          # Opt-in until the extension has been tried in Visual Studio: set the repository variable
+          # VS_MARKETPLACE_PUBLISH=true to publish; otherwise the VSIX is only attached to the GitHub Release.
+          if ($env:VS_MARKETPLACE_PUBLISH -ne 'true') {
+            Write-Output "::notice::Visual Studio Marketplace publishing is off (repository variable VS_MARKETPLACE_PUBLISH is not 'true'); the VSIX is attached to the GitHub Release only."
+            "status=off (GitHub Release only)" >> $env:GITHUB_OUTPUT; exit 0
+          }
           if (-not $env:VSCE_PAT) {
             Write-Output "::warning::VSCE_PAT secret is not set; skipped the Visual Studio Marketplace. Add it and re-run 'Publish Visual Studio extension' for $env:TAG."
             "status=skipped" >> $env:GITHUB_OUTPUT; exit 0
