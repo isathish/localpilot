@@ -78,6 +78,8 @@ export interface ChatMessage {
     /** On the last assistant message of a turn: tokens generated and the time spent generating them, for the speed shown under the answer. */
     outputTokens?: number;
     genMs?: number;
+    /** On the last assistant message of a turn: what the turn's model requests added to the chat's usage (reply footer). */
+    usage?: TurnUsage;
     /** The model call that ended this turn failed: the friendly message shown in the error box. */
     error?: string;
     /** What the transcript shows instead of the content (a slash command whose expanded prompt is the content). */
@@ -154,6 +156,32 @@ export interface ModelPricing {
   output: number;
   cacheRead?: number;
   cacheWrite?: number;
+  /**
+   * Long-context prices: a request whose whole prompt (cached parts included) is above `above` tokens is billed at the
+   * highest such tier's prices. Missing cache prices fall back to the tier's input price, as for the base prices.
+   */
+  tiers?: PriceTier[];
+}
+
+export interface PriceTier {
+  above: number;
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+
+/** What one turn's model requests added to a chat's usage: input (cached included), output, cached input, cost. */
+export interface TurnUsage {
+  in: number;
+  out: number;
+  cached: number;
+  costUsd?: number;
+  /** Some request of the turn had no reported usage: its tokens were estimated. */
+  estimated?: boolean;
+  /** Requests of a cloud model without a price (the cost is then a lower bound). */
+  unpriced?: number;
+  requests: number;
 }
 
 export interface ChatRequestOptions {
@@ -184,8 +212,28 @@ export interface ProviderUsage {
   cacheReadTokens?: number;
   /** Input tokens written to the prompt cache (Anthropic cache creation). */
   cacheWriteTokens?: number;
-  /** Cost the provider reported for the request (OpenRouter `usage.cost`), in US dollars. */
+  /** Cost of the request in US dollars: reported by the provider (OpenRouter `usage.cost`) or computed from list prices. */
   costUsd?: number;
+  /** Where `costUsd` came from: the provider's own figure, or the bundled / overridden list prices. */
+  costSource?: 'provider' | 'list-price';
+  /** Output tokens spent on reasoning (OpenAI `completion_tokens_details.reasoning_tokens`); part of `completionTokens`. */
+  reasoningTokens?: number;
+  /** Server timings (Ollama): generating the output, reading the prompt, loading the weights, in ms. */
+  genMs?: number;
+  prefillMs?: number;
+  loadMs?: number;
+  /** The server reported no usage: the counts are LocalPilot's estimate (shown with a `~`). */
+  estimated?: boolean;
+}
+
+/** Quota left at the provider, from the rate-limit headers of a successful response. */
+export interface RateLimitInfo {
+  remainingRequests?: number;
+  limitRequests?: number;
+  remainingTokens?: number;
+  limitTokens?: number;
+  /** Epoch ms when the token (or request) quota resets, when the server said. */
+  resetAt?: number;
 }
 
 export type StreamEvent =
@@ -193,6 +241,8 @@ export type StreamEvent =
   | { type: 'thinking'; text: string }
   | { type: 'tool_call'; call: ToolCall }
   | ({ type: 'usage' } & ProviderUsage)
+  /** The provider's quota after this request (rate-limit headers). */
+  | ({ type: 'ratelimit' } & RateLimitInfo)
   /** Liveness while a tool call's arguments stream (nothing to show yet). */
   | { type: 'progress' }
   /** A tool call began: its id and name are known, its arguments are still streaming (the `tool_call` follows). */
@@ -210,6 +260,8 @@ export interface CompletionRequestOptions {
   stop?: string[];
   /** Keep the model loaded between requests (Ollama keep_alive). */
   keepAlive?: string;
+  /** Receives the token counts the server reported for the completion (metering); not called when it reported none. */
+  onUsage?: (u: ProviderUsage) => void;
   /** Ollama num_ctx; must match what chat/warm send for the same model, or Ollama reloads the weights. */
   contextWindow?: number;
   signal?: AbortSignal;
@@ -280,6 +332,9 @@ export interface ModelOverride {
   reasoning?: boolean;
   inputPrice?: number;
   outputPrice?: number;
+  /** Cache prices; when only input/output are overridden the bundled cache prices are dropped (they belong to the old price). */
+  cacheReadPrice?: number;
+  cacheWritePrice?: number;
   temperature?: number;
   /** How the agent offers tools: `native` (the API's tool calls) or `text` (tool calls written in the reply). */
   protocol?: 'native' | 'text';
@@ -403,7 +458,7 @@ export interface ToolContext {
   /** Skills in force for this run (preloaded, pinned or loaded with load_skill); subagents spawned from here inherit them. */
   skills?: string[];
   /** Books a subagent's model request into this run's session (and on up to the top-level chat). */
-  recordUsage?(u: ProviderUsage | undefined, model?: string, provider?: string): void;
+  recordUsage?(u: ProviderUsage | undefined, model?: string, provider?: string, extra?: UsageExtra): void;
   /**
    * Shows questions in the chat and waits. Resolves the answers, `null` when the user skipped them, or `undefined`
    * when no chat surface can show them (the tool then falls back to native pickers). Absent for subagents.
@@ -553,8 +608,12 @@ export interface SessionSummary {
   bytes?: number;
   /** Where the chat was started: `cli` for the terminal (shown with a CLI badge in VS Code's history), or the agent it was imported from. */
   origin?: 'cli' | 'claude-code' | 'codex';
-  /** The chat this one was forked from, and its title at the time (history shows "forked from …"). */
+  /** The chat this one was forked from, and its title at the time (history shows "forked from …"); for a multitask/team worker, the chat that started it. */
   parentId?: string;
+  /** A multitask/team worker chat: its usage is rolled up into the parent chat's team total. */
+  worker?: boolean;
+  /** Parent chats: the summed usage of the worker chats they started (team total), by worker id. */
+  teamUsage?: Record<string, SessionUsage>;
   parentTitle?: string;
   /** How hard the model thinks in this chat; unset follows `localpilot.thinking`. */
   think?: ThinkingLevel;
@@ -565,17 +624,58 @@ export interface SessionSummary {
   folder?: string;
 }
 
+/** What a request is for, beyond the chat's own turns (side calls are booked with one). */
+export type UsagePurpose = 'chat' | 'compaction' | 'reviewer' | 'memory' | 'inline-edit' | 'completion' | 'lm-api' | 'other';
+
+/** Facts about a request that `addUsage` needs besides its counts. */
+export interface UsageExtra {
+  /** The model is a cloud model: without a cost the request is counted as unpriced. */
+  remote?: boolean;
+  purpose?: UsagePurpose;
+  /** Wall-clock time of the request, for "API time". */
+  durationMs?: number;
+}
+
+/** One model's share of a chat's usage (`SessionUsage.byModel`, keyed `provider/model`). `in` is uncached input. */
+export interface ModelUsage {
+  in: number;
+  out: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number;
+  costUsd?: number;
+  requests: number;
+  /** Requests of a cloud model without a known price. */
+  unpriced: number;
+}
+
 /** Running totals for a chat. `promptTokens` is the uncached input only; cached input is counted in the cache fields. */
 export interface SessionUsage {
   promptTokens: number;
   completionTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  /** Sum of provider-reported costs; absent when no request reported one. */
+  /** Sum of request costs (provider-reported or from list prices); absent when no request had one. */
   costUsd?: number;
   requests: number;
+  /** Requests of cloud models without a known price: `costUsd` is then a lower bound ("≥ $x · n unpriced"). */
+  unpriced?: number;
+  /** Requests whose tokens were estimated because the server reported none. */
+  estimated?: number;
+  /** Output tokens spent on reasoning, where the server says. */
+  reasoningTokens?: number;
+  /** Requests that reported a cost of their own (the rest were priced from list prices). */
+  providerCosted?: number;
+  /** Sum of the requests' wall-clock time (API time), in ms. */
+  apiMs?: number;
   /** The share of the totals spent by subagents. */
-  subagentTokens?: { promptTokens: number; completionTokens: number; requests: number };
+  subagentTokens?: { promptTokens: number; completionTokens: number; requests: number; cacheReadTokens?: number; cacheWriteTokens?: number; costUsd?: number; unpriced?: number };
+  /** Totals per `provider/model`. */
+  byModel?: Record<string, ModelUsage>;
+  /** Requests and tokens of side calls (compaction, reviewer, memory…) by purpose; already part of the totals. */
+  byPurpose?: Partial<Record<UsagePurpose, { requests: number; tokens: number; costUsd?: number }>>;
+  /** Quota left at the provider after the last request that reported it. */
+  rateLimit?: RateLimitInfo & { provider?: string; at: number };
   /** Model and provider of the last request. */
   model?: string;
   provider?: string;
@@ -699,6 +799,11 @@ export interface AgentEvent {
      * Payload: { wanted, used, usedName, reason, fallback, cloud }.
      */
     | 'route'
+    /**
+     * A spending limit (`localpilot.budget.*`, `--max-budget-usd`, `--max-tokens`) is at 80% (`level: 'warn'`) or reached
+     * (`level: 'stop'`, the run stops before its next step). Payload: { level, message, limit }.
+     */
+    | 'budget'
     | 'turn_end';
   payload?: unknown;
 }

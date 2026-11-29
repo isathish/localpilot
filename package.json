@@ -1939,7 +1939,7 @@
               },
               "modelOverrides": {
                 "type": "object",
-                "markdownDescription": "Per-model settings by model id: `contextWindow`, `maxOutput`, `vision`, `reasoning`, `inputPrice` and `outputPrice` (US dollars per 1M tokens), `temperature`, and `protocol` (`native` tool calls or `text`: tool calls written in the reply, for servers whose native tool calling is broken).",
+                "markdownDescription": "Per-model settings by model id: `contextWindow`, `maxOutput`, `vision`, `reasoning`, `inputPrice`, `outputPrice`, `cacheReadPrice` and `cacheWritePrice` (US dollars per 1M tokens; overriding input/output drops the bundled cache prices unless they are overridden too), `temperature`, and `protocol` (`native` tool calls or `text`: tool calls written in the reply, for servers whose native tool calling is broken).",
                 "additionalProperties": {
                   "type": "object",
                   "properties": {
@@ -1959,6 +1959,12 @@
                       "type": "number"
                     },
                     "outputPrice": {
+                      "type": "number"
+                    },
+                    "cacheReadPrice": {
+                      "type": "number"
+                    },
+                    "cacheWritePrice": {
                       "type": "number"
                     },
                     "temperature": {
@@ -2062,6 +2068,24 @@
           "minimum": 0,
           "maximum": 3600,
           "markdownDescription": "How long to wait for a model's first token before the request counts as stalled and is retried, in seconds. Local models may need minutes to load into memory and read a long prompt; raise this for slow machines or very large models. `0` waits without a limit. While a request waits, the chat shows the time left with **Keep waiting**, **Switch model** and (with `#localpilot.routing.fallbackModels#` set) the first fallback model. A provider's own `timeoutMs` is a floor, and a request queued behind others gets their time too."
+        },
+        "localpilot.budget.maxCostUsdPerRun": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Stop a run (one message and everything it starts: subagents, compaction, the auto-mode reviewer) once its model requests cost this many US dollars. `0` = no limit. The chat warns at 80%. Only priced requests count: local models are free and cloud models without a known price add nothing (see `#localpilot.budget.maxTokensPerRun#`). The CLI's `--max-budget-usd` overrides it for one run."
+        },
+        "localpilot.budget.maxTokensPerRun": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Stop a run once its model requests used this many tokens (input, cached input and output). `0` = no limit. The chat warns at 80%. The CLI's `--max-tokens` overrides it for one run."
+        },
+        "localpilot.budget.maxCostUsdPerChat": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Stop a run once the whole chat has cost this many US dollars (all its turns). `0` = no limit. The chat warns at 80%."
         },
         "localpilot.prewarm": {
           "type": "boolean",

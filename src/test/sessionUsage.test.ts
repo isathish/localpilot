@@ -25,7 +25,7 @@ suite('session usage (tokens, cache, cost)', () => {
     assert.strictEqual(u.completionTokens, 105);
     assert.strictEqual(u.requests, 4, 'a request without a usage report still counts');
     assert.ok(Math.abs((u.costUsd ?? 0) - 0.003) < 1e-12);
-    assert.deepStrictEqual(u.subagentTokens, { promptTokens: 50, completionTokens: 5, requests: 1 });
+    assert.deepStrictEqual(u.subagentTokens, { promptTokens: 50, completionTokens: 5, requests: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.001 });
     assert.strictEqual(u.model, 'm', 'a subagent request does not replace the last model');
     assert.strictEqual(u.provider, 'openrouter');
     assert.strictEqual(addUsage(undefined, { promptTokens: 10 }).costUsd, undefined, 'no cost when none was reported');
@@ -37,7 +37,9 @@ suite('session usage (tokens, cache, cost)', () => {
       completionTokens: 40,
       cacheReadTokens: 512,
       cacheWriteTokens: undefined,
+      reasoningTokens: undefined,
       costUsd: 0.0042,
+      costSource: 'provider',
     });
     const plain = usageOf({ prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: null });
     assert.strictEqual(plain.cacheReadTokens, undefined);
@@ -62,7 +64,8 @@ suite('session usage (tokens, cache, cost)', () => {
       for await (const e of p.chat({ model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: 'hi' }] })) {
         events.push(e);
       }
-      const usage = events.find((e) => e.type === 'usage');
+      // The input arrives with message_start; the last usage event carries the whole request.
+      const usage = events.filter((e) => e.type === 'usage').pop();
       assert.deepStrictEqual(usage, { type: 'usage', promptTokens: 3420, completionTokens: 7, cacheReadTokens: 3000, cacheWriteTokens: 400 });
       const total = addUsage(undefined, usage?.type === 'usage' ? usage : undefined, 'claude-sonnet-4-5', 'claude');
       assert.strictEqual(total.promptTokens, 20);

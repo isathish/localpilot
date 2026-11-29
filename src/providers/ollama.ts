@@ -5,6 +5,7 @@ import {
   LLMProvider,
   ModelInfo,
   ProviderConfig,
+  ProviderUsage,
   StreamEvent,
   WarmOptions,
 } from '../types';
@@ -40,7 +41,18 @@ interface OllamaChatChunk {
   done_reason?: string;
   prompt_eval_count?: number;
   eval_count?: number;
+  /** Server timings in nanoseconds. */
+  prompt_eval_duration?: number;
+  eval_duration?: number;
+  load_duration?: number;
   error?: string;
+}
+
+/** The final chunk's counts and server timings (nanoseconds → ms). */
+export function ollamaUsage(c: Pick<OllamaChatChunk, 'prompt_eval_count' | 'eval_count' | 'prompt_eval_duration' | 'eval_duration' | 'load_duration'>): ProviderUsage {
+  const ms = (ns: number | undefined) => (typeof ns === 'number' && Number.isFinite(ns) && ns > 0 ? Math.round(ns / 1e6) : undefined);
+  const u: ProviderUsage = { promptTokens: c.prompt_eval_count, completionTokens: c.eval_count, genMs: ms(c.eval_duration), prefillMs: ms(c.prompt_eval_duration), loadMs: ms(c.load_duration) };
+  return Object.fromEntries(Object.entries(u).filter(([, v]) => v !== undefined)) as ProviderUsage;
 }
 
 /** Native Ollama provider (`/api/chat`, `/api/generate`, `/api/tags`, `/api/show`). */
@@ -209,7 +221,7 @@ export class OllamaProvider implements LLMProvider {
       }
       if (chunk.done) {
         yield* split.flush();
-        yield { type: 'usage', promptTokens: chunk.prompt_eval_count, completionTokens: chunk.eval_count };
+        yield { type: 'usage', ...ollamaUsage(chunk) };
         yield { type: 'done', finishReason: chunk.done_reason };
       }
     }
@@ -231,7 +243,7 @@ export class OllamaProvider implements LLMProvider {
   }
 
   private async generate(opts: CompletionRequestOptions): Promise<string> {
-    const res = await postJson<{ response: string }>(
+    const res = await postJson<{ response: string } & Parameters<typeof ollamaUsage>[0]>(
       `${this.baseUrl}/api/generate`,
       {
         model: opts.model,
@@ -250,6 +262,9 @@ export class OllamaProvider implements LLMProvider {
       this.headers,
       opts.signal
     );
+    if (res.eval_count !== undefined || res.prompt_eval_count !== undefined) {
+      opts.onUsage?.(ollamaUsage(res));
+    }
     return res.response ?? '';
   }
 

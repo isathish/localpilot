@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { ChatRequestOptions, CompletionRequestOptions, LLMProvider, ModelInfo, ProviderConfig, StreamEvent } from '../types';
+import { ChatMessage, ChatRequestOptions, CompletionRequestOptions, LLMProvider, ModelInfo, ProviderConfig, ProviderUsage, StreamEvent } from '../types';
 import { completeViaChat } from './cloud';
 import { isOwnVendor, lmIdsChangeGate, lmModelInfo, LmTurn, toLmTurns, VSCODE_LM_BASE_URL } from './vscodeLmMessages';
 
@@ -119,15 +119,19 @@ export class VscodeLmProvider implements LLMProvider {
         throw lmError(e, model.name);
       }
       let calls = 0;
+      let out = '';
       try {
         for await (const part of response.stream) {
           if (part instanceof vscode.LanguageModelTextPart) {
             if (part.value) {
+              out += part.value;
               yield { type: 'text', text: part.value };
             }
           } else if (part instanceof vscode.LanguageModelToolCallPart) {
             calls++;
-            yield { type: 'tool_call', call: { id: part.callId || `call_${calls}`, name: part.name, arguments: JSON.stringify(part.input ?? {}) } };
+            const args = JSON.stringify(part.input ?? {});
+            out += part.name + args;
+            yield { type: 'tool_call', call: { id: part.callId || `call_${calls}`, name: part.name, arguments: args } };
           }
         }
       } catch (e) {
@@ -135,6 +139,11 @@ export class VscodeLmProvider implements LLMProvider {
           throw new Error('aborted');
         }
         throw lmError(e, model.name);
+      }
+      // VS Code reports no usage: the model's own tokenizer counts the prompt and the answer (billing stays with the extension).
+      const usage = await lmUsage(model, opts.messages, out, cts.token);
+      if (usage) {
+        yield { type: 'usage', ...usage };
       }
       yield { type: 'done', finishReason: calls ? 'tool_calls' : 'stop' };
     } finally {
@@ -145,5 +154,17 @@ export class VscodeLmProvider implements LLMProvider {
 
   complete(opts: CompletionRequestOptions): Promise<string> {
     return completeViaChat(this, opts);
+  }
+}
+
+/** Token counts from the model's own `countTokens` (prompt messages and the answer); undefined when it cannot count. */
+export async function lmUsage(model: Pick<vscode.LanguageModelChat, 'countTokens'>, messages: readonly ChatMessage[], output: string, token?: vscode.CancellationToken): Promise<ProviderUsage | undefined> {
+  try {
+    const counts = await Promise.all(messages.map((m) => model.countTokens(`${m.content}${m.toolCalls?.length ? JSON.stringify(m.toolCalls) : ''}`, token)));
+    const promptTokens = counts.reduce((a, n) => a + (Number.isFinite(n) ? n : 0), 0);
+    const completionTokens = output ? await model.countTokens(output, token) : 0;
+    return { promptTokens, completionTokens };
+  } catch {
+    return undefined;
   }
 }

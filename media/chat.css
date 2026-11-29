@@ -1260,6 +1260,9 @@ pre.numbered .t { padding-right: 14px; }
 .afoot .acts .sep { align-self: center; width: 1px; height: 14px; margin: 0 4px; background: var(--border-soft); }
 @container messages (max-width: 260px) { .afoot .acts button.chg span { display: none; } .afoot .acts button.chg { width: 24px; padding: 0; justify-content: center; } }
 /* Narrow: drop the speed, then the model's size tag and the one-tab diff (the changes panel has it too), before anything ellipsizes. */
+/* The turn's usage ("1.2k↑ 340↓ · $0.004") goes first, at a wider width than the speed; its tooltip keeps the detail. */
+.afoot .info .tuse { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@container messages (max-width: 480px) { .afoot .info .tuse, .afoot .info i:has(+ .tuse) { display: none; } }
 @container messages (max-width: 400px) { .afoot .info .spd, .afoot .info .spd + i, .afoot .info i:has(+ .spd) { display: none; } }
 @container messages (max-width: 340px) { .afoot .mdl { max-width: 140px; } .afoot .acts [data-act="viewChangesDiff"] { display: none; } }
 @container messages (max-width: 320px) { .afoot .info .mtag { display: none; } }
@@ -1704,11 +1707,12 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .rec { border-top-co
 .stopped-acts .acts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .stopped-acts .btn { height: 24px; } .stopped-acts .btn svg { width: 11px; height: 11px; }
 /* Slow model, fallback and retry notes: one row each, no dashed box. */
-.note.wait, .note.route, .note.retry { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 4px 0; padding: 2px 0; border: none; font-size: var(--fs-xs); color: var(--muted); min-width: 0; }
-.note.wait .ico, .note.route .ico, .note.retry .ico { display: inline-grid; place-items: center; flex: none; width: 14px; }
+.note.wait, .note.route, .note.retry, .note.budget { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 4px 0; padding: 2px 0; border: none; font-size: var(--fs-xs); color: var(--muted); min-width: 0; }
+.note.wait .ico, .note.route .ico, .note.retry .ico, .note.budget .ico { display: inline-grid; place-items: center; flex: none; width: 14px; }
 .note.wait .ico svg, .note.retry .ico svg { width: 12px; height: 12px; animation: spin 1.2s linear infinite; }
 .note.retry.ok .ico svg, .note.retry.failed .ico svg { animation: none; }
 .note.retry.ok .ico { color: var(--muted); } .note.retry.failed .ico { color: var(--warn-text); }
+.note.budget .ico { color: var(--warn-text); } .note.budget .ico svg { width: 12px; height: 12px; } .note.budget.failed { color: var(--fg); }
 .note.wait .t { color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
 .note.wait .lim { opacity: .85; white-space: nowrap; }
 .note.wait.long .lim { color: var(--warn-text); }

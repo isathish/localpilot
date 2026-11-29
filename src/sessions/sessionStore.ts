@@ -24,9 +24,9 @@ export function isEmptySession(s: Pick<Session, 'messages' | 'pinned' | 'plan'>)
 
 /** The list row of a session: everything but the transcript and other per-turn state. */
 function summaryOf(s: Session, bytes?: number): SessionSummary {
-  const { id, title, createdAt, updatedAt, model, mode, specialist, plan, pinned, worktree, isolated, group, skills, origin, parentId, parentTitle, folder } = s;
+  const { id, title, createdAt, updatedAt, model, mode, specialist, plan, pinned, worktree, isolated, group, skills, origin, parentId, parentTitle, folder, worker, teamUsage } = s;
   const usage = s.usage ? { ...s.usage, subagentTokens: s.usage.subagentTokens && { ...s.usage.subagentTokens } } : undefined;
-  return { id, title, createdAt, updatedAt, model, mode, ...(specialist ? { specialist } : {}), plan, messageCount: s.messages.length, pinned, worktree, isolated, group, skills, usage, bytes, origin, parentId, parentTitle, ...(folder ? { folder } : {}) };
+  return { id, title, createdAt, updatedAt, model, mode, ...(specialist ? { specialist } : {}), plan, messageCount: s.messages.length, pinned, worktree, isolated, group, skills, usage, bytes, origin, parentId, parentTitle, ...(folder ? { folder } : {}), ...(worker ? { worker } : {}), ...(teamUsage ? { teamUsage } : {}) };
 }
 
 export { sessionHtml, sessionMarkdown } from './sessionExport';

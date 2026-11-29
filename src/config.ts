@@ -177,6 +177,8 @@ export interface LocalPilotConfig {
   toolTimeouts: { defaultSeconds: number; perTool: Record<string, number> };
   /** Seconds to wait for a model's first token before the request counts as stalled (0 = no limit). */
   firstTokenTimeoutSeconds: number;
+  /** Spending limits per run and per chat (0 = off): warn at 80%, stop the run at 100%. */
+  budget: { maxCostUsdPerRun: number; maxTokensPerRun: number; maxCostUsdPerChat: number };
   /** Extra repositories the agent can work across, name → path (besides the workspace folders and .localpilot/repos.json). */
   repos: Record<string, string>;
   skillsPaths: string[];
@@ -272,6 +274,12 @@ export function providerScope(i: { globalValue?: ProviderConfig[]; workspaceValu
 
 export function editableProviders(): { list: ProviderConfig[]; target: vscode.ConfigurationTarget } {
   return providerScope(vscode.workspace.getConfiguration(SECTION).inspect<ProviderConfig[]>('providers'));
+}
+
+/** A limit setting: a finite number ≥ 0, else 0 (off). */
+function nonNegative(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 export function getConfig(): LocalPilotConfig {
@@ -379,6 +387,11 @@ export function getConfig(): LocalPilotConfig {
     toolTimeouts: {
       defaultSeconds: Math.max(0, Math.min(86_400, Math.floor(Number(c.get<number>('tools.timeoutSeconds', 300)) || 0))),
       perTool: Object.fromEntries(Object.entries(c.get<Record<string, unknown>>('tools.timeouts', {}) ?? {}).filter(([, v]) => typeof v === 'number' && Number.isFinite(v) && v >= 0).map(([k, v]) => [k, Math.floor(v as number)])),
+    },
+    budget: {
+      maxCostUsdPerRun: nonNegative(c.get<number>('budget.maxCostUsdPerRun', 0)),
+      maxTokensPerRun: Math.floor(nonNegative(c.get<number>('budget.maxTokensPerRun', 0))),
+      maxCostUsdPerChat: nonNegative(c.get<number>('budget.maxCostUsdPerChat', 0)),
     },
     firstTokenTimeoutSeconds: (() => { const n = Number(c.get<number>('firstTokenTimeoutSeconds', 180)); return Number.isFinite(n) ? (n <= 0 ? 0 : Math.max(15, Math.min(3600, Math.floor(n)))) : 180; })(),
     repos: Object.fromEntries(Object.entries(c.get<Record<string, unknown>>('repos', {}) ?? {}).filter(([, v]) => typeof v === 'string')) as Record<string, string>,

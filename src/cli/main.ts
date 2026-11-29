@@ -221,6 +221,8 @@ ${bold('Options')}
   --json                       one-shot runs: one JSON event per line on stdout, then a run_result line
   --timeout <s>                stop the run after this long (90, 90s, 5m) and exit with code 124
   --retries <n>                stop after n failed steps in a row (localpilot.maxConsecutiveMistakes); exit code 3
+  --max-budget-usd <n>         stop the run once its model requests cost $n (localpilot.budget.maxCostUsdPerRun); exit code 6
+  --max-tokens <n>             stop the run once it used n tokens (localpilot.budget.maxTokensPerRun); exit code 6
 ${REQUIRE_VERIFIED_HELP}
   --yolo                       for CI: --yes, only the core file and command tools, --retries 3, no MCP unless --mcp
   -s, --system <text|@file>    add to the system prompt; --system-replace uses it instead of LocalPilot's persona
@@ -248,7 +250,7 @@ ${bold('In a session')}
   /mcp:<server>:<prompt> args…   run an MCP server's prompt (arguments by position or key=value)
   /skill <name> <task>   run a task with a skill preloaded   /agent <name> <task>   hand a task to a subagent (also as -p "/skill …")
   /<skill-name> <task>   same as /skill   /deep-planning <task>   plan in Plan mode, saved to implementation_plan.md   /newrule   write a project rule
-  /compact   summarise older messages   /context   context use   /memory   instruction files and memory notes (/memory list|search|add|rm …)
+  /compact   summarise older messages   /context   context use   /cost (/usage)   tokens and cost by model   /memory   instruction files and memory notes (/memory list|search|add|rm …)
   /skills   /agents   /plugins   lists   /mcp [enable|disable|restart <name> [--save]]   MCP servers, their tools and errors
   /yes on|off   auto-approve (the prompt shows [auto])   /settings [filter]   effective settings   /settings set <key> <value>   save one
   Tab completes /commands and @paths (@path attaches a file or image)   Shift+Tab cycles the mode
@@ -375,6 +377,8 @@ function parseArgs(argv: string[]): Args {
     else if (x === '-s' || x === '--system') {a.system = next();}
     else if (x === '--system-replace') {a.systemReplace = true;}
     else if (x === '--timeout') {const v = next(); a.timeoutMs = parseDuration(v); if (!a.timeoutMs) {a.error = a.error ?? `--timeout takes a duration in seconds (90, 90s, 5m; got "${v}")`;}}
+    else if (x === '--max-budget-usd') {const v = next(); const n = Number(v); if (/^\d+(\.\d+)?$/.test(v) && n > 0) {cliOverrides['budget.maxCostUsdPerRun'] = n;} else {a.error = a.error ?? `--max-budget-usd takes an amount in US dollars (0.50; got "${v}")`;}}
+    else if (x === '--max-tokens') {const v = next(); if (/^\d+$/.test(v) && Number(v) > 0) {cliOverrides['budget.maxTokensPerRun'] = Number(v);} else {a.error = a.error ?? `--max-tokens takes a number of tokens (got "${v}")`;}}
     else if (x === '--retries') {const v = next(); if (/^\d+$/.test(v)) {a.retries = Number(v);} else {a.error = a.error ?? `--retries takes a number (got "${v}")`;}}
     else if (x === '--yolo') {a.yolo = true;}
     else if (x === '--mcp') {a.mcpFlag = true;}
@@ -1272,6 +1276,8 @@ async function runTurn(core: Core, session: Session, text: string, files: string
           case 'recovery': if (!p.childId) {recovery = p as unknown as RecoveryEventPayload; notes.lines(recovery).forEach((l) => r.note(l)); if (core.store) { core.store.save(session); void core.store.flush(session).catch(() => undefined); }} break;
           case 'todos': r.todos((e.payload as TodoItem[]) ?? []); break;
           case 'memory': r.note(`Saved to memory: ${((p.saved as string[]) ?? []).join(', ')}`); break;
+          // Spending limits: the 80% warning goes to stderr (also in --print/--json runs); the stop arrives as the run's error.
+          case 'budget': if (!p.childId && p.level === 'warn') {process.stderr.write(`${STYLE.yellow(`warning: ${String(p.message)}`)}\n`);} break;
           case 'compaction': r.note(`Context compacted ${(p.before as number).toLocaleString()} → ${(p.after as number).toLocaleString()} tokens`); break;
           case 'skill_suggestions': {
             const sk = (p.skills as { name: string }[]) ?? []; const cr = p.create as { slug: string; count: number } | undefined;
@@ -2871,7 +2877,7 @@ async function main(): Promise<void> {
   const promptText = (): string => `${isAutoApprove() ? `${yellow('[auto]')} ` : ''}${amber('◆')} `;
   /** Shift+Tab sends a Tab that readline would complete on: the completer skips that one. */
   let shiftTab = false;
-  const BUILTIN_SLASH = ['/help', '/exit', '/quit', '/mode', '/team', '/model', '/models', '/providers', '/changes', '/undo', '/keep', '/isolate', '/apply', '/discard', '/clear', '/file', '/attach', '/doctor', '/history', '/resume', '/fork', '/trash', '/branch', '/sync', '/recovery', '/skill', '/agent', '/commands', '/prompts', '/permissions', '/hooks', '/queue', '/deep-planning', '/compact', '/smol', '/skills', '/agents', '/mcp', '/memory', '/context', '/yes', '/thinking', '/settings', '/plugins'];
+  const BUILTIN_SLASH = ['/help', '/exit', '/quit', '/mode', '/team', '/model', '/models', '/providers', '/changes', '/undo', '/keep', '/isolate', '/apply', '/discard', '/clear', '/file', '/attach', '/doctor', '/history', '/resume', '/fork', '/trash', '/branch', '/sync', '/recovery', '/skill', '/agent', '/commands', '/prompts', '/permissions', '/hooks', '/queue', '/deep-planning', '/compact', '/smol', '/skills', '/agents', '/mcp', '/memory', '/context', '/cost', '/usage', '/yes', '/thinking', '/settings', '/plugins'];
   const completer = createCompleter({
     commands: () => [...BUILTIN_SLASH, ...core.commands.map((c) => c.invoke), ...core.skills.enabledSkills.map((s) => `/${s.name}`), ...(core.mcp?.promptCommands ?? []).map((p) => p.invoke)],
     root: () => runRoot(),
@@ -3127,7 +3133,7 @@ async function main(): Promise<void> {
         return conversationSlash(cmd, arg, { c: core.continuity, sessionId: () => session.id, style: STYLE, reload: (id) => { const s = store.get(id); if (s && id === session.id) { session = s; console.log(resumeBanner(session, STYLE, 'Resumed')); } } });
       case 'recovery':
         return recoverySlash(cmd, arg, { service: core.healing.service, store: core.healing.store, sessionId: () => session.id, root: runRoot, budget: (st) => attemptBudget(getConfig().healing, st), resume: resumeRecovery, style: STYLE });
-      case 'compact': case 'smol': case 'skills': case 'agents': case 'mcp': case 'memory': case 'context': case 'yes': case 'auto': case 'settings': case 'plugins':
+      case 'compact': case 'smol': case 'skills': case 'agents': case 'mcp': case 'memory': case 'context': case 'cost': case 'usage': case 'yes': case 'auto': case 'settings': case 'plugins':
         // `/memory list|search|add|…` work on every memory type (1.7); a bare `/memory` keeps the report.
         if (cmd === 'memory' && (await memorySlash(arg, { c: core.continuity, style: STYLE }))) {
           return true;
@@ -3277,7 +3283,7 @@ async function main(): Promise<void> {
       if (current) {
         return; // a run started meanwhile
       }
-      process.stdout.write(`${dim(statusLineText({ model: session.model || modelInfo.id, mode: session.mode, ctxPercent, git, auto: isAutoApprove(), costUsd: session.usage?.costUsd }))}\n`);
+      process.stdout.write(`${dim(statusLineText({ model: session.model || modelInfo.id, mode: session.mode, ctxPercent, git, auto: isAutoApprove(), costUsd: session.usage?.costUsd, unpriced: session.usage?.unpriced, estimated: session.usage?.estimated }))}\n`);
     }
     rl!.setPrompt(promptText());
     rl!.prompt();

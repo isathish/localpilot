@@ -10,6 +10,11 @@ export function setTelemetryRecorder(r: Pick<Telemetry, 'record'> | undefined): 
   recorder = r;
 }
 
+/** The recorder attached now (tests swap it and put it back). */
+export function getTelemetryRecorder(): Pick<Telemetry, 'record'> | undefined {
+  return recorder;
+}
+
 /** Records an event on the shared recorder, if one is attached. Never throws. */
 export function recordTelemetry(e: TelemetryInput): void {
   try {

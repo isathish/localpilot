@@ -7,6 +7,7 @@ import {
   ModelInfo,
   ProviderConfig,
   ProviderUsage,
+  RateLimitInfo,
   StreamEvent,
 } from '../types';
 import { AnthropicProvider } from './anthropic';
@@ -23,6 +24,7 @@ import { effortOf, openRouterReasoning } from './thinkingParams';
 import { ThinkTagSplitter } from './thinkTags';
 import { pairToolCalls } from './toolPairing';
 import { openAiCompatFamily, sanitizeTools } from '../tools/schemaSanitize';
+import { parseRateLimit } from './rateLimits';
 import { repairJson } from '../agent/healing/jsonRepair';
 
 /** Default provider labels that say nothing about the server actually answering (vLLM's port is also colibri's). */
@@ -71,6 +73,9 @@ interface OpenAIChunk {
     prompt_tokens?: number;
     completion_tokens?: number;
     prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } | null;
+    completion_tokens_details?: { reasoning_tokens?: number } | null;
+    /** DeepSeek: input served from its context cache. */
+    prompt_cache_hit_tokens?: number;
     /** OpenRouter: what the request cost, in credits (US dollars). */
     cost?: number;
   } | null;
@@ -88,9 +93,11 @@ export function usageOf(u: NonNullable<OpenAIChunk['usage']>): ProviderUsage {
   return {
     promptTokens: num(u.prompt_tokens),
     completionTokens: num(u.completion_tokens),
-    cacheReadTokens: num(u.prompt_tokens_details?.cached_tokens) || undefined,
+    cacheReadTokens: num(u.prompt_tokens_details?.cached_tokens) || num(u.prompt_cache_hit_tokens) || undefined,
     cacheWriteTokens: num(u.prompt_tokens_details?.cache_write_tokens) || undefined,
+    reasoningTokens: num(u.completion_tokens_details?.reasoning_tokens) || undefined,
     costUsd: num(u.cost),
+    ...(num(u.cost) !== undefined ? { costSource: 'provider' as const } : {}),
   };
 }
 
@@ -350,8 +357,9 @@ export class OpenAICompatProvider implements LLMProvider {
           supportsFim: !this.remote && /coder|code|starcoder|codestral|deepseek/i.test(m.id),
           supportsThinking: facts?.reasoning || undefined,
           remote: this.remote || undefined,
-          // Only the API the prices belong to is priced: a gateway's own prices are unknown.
-          pricing: pricingOf(modelFacts(base, this.factsKey), this.factsKey),
+          // Only the API the prices belong to is priced: a gateway's own prices are unknown. Claude on Azure (Foundry)
+          // is billed at Anthropic's own rates, so it is priced from the Anthropic table.
+          pricing: this.azureClaudePricing(base) ?? pricingOf(modelFacts(base, this.factsKey), this.factsKey),
         };
         // Local servers (Docker Model Runner, LM Studio, llama.cpp) say nothing about vision: go by the catalog, then the name.
         if (vision === undefined) {
@@ -360,6 +368,11 @@ export class OpenAICompatProvider implements LLMProvider {
         return info;
       });
     return applyModelOverrides(listed, this.cfg.modelOverrides);
+  }
+
+  /** Claude deployed on this Azure resource (Foundry) is billed at Anthropic's list prices. */
+  private azureClaudePricing(base: string): ModelInfo['pricing'] {
+    return isAzureUrl(this.baseUrl) && /claude/i.test(base) ? pricingOf(modelFacts(base, 'anthropic'), 'anthropic') : undefined;
   }
 
   /** The Anthropic client for a Claude deployment on this Azure resource; undefined for every other model. */
@@ -439,8 +452,11 @@ export class OpenAICompatProvider implements LLMProvider {
     const split = new ThinkTagSplitter({ probeChars: this.remote || opts.think === false ? 0 : undefined });
     /** Tool calls whose start (id and name) was announced while their arguments stream. */
     const announced = new Set<number>();
+    // Some servers repeat a running usage block on every chunk: only the last one counts, sent once at the end.
+    let usage: ProviderUsage | undefined;
+    let limits: RateLimitInfo | undefined;
 
-    for await (const chunk of this.stream(opts.model, body, opts.signal)) {
+    for await (const chunk of this.stream(opts.model, body, opts.signal, (h) => (limits = parseRateLimit(h)))) {
       if (chunk.error) {
         throw streamError(chunk.error, `${this.baseUrl}/chat/completions`);
       }
@@ -452,7 +468,7 @@ export class OpenAICompatProvider implements LLMProvider {
         }
       }
       if (chunk.usage) {
-        yield { type: 'usage', ...usageOf(chunk.usage) };
+        usage = usageOf(chunk.usage);
       }
       for (const choice of chunk.choices ?? []) {
         const d = choice.delta;
@@ -527,6 +543,12 @@ export class OpenAICompatProvider implements LLMProvider {
     for (const [, tc] of [...pending.entries()].sort((a, b) => a[0] - b[0])) {
       yield { type: 'tool_call', call: { id: tc.id, name: tc.name, arguments: tc.args || '{}', ...(tc.extra ? { extra: tc.extra } : {}) } };
     }
+    if (usage) {
+      yield { type: 'usage', ...usage };
+    }
+    if (limits) {
+      yield { type: 'ratelimit', ...limits };
+    }
     yield { type: 'done', finishReason: finish };
   }
 
@@ -535,13 +557,13 @@ export class OpenAICompatProvider implements LLMProvider {
    * `temperature`, `max_tokens`; many: `reasoning_effort`, `stream_options`…): such a 4xx is answered by dropping or
    * renaming the parameter and asking again, before anything was streamed, and remembered for the model.
    */
-  private async *stream(model: string, body: Record<string, unknown>, signal?: AbortSignal): AsyncGenerator<OpenAIChunk> {
+  private async *stream(model: string, body: Record<string, unknown>, signal?: AbortSignal, onHeaders?: (h: Headers) => void): AsyncGenerator<OpenAIChunk> {
     const learned = this.learnedFixes.get(model) ?? new Set<string>();
     for (const name of learned) {
       PARAM_FIXES.find((f) => f.name === name)?.apply(body);
     }
     for (let attempt = 0; ; attempt++) {
-      const it = streamSse<OpenAIChunk>(this.url('/chat/completions'), body, this.headers, signal)[Symbol.asyncIterator]();
+      const it = streamSse<OpenAIChunk>(this.url('/chat/completions'), body, this.headers, signal, onHeaders)[Symbol.asyncIterator]();
       let first: IteratorResult<OpenAIChunk>;
       try {
         first = await it.next();
@@ -587,7 +609,10 @@ export class OpenAICompatProvider implements LLMProvider {
       body.stop = opts.stop;
     }
     try {
-      const res = await postJson<{ choices?: { text?: string }[] }>(this.url('/completions'), body, this.headers, opts.signal);
+      const res = await postJson<{ choices?: { text?: string }[]; usage?: OpenAIChunk['usage'] }>(this.url('/completions'), body, this.headers, opts.signal);
+      if (res.usage) {
+        opts.onUsage?.(usageOf(res.usage));
+      }
       return res.choices?.[0]?.text ?? '';
     } catch (e) {
       if (!opts.suffix || opts.signal?.aborted || !/suffix/i.test(e instanceof Error ? e.message : String(e))) {

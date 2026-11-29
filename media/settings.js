@@ -158,7 +158,7 @@
     ['models', 'models.autoSetup', 'Offer automatic setup'], ['models', 'routing.enabled', 'Route automatically'], ['models', 'models.localOnly', 'Local models only for automatic picks'], ['models', 'models.autoTune', 'Learn from usage'],
     ['models', 'defaultModel', 'Default model for agent & chat'], ['models', 'inlineCompletion.model', 'Inline completions model'], ['models', 'routing.vision', 'Images model'],
     ['models', 'routing.reasoning', 'Plan mode model'], ['models', 'routing.fast', 'Read-only subagents model'], ['models', 'routing.coding', 'Implementing subagents model'],
-    ['models', 'routing.parallelModels', 'Spread parallel work across models'], ['models', 'routing.fallbackModels', 'Fallback order'], ['models', 'firstTokenTimeoutSeconds', 'First-token wait limit'], ['mcp', 'mcp.toolApprovals', 'MCP tool approvals (per tool)'], ['models', 'contextWindow', 'Context window'], ['models', 'maxOutputTokens', 'Max output tokens'],
+    ['models', 'routing.parallelModels', 'Spread parallel work across models'], ['models', 'routing.fallbackModels', 'Fallback order'], ['models', 'firstTokenTimeoutSeconds', 'First-token wait limit'], ['models', 'budget.maxCostUsdPerRun', 'Spending limit per run (US dollars, budget, cost)'], ['models', 'budget.maxTokensPerRun', 'Token limit per run (budget)'], ['models', 'budget.maxCostUsdPerChat', 'Spending limit per chat (US dollars, budget, cost)'], ['mcp', 'mcp.toolApprovals', 'MCP tool approvals (per tool)'], ['models', 'contextWindow', 'Context window'], ['models', 'maxOutputTokens', 'Max output tokens'],
     ['models', 'temperature', 'Temperature'], ['models', 'thinking', 'Extended thinking'], ['models', 'keepAlive', 'Keep model loaded'], ['models', 'prewarm', 'Pre-load the model while you type'],
     ['models', 'ollama.flashAttention', 'Ollama flash attention'], ['models', 'ollama.kvCacheType', 'Ollama KV cache'],
     ['providers', 'providers', 'Providers'], ['mcp', 'mcpServers', 'MCP servers'], ['mcp', 'mcp.watchServerFiles', 'Restart MCP servers on file change'], ['mcp', 'mcp.deferTools', 'Load MCP tools on demand (tool_search)'], ['providers', 'gateways.litellmConfig', 'LiteLLM config file'], ['models', 'models.disabled', 'Hidden models'],
@@ -1523,7 +1523,7 @@
         rm.onclick = () => { entries = entries.filter((_, j) => j !== idx); save(); draw(); };
         head.append(mi, rm); card.appendChild(head);
         const grid = el('div', 'ovr-grid');
-        grid.append(num('Context window', 'contextWindow', o, 1024), num('Max output', 'maxOutput', o, 256), tri('Vision', 'vision', o), tri('Reasoning', 'reasoning', o), num('Input $/1M', 'inputPrice', o, 0.01), num('Output $/1M', 'outputPrice', o, 0.01), num('Temperature', 'temperature', o, 0.05, 2));
+        grid.append(num('Context window', 'contextWindow', o, 1024), num('Max output', 'maxOutput', o, 256), tri('Vision', 'vision', o), tri('Reasoning', 'reasoning', o), num('Input $/1M', 'inputPrice', o, 0.01), num('Output $/1M', 'outputPrice', o, 0.01), num('Cache read $/1M', 'cacheReadPrice', o, 0.001), num('Cache write $/1M', 'cacheWritePrice', o, 0.001), num('Temperature', 'temperature', o, 0.05, 2));
         card.appendChild(grid); list.appendChild(card);
       });
       const add = el('button', 'btn sm', `${I.plus}Add model settings`);
@@ -1916,6 +1916,13 @@
       field('firstTokenTimeoutSeconds', 'First-token wait limit', 'How long a request may wait for the model\'s first token (loading into memory, reading a long prompt) before it counts as stalled and is retried. Raise it for slow machines or very large local models. While it waits, the chat shows <b>Keep waiting</b> and <b>Switch model</b>.', 'select', { options: [...FIRST_TOKEN_OPTIONS, ...(FIRST_TOKEN_OPTIONS.some(([v]) => v === Number(val('firstTokenTimeoutSeconds'))) || typeof val('firstTokenTimeoutSeconds') !== 'number' ? [] : [[val('firstTokenTimeoutSeconds'), `${val('firstTokenTimeoutSeconds')} s`]])].map(([v, l]) => [v, l, '']), cast: Number })
     ));
 
+    // --- spending limits
+    sec.appendChild(el('h2', 'sub', 'Spending limits'));
+    sec.appendChild(card(
+      field('budget.maxCostUsdPerRun', 'Cost limit per run ($)', 'Stop a run (one message and the subagents, compaction and reviews it starts) once its requests cost this much. The chat warns at 80%. Only priced cloud requests count. <code>0</code> = no limit.', 'number', { min: 0, step: 0.1 }),
+      field('budget.maxTokensPerRun', 'Token limit per run', 'Stop a run once it used this many tokens (input, cached input and output). <code>0</code> = no limit.', 'number', { min: 0, step: 10000 }),
+      field('budget.maxCostUsdPerChat', 'Cost limit per chat ($)', 'Stop a run once the whole chat has cost this much. <code>0</code> = no limit.', 'number', { min: 0, step: 0.5 }),
+    ));
     // --- generation
     sec.appendChild(el('h2', 'sub', 'Generation'));
     sec.appendChild(card(
@@ -3919,8 +3926,20 @@
   const fmtN = (n) => { n = Number(n) || 0; return n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n); };
   const fmtMs = (ms) => { ms = Number(ms) || 0; return ms >= 60e3 ? `${(ms / 60e3).toFixed(1)} min` : ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10e3 ? 0 : 1)} s` : `${Math.round(ms)} ms`; };
   const pct = (p) => `${Math.round(Number(p) || 0)}%`;
-  /** Dollars as the chat shows them: `$0.0123`, `<$0.0001`, or a dash when nothing was priced (local models are free). */
+  /** Dollars as the chat shows them: `$0.0123`, `<$0.0001`, or a dash when nothing was priced (local models are free). Mirror of src/providers/pricing.ts formatUsd, HTML-escaped. */
   const fmtUsd = (v) => (typeof v !== 'number' || !Number.isFinite(v) ? '—' : v > 0 && v < 0.0001 ? '&lt;$0.0001' : `$${v >= 1 ? v.toFixed(2) : v.toFixed(4)}`);
+  /**
+   * The dashboard's Cost tile: [label, value, sub, spark, tone]. "Free" only when every call ran on a local model; cloud
+   * calls without a price make it "Price unknown", or a lower bound ("≥ $x") next to priced ones. `priced` counts calls
+   * that carried a price; older summaries without `unpricedCalls` count their unpriced calls as local.
+   */
+  function costKpi(t, priced, sparkHtml) {
+    const unpriced = t.unpricedCalls || 0;
+    if (!t.modelCalls) { return ['Cost', '—']; }
+    if (!t.costUsd && !priced && !unpriced) { return ['Cost', 'Free', 'all calls ran locally']; }
+    if (!t.costUsd && !priced) { return ['Cost', 'Price unknown', `${fmtN(unpriced)} cloud call${unpriced === 1 ? '' : 's'} without a known price (set prices in the provider's model overrides)`, '', 'warn']; }
+    return ['Cost', `${unpriced ? '≥ ' : ''}${fmtUsd(t.costUsd || 0)}`, `${fmtN(priced)} priced call${priced === 1 ? '' : 's'}${unpriced ? ` · <span class="warn-text">${fmtN(unpriced)} unpriced</span>` : ''}${t.runs ? ` · avg <b>${fmtUsd((t.costUsd || 0) / t.runs)}</b> per run` : ''} · estimated from list prices or reported by the provider`, sparkHtml];
+  }
   /** Plain-text dollars for chart titles and axes (escaped by the chart itself). */
   const usdText = (v) => (!v ? '$0' : v < 0.0001 ? '<$0.0001' : `$${v >= 100 ? Math.round(v) : v >= 0.01 ? v.toFixed(2) : v.toFixed(4)}`);
   const p2 = (n) => String(n).padStart(2, '0');
@@ -4916,14 +4935,16 @@
     const hookFails = hk ? hk.failed + hk.timeout : 0;
     // Calls that carried a price; older summaries without the provider split count every call of a priced model.
     const priced = Array.isArray(s.providers) ? s.providers.reduce((a, p) => a + (p.pricedCalls || 0), 0) : s.models.filter((m) => m.costUsd !== undefined).reduce((a, m) => a + m.calls, 0);
-    const free = !t.costUsd && !priced;
+    const cacheIn = (t.cacheReadTokens || 0);
+    const cacheRate = t.promptTokens ? (cacheIn / t.promptTokens) * 100 : 0;
     // Tiles in reading order: the headline numbers first, then the detail. A tile with nothing to show yet is listed on one
     // muted line under the grid instead of taking a box of its own.
     const ser = (pick, what, fmt) => spark(s.series, pick, what, fmt);
     const tiles = [
       ['Agent runs', fmtN(t.runs), `${t.done} done · ${t.stopped} stopped · <span class="${t.failed ? 'err-text' : ''}">${t.failed} failed</span>${t.subagentRuns ? ` · ${t.subagentRuns} subagent` : ''}`, ser((d) => d.runs, 'Agent runs per day'), t.failed && okRate < 70 ? 'warn' : ''],
       ['Tokens', fmtN(tokens), `${fmtN(t.promptTokens)} in · ${fmtN(t.completionTokens)} out${topTps ? ` · best <b>${topTps.tokPerSec}</b> tok/s` : ''}`, ser((d) => d.tokens, 'Tokens per day')],
-      !t.modelCalls ? ['Cost', '—'] : free ? ['Cost', 'Free', 'all calls ran locally'] : ['Cost', fmtUsd(t.costUsd || 0), `${fmtN(priced)} priced call${priced === 1 ? '' : 's'}${t.runs ? ` · avg <b>${fmtUsd((t.costUsd || 0) / t.runs)}</b> per run` : ''}`, ser((d) => d.costUsd || 0, 'Cost per day', fmtUsd)],
+      costKpi(t, priced, ser((d) => d.costUsd || 0, 'Cost per day', fmtUsd)),
+      ['Prompt cache', cacheIn || t.cacheWriteTokens ? pct(cacheRate) : '—', `${fmtN(cacheIn)} input tokens read from the providers' prompt caches · ${fmtN(t.cacheWriteTokens || 0)} written`, ser((d) => (d.promptTokens ? ((d.cacheReadTokens || 0) / d.promptTokens) * 100 : 0), 'Prompt cache hit rate per day', (v) => pct(v))],
       ['Providers', health.length ? `${up}/${health.length} up` : '—', health.length ? health.map((h) => `<span class="dot ${h.up ? 'ok' : 'err'}"></span>${esc(provName(h.provider))} ${pct(h.uptime)}`).join(' · ') : '', '', health.length && up < health.length ? 'warn' : ''],
       ['Model calls', fmtN(t.modelCalls), `${t.retries} retr${t.retries === 1 ? 'y' : 'ies'} · <span class="${t.modelErrors ? 'err-text' : ''}">${t.modelErrors} error${t.modelErrors === 1 ? '' : 's'}</span>`, ser((d) => d.modelCalls, 'Model calls per day')],
       ['Tool calls', fmtN(t.toolCalls), `<span class="${t.toolErrors ? 'err-text' : ''}">${t.toolErrors} failed</span>${t.toolCalls ? ` · ${pct(100 - (t.toolErrors / t.toolCalls) * 100)} ok` : ''}`, ser((d) => d.toolCalls, 'Tool calls per day')],
@@ -5005,7 +5026,7 @@
     const latency = (m) => (m.ttft.p50 || m.duration.p50 ? `<span class="pctl" title="p95: first token ${fmtMs(m.ttft.p95)} · request ${fmtMs(m.duration.p95)}">${m.ttft.p50 ? fmtMs(m.ttft.p50) : '—'} <i>·</i> ${fmtMs(m.duration.p50)}</span>` : '<span class="muted">—</span>');
     // Stacked rows have no header to click, so a narrow dashboard sorts with a menu instead.
     const sortSel = s.models.length > 1 ? `<select class="dash-sort" aria-label="Sort models">${[['calls', 'Calls'], ['tokens', 'Tokens'], ['cost', 'Cost'], ['tps', 'tok/s'], ['errors', 'Errors']].map(([k, l]) => `<option value="${k}"${so.key === k ? ' selected' : ''}>${l}</option>`).join('')}</select>` : '';
-    models.innerHTML = `<h3>Models <span class="count">${s.models.length}</span>${sortSel}</h3>` + (s.models.length ? `<table class="tbl dash-tbl models"><thead><tr><th>Model</th>${sth('calls', 'Calls')}${sth('tokens', 'Tokens', 'tokens in / out')}${sth('cost', 'Cost', 'provider-reported cost, or the bundled prices; local models are free')}${sth('tps', 'tok/s', 'completion tokens per second of generation')}<th data-label="Latency" title="median time to first token · median whole request; hover a value for the 95th percentile">Latency</th>${sth('errors', 'Errors')}</tr></thead><tbody>${sorted.map((m) => `<tr><td class="mono"><b>${esc(m.model)}</b><span class="muted small"> · ${esc(provName(m.provider))}</span></td><td>${fmtN(m.calls)}</td><td>${fmtN(m.promptTokens)} / ${fmtN(m.completionTokens)}</td><td class="${m.costUsd ? '' : 'muted'}"${m.costUsd === undefined ? ' title="local · free"' : ''}>${fmtUsd(m.costUsd)}</td><td>${m.tokPerSec ? `<b>${m.tokPerSec}</b>` : '—'}</td><td>${latency(m)}</td><td class="${m.errors ? 'err-text' : 'muted'}">${m.errors}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">No model calls in this period.</p>');
+    models.innerHTML = `<h3>Models <span class="count">${s.models.length}</span>${sortSel}</h3>` + (s.models.length ? `<table class="tbl dash-tbl models"><thead><tr><th>Model</th>${sth('calls', 'Calls')}${sth('tokens', 'Tokens', 'tokens in / out')}${sth('cost', 'Cost', 'reported by the provider, or estimated from list prices; local models are free; a cloud model without a price is unknown')}<th data-label="Cache" title="share of the input read from the provider's prompt cache · cache reads / writes">Cache</th>${sth('tps', 'tok/s', 'completion tokens per second of generation')}<th data-label="Latency" title="median time to first token · median whole request; hover a value for the 95th percentile">Latency</th>${sth('errors', 'Errors')}</tr></thead><tbody>${sorted.map((m) => `<tr><td class="mono"><b>${esc(m.model)}</b><span class="muted small"> · ${esc(provName(m.provider))}</span></td><td>${fmtN(m.calls)}</td><td>${fmtN(m.promptTokens)} / ${fmtN(m.completionTokens)}</td><td class="${m.costUsd ? '' : 'muted'}"${m.costUsd === undefined ? ` title="${m.remote ? 'price unknown: no price for this cloud model' : 'local · free'}"` : m.unpricedCalls ? ` title="${m.unpricedCalls} call${m.unpricedCalls === 1 ? '' : 's'} without a price not included"` : ''}>${m.costUsd === undefined && m.remote ? 'unknown' : `${m.unpricedCalls ? '≥ ' : ''}${fmtUsd(m.costUsd)}`}</td><td class="${m.cacheReadTokens ? '' : 'muted'}"${m.cacheReadTokens || m.cacheWriteTokens ? ` title="read ${fmtN(m.cacheReadTokens || 0)} · written ${fmtN(m.cacheWriteTokens || 0)}"` : ''}>${m.cacheReadTokens || m.cacheWriteTokens ? pct(m.cacheHitRate || 0) : '—'}</td><td>${m.tokPerSec ? `<b>${m.tokPerSec}</b>` : '—'}</td><td>${latency(m)}</td><td class="${m.errors ? 'err-text' : 'muted'}">${m.errors}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">No model calls in this period.</p>');
     const ss = models.querySelector('.dash-sort'); if (ss) { ss.onchange = () => { state.dash.sort = { key: ss.value, dir: 'desc' }; renderDashboard(); const n = document.querySelector('#dash .dash-sort'); if (n) { n.focus({ preventScroll: true }); } }; }
     models.querySelectorAll('[data-sort]').forEach((b) => { b.onclick = () => { const k = b.dataset.sort; state.dash.sort = { key: k, dir: so.key === k && so.dir === 'desc' ? 'asc' : 'desc' }; renderDashboard(); const n = document.querySelector(`#dash [data-sort="${k}"]`); if (n) { n.focus({ preventScroll: true }); } }; });
     cols.appendChild(models);

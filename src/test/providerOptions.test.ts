@@ -37,7 +37,8 @@ suite('Provider options (pure)', () => {
     assert.strictEqual(m.maxOutputTokens, 200000, 'output never above the context window');
     assert.strictEqual(m.supportsVision, true);
     assert.strictEqual(m.supportsThinking, true);
-    assert.deepStrictEqual(m.pricing, { input: 1, output: 4, cacheRead: 0.1 });
+    // The bundled cache price belonged to the bundled price: overriding the output price drops it (cacheReadPrice keeps one).
+    assert.deepStrictEqual(m.pricing, { input: 1, output: 4 });
     assert.strictEqual(m.temperature, 0.3);
     const [half] = applyModelOverrides([model()], { m: { inputPrice: 3 } });
     assert.strictEqual(half.pricing, undefined, 'a half-known price is not invented');

@@ -1,5 +1,6 @@
 import { execFile } from 'child_process';
 import { ALL_MODES, Session, SessionUsage } from '../types';
+import { costLabel, formatUsd } from '../providers/pricing';
 import { Style } from './providers';
 
 export interface StatusParts {
@@ -10,6 +11,10 @@ export interface StatusParts {
   git?: GitState;
   auto: boolean;
   costUsd?: number;
+  /** Cloud requests without a known price: the cost is shown as a lower bound (`≥ $0.02 · 2 unpriced`). */
+  unpriced?: number;
+  /** Requests whose tokens were estimated (`~$0.02`). */
+  estimated?: number;
 }
 
 export interface GitState {
@@ -18,20 +23,17 @@ export interface GitState {
   removed: number;
 }
 
-/** `$0.02`, `$1.40`, `<$0.01` for a cost that rounds to nothing; undefined without one. */
+/** `$0.02`, `$1.40`, `<$0.01` for a cost that rounds to nothing; undefined without one (the shared `formatUsd`, short). */
 export function formatCost(usd: number | undefined): string | undefined {
   if (usd === undefined || !Number.isFinite(usd)) {
     return undefined;
   }
-  if (usd > 0 && usd < 0.005) {
-    return '<$0.01';
-  }
-  return `$${usd.toFixed(2)}`;
+  return formatUsd(usd, true);
 }
 
-/** The dim line above each REPL prompt: `model · mode · ctx 34% · main +3 −1 · auto:off · $0.02`. */
+/** The dim line above each REPL prompt: `model · mode · ctx 34% · main +3 −1 · auto:off · $0.02` (`≥ $0.02 · 1 unpriced`). */
 export function statusLineText(p: StatusParts): string {
-  const cost = formatCost(p.costUsd);
+  const cost = costLabel({ costUsd: p.costUsd, unpriced: p.unpriced, estimated: p.estimated }, true) || undefined;
   return [
     p.model,
     p.mode,
@@ -90,7 +92,7 @@ export function exitSummary(s: Pick<Session, 'id' | 'messages' | 'usage'>, st: S
     return st.dim('bye');
   }
   const tokens = usageTokens(s.usage);
-  const cost = formatCost(s.usage?.costUsd);
+  const cost = costLabel({ costUsd: s.usage?.costUsd, unpriced: s.usage?.unpriced, estimated: s.usage?.estimated }, true) || undefined;
   const parts = [`session ${s.id}`, `${s.messages.length} message${s.messages.length === 1 ? '' : 's'}`, tokens ? `${tokens.toLocaleString()} tokens` : '', cost ?? ''].filter(Boolean);
   return `${st.dim(parts.join(' · '))}\n${st.dim('resume with')} localpilot -r ${s.id} ${st.dim('(or localpilot -c)')}`;
 }

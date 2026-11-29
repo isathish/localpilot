@@ -1,4 +1,4 @@
-import { ModelPricing, ProviderConfig } from '../types';
+import { ModelPricing, PriceTier, ProviderConfig } from '../types';
 import * as bundled from './modelFacts.json';
 import { PROVIDER_PRESETS } from './presets';
 
@@ -10,6 +10,8 @@ export interface ModelFacts {
   output?: number;
   cacheRead?: number;
   cacheWrite?: number;
+  /** Long-context prices: above `above` prompt tokens (cached included) the whole request is billed at these. */
+  tiers?: PriceTier[];
   vision?: boolean;
   reasoning?: boolean;
   promptCache?: boolean;
@@ -90,7 +92,7 @@ export function pricingOf(facts: ModelFacts | undefined, provider: string | unde
   if (!facts || !provider || UNPRICED.has(provider) || facts.input === undefined || facts.output === undefined) {
     return undefined;
   }
-  return { input: facts.input, output: facts.output, cacheRead: facts.cacheRead, cacheWrite: facts.cacheWrite };
+  return { input: facts.input, output: facts.output, cacheRead: facts.cacheRead, cacheWrite: facts.cacheWrite, ...(facts.tiers?.length ? { tiers: facts.tiers } : {}) };
 }
 
 /** Output limit to report: the model's own, never above its context window; local models are bounded by context only. */

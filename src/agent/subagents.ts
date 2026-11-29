@@ -266,7 +266,7 @@ export function createAgentTools(runner: AgentRunner, skills: SkillManager, emit
         isolatedFrom: ctx.isolatedFrom,
         depth: ctx.depth + 1,
         // Every request the child (or its own children) makes is booked into the parent chat as subagent usage.
-        onUsage: (u, m, p) => ctx.recordUsage?.(u, m, p),
+        onUsage: (u, m, p, extra) => ctx.recordUsage?.(u, m, p, extra),
         signal: control.signal,
         control,
         requestApproval: (title, detail, kind, opts) => approval(ctx.sessionId, title, detail, kind, opts),
