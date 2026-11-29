@@ -15,6 +15,7 @@ import { excludedBy, excludedMessage, IGNORE_FILES, invalidateIgnore } from '../
 import * as nodeFs from 'fs';
 import { notebookToCompactText } from '../context/extractors';
 import { commandLogDir } from '../terminal/commandRun';
+import { recordSeen, staleRefusal } from './readState';
 
 // Windows paths are case-insensitive and VS Code lowercases drive letters (`c:\`) while models and users write `C:\`.
 const foldCase = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
@@ -291,6 +292,7 @@ async function readOneFile(req: ReadRequest, ctx: ToolContext, maxChars: number,
   if (/\.ipynb$/i.test(uri.fsPath)) {
     const nb = await readNotebook(uri, open, shown, req, maxChars);
     if (nb) {
+      await recordSeen(ctx.sessionId, uri.fsPath);
       return nb;
     }
   }
@@ -305,6 +307,8 @@ async function readOneFile(req: ReadRequest, ctx: ToolContext, maxChars: number,
     return { content: unchanged };
   }
   const r = await readTextWindow(uri, open, shown, req, maxChars);
+  // Read-before-edit: edits to this file are allowed until it changes under the agent (tools/readState).
+  await recordSeen(ctx.sessionId, uri.fsPath);
   ctx.reads?.record(uri.fsPath, req.start, req.end, fingerprint, ctx.callId, files);
   return r;
 }
@@ -426,6 +430,13 @@ export const writeFileTool: Tool = {
     } catch {
       exists = false;
     }
+    if (exists) {
+      // Overwriting a file the agent never read (or that changed since) would throw away work it has not seen.
+      const stale = await staleRefusal(ctx.sessionId, uri.fsPath, displayPath(uri, ctx));
+      if (stale) {
+        return stale;
+      }
+    }
     const current = exists ? await Promise.resolve(vscode.workspace.openTextDocument(uri)).then((d) => d.getText(), () => undefined) : undefined;
     const proposal = [{ fsPath: uri.fsPath, before: current, proposed: content }];
     const ok = await ctx.requestApproval(`${exists ? 'Overwrite' : 'Create'} ${displayPath(uri, ctx)}`, writePreview(current, content), 'write', { preview: proposal });
@@ -449,6 +460,7 @@ export const writeFileTool: Tool = {
     }
     const doc = await vscode.workspace.openTextDocument(uri);
     await doc.save();
+    await recordSeen(ctx.sessionId, uri.fsPath);
     await afterEditWritten(proposal).catch(() => undefined);
     return { content: `${exists ? 'Updated' : 'Created'} ${displayPath(uri, ctx)} (${doc.lineCount} lines).${note}${await errors.report()}`, data: { path: uri.fsPath, kind: exists ? 'update' : 'create' } };
   },
@@ -459,7 +471,7 @@ export const editFileTool: Tool = {
   definition: {
     name: 'edit_file',
     description:
-      'Replace an exact text snippet in a file. `old_text` must appear exactly once (include a few lines of context to make it unique). Use empty old_text to append, or insert_line (instead of old_text) to insert new_text before that line. Keep old_text and new_text under 6,000 characters each; for larger changes send several edit_file calls in one response. Returns a diff of the change.',
+      'Replace an exact text snippet in a file you have read in this chat. `old_text` must appear exactly once (include a few lines of context to make it unique), or set replace_all to change every occurrence (renames). Several changes to one file: pass "edits" (applied in order, all or nothing, one approval). Use empty old_text to append, or insert_line (instead of old_text) to insert new_text before that line. Keep old_text and new_text under 6,000 characters each. Returns a diff of the change.',
     parameters: {
       type: 'object',
       properties: {
@@ -467,8 +479,18 @@ export const editFileTool: Tool = {
         old_text: { type: 'string', description: 'Exact text to replace (must match once)' },
         new_text: { type: 'string', description: 'Replacement text' },
         insert_line: { type: 'integer', description: 'Insert new_text before this line (1-based; line count + 1 appends) instead of replacing old_text' },
+        replace_all: { type: 'boolean', description: 'Replace every occurrence of old_text (default false: it must match exactly once)' },
+        edits: {
+          type: 'array',
+          description: 'Several replacements in this file, applied in order as one change (instead of old_text/new_text)',
+          items: {
+            type: 'object',
+            properties: { old_text: { type: 'string' }, new_text: { type: 'string' }, replace_all: { type: 'boolean' } },
+            required: ['old_text', 'new_text'],
+          },
+        },
       },
-      required: ['path', 'new_text'],
+      required: ['path'],
     },
   },
   async execute(args, ctx) {
@@ -477,7 +499,8 @@ export const editFileTool: Tool = {
     if (refused) {
       return refused;
     }
-    const r = await editResolved(uri, args, ctx, rootNote);
+    const many = Array.isArray(args.edits) || args.replace_all === true || args.replace_all === 'true';
+    const r = many ? await multiEdit(uri, args, ctx, rootNote) : await editResolved(uri, args, ctx, rootNote);
     return rootNote ? { ...r, content: `${rootNote}\n${r.content}` } : r;
   },
 };
@@ -506,6 +529,10 @@ async function editResolved(uri: vscode.Uri, args: Record<string, unknown>, ctx:
       return writeFileTool.execute({ path: args.path, content: newText }, ctx);
     }
     return { content: `${displayPath(uri, ctx)} does not exist, so there is nothing to replace. Use write_file to create it.`, isError: true };
+  }
+  const stale = await staleRefusal(ctx.sessionId, uri.fsPath, displayPath(uri, ctx));
+  if (stale) {
+    return stale;
   }
   const tooBig = [['old_text', oldText], ['new_text', newText]].find(([, t]) => t.length > MAX_EDIT_CHARS);
   if (tooBig) {
@@ -605,8 +632,152 @@ async function editResolved(uri: vscode.Uri, args: Record<string, unknown>, ctx:
     errors.dispose();
     return { content: `Edited ${displayPath(uri, ctx)} in the editor but could not save it to disk.`, isError: true };
   }
+  await recordSeen(ctx.sessionId, uri.fsPath);
   await afterEditWritten(proposal).catch(() => undefined);
   return { content: `Edited ${displayPath(uri, ctx)} at line ${range.start.line + 1}.${note}${await diffSection(uri, before)}${await errors.report()}`, data: { path: uri.fsPath, line: range.start.line + 1 } };
+}
+
+export interface TextEdit {
+  oldText: string;
+  newText: string;
+  replaceAll?: boolean;
+}
+
+/**
+ * Applies `edits` to `text` in order (each sees the result of the previous ones), the way edit_file matches: exact
+ * text in the file's line endings, read_file's line-number gutter removed, then whitespace-insensitively (re-indented)
+ * for a single replacement. A string is the error of the first edit that does not apply; nothing is applied then.
+ */
+export function applyTextEdits(text: string, edits: readonly TextEdit[]): { text: string; counts: number[]; notes: string[] } | string {
+  const crlf = text.includes('\r\n');
+  const lf = (t: string) => t.replace(/\r\n/g, '\n');
+  const eol = (t: string) => (crlf ? t.replace(/\r?\n/g, '\r\n') : lf(t));
+  const counts: number[] = [];
+  const notes: string[] = [];
+  let out = text;
+  for (const [i, e] of edits.entries()) {
+    const which = edits.length > 1 ? `edit ${i + 1}: ` : '';
+    if (!e.oldText) {
+      return `${which}old_text is empty; say which text to replace (use insert_line or a single edit_file call to append).`;
+    }
+    let oldText = eol(e.oldText);
+    let newText = eol(e.newText);
+    if (!out.includes(oldText)) {
+      const bare = stripGutter(lf(e.oldText));
+      if (bare !== undefined && out.includes(eol(bare))) {
+        oldText = eol(bare);
+        newText = eol(stripGutter(lf(e.newText)) ?? lf(e.newText));
+        notes.push('line-number prefixes removed');
+      }
+    }
+    if (e.replaceAll) {
+      const parts = out.split(oldText);
+      if (parts.length < 2) {
+        return `${which}old_text not found. Re-read the file and retry with the exact text.`;
+      }
+      out = parts.join(newText);
+      counts.push(parts.length - 1);
+      continue;
+    }
+    const first = out.indexOf(oldText);
+    if (first < 0) {
+      const loose = fuzzyFind(out, oldText);
+      if (!loose) {
+        return `${which}old_text not found. Re-read the file and retry with the exact text.`;
+      }
+      const lineStart = out.lastIndexOf('\n', loose.start - 1) + 1;
+      const start = /^[ \t]*$/.test(out.slice(lineStart, loose.start)) ? lineStart : loose.start;
+      const replaced = out.slice(start, loose.end);
+      const adapted = start === lineStart ? eol(reindent(lf(oldText), lf(replaced), lf(newText))) : newText;
+      out = out.slice(0, start) + adapted + out.slice(loose.end);
+      notes.push('matched ignoring whitespace');
+      counts.push(1);
+      continue;
+    }
+    if (out.indexOf(oldText, first + 1) >= 0) {
+      return `${which}old_text matches ${out.split(oldText).length - 1} times; include more surrounding context to make it unique, or set replace_all to change every occurrence.`;
+    }
+    out = out.slice(0, first) + newText + out.slice(first + oldText.length);
+    counts.push(1);
+  }
+  return { text: out, counts, notes: [...new Set(notes)] };
+}
+
+/** edit_file with `edits` and/or `replace_all`: every replacement in order, one approval, one WorkspaceEdit. */
+async function multiEdit(uri: vscode.Uri, args: Record<string, unknown>, ctx: ToolContext, rootNote?: string): Promise<ToolResult> {
+  const flag = (v: unknown) => v === true || v === 'true';
+  const raw: unknown[] = Array.isArray(args.edits) ? args.edits : [{ old_text: args.old_text ?? args.old_string, new_text: args.new_text ?? args.new_string, replace_all: args.replace_all }];
+  const edits: TextEdit[] = [];
+  for (const [i, e] of raw.entries()) {
+    const o = (e && typeof e === 'object' ? e : {}) as Record<string, unknown>;
+    const oldText = o.old_text ?? o.old_string;
+    const newText = o.new_text ?? o.new_string;
+    if (typeof oldText !== 'string' || typeof newText !== 'string') {
+      return { content: `${raw.length > 1 ? `edits[${i}]` : 'edit_file'} needs "old_text" and "new_text" as strings. Nothing was changed.`, isError: true };
+    }
+    const tooBig = [['old_text', oldText], ['new_text', newText]].find(([, t]) => t.length > MAX_EDIT_CHARS);
+    if (tooBig) {
+      return { content: `${tooBig[0]}${raw.length > 1 ? ` of edit ${i + 1}` : ''} is ${tooBig[1].length.toLocaleString()} characters (limit ${MAX_EDIT_CHARS.toLocaleString()}). Split it, or use write_file to replace the whole file. Nothing was changed.`, isError: true };
+    }
+    edits.push({ oldText, newText, replaceAll: flag(o.replace_all ?? (Array.isArray(args.edits) ? undefined : args.replace_all)) });
+  }
+  if (!edits.length) {
+    return { content: '"edits" is empty: give at least one {old_text, new_text}. Nothing was changed.', isError: true };
+  }
+  const shown = displayPath(uri, ctx);
+  let doc: vscode.TextDocument;
+  try {
+    doc = await vscode.workspace.openTextDocument(uri);
+  } catch {
+    return { content: `${shown} does not exist, so there is nothing to replace. Use write_file to create it.`, isError: true };
+  }
+  const stale = await staleRefusal(ctx.sessionId, uri.fsPath, shown);
+  if (stale) {
+    return stale;
+  }
+  const before = doc.getText();
+  let plan = applyTextEdits(before, edits);
+  if (typeof plan === 'string') {
+    return { content: `${plan} (in ${shown}) Nothing was changed.`, isError: true };
+  }
+  if (plan.text === before) {
+    return { content: `The edits leave ${shown} unchanged (new_text equals old_text). Nothing was changed.`, isError: true };
+  }
+  const proposal = [{ fsPath: uri.fsPath, before, proposed: plan.text }];
+  const ok = await ctx.requestApproval(`Edit ${shown}${rootNote ? ` ${rootNote}` : ''}`, unifiedDiff(before.replace(/\r\n/g, '\n'), plan.text.replace(/\r\n/g, '\n'), { maxLines: 80 }), 'write', { preview: proposal });
+  if (!ok) {
+    return { content: 'User declined the edit.', isError: true };
+  }
+  await ctx.trackChange(uri.fsPath);
+  // The file may have changed while the approval prompt was open: apply the edits to what is there now.
+  try {
+    doc = await vscode.workspace.openTextDocument(uri);
+  } catch {
+    return { content: 'The file changed while waiting for approval — re-read it and retry.', isError: true };
+  }
+  const current = doc.getText();
+  if (current !== before) {
+    plan = applyTextEdits(current, edits);
+    if (typeof plan === 'string') {
+      return { content: 'The file changed while waiting for approval — re-read it and retry.', isError: true };
+    }
+  }
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(current.length)), plan.text);
+  const errors = watchNewErrors(uri);
+  if (!(await vscode.workspace.applyEdit(edit))) {
+    errors.dispose();
+    return { content: `Failed to apply the edit to ${shown} (the file may be read-only or changed underneath). Re-read it and retry.`, isError: true };
+  }
+  if (!(await doc.save())) {
+    errors.dispose();
+    return { content: `Edited ${shown} in the editor but could not save it to disk.`, isError: true };
+  }
+  await recordSeen(ctx.sessionId, uri.fsPath);
+  await afterEditWritten(proposal).catch(() => undefined);
+  const total = plan.counts.reduce((a, b) => a + b, 0);
+  const note = plan.notes.length ? ` (${plan.notes.join('; ')} — re-read and check)` : '';
+  return { content: `Edited ${shown}: ${total} replacement${total === 1 ? '' : 's'}${edits.length > 1 ? ` from ${edits.length} edits` : ''}.${note}${await diffSection(uri, current)}${await errors.report()}`, data: { path: uri.fsPath, replacements: total } };
 }
 
 /** Larger old_text/new_text is refused: small models garble long verbatim copies, and one bad character fails the match. */
@@ -662,6 +833,7 @@ async function insertLines(uri: vscode.Uri, doc: vscode.TextDocument, at: number
   }
   await afterEditWritten(proposal).catch(() => undefined);
   const n = text.split('\n').length;
+  await recordSeen(ctx.sessionId, uri.fsPath);
   return { content: `Inserted ${n} line${n === 1 ? '' : 's'} at line ${at} of ${displayPath(uri, ctx)}.${await diffSection(uri, before)}${await errors.report()}`, data: { path: uri.fsPath, line: at } };
 }
 

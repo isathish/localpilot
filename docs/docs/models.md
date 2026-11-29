@@ -366,7 +366,7 @@ A provider card's **Default model** lists the models the server reported (with a
 | First-token timeout | `timeoutMs` | The least time to wait for a reply to start before it counts as stalled, for gateways that load models on demand. |
 | Route requests by | `extraBody` | OpenRouter only: `provider.sort` by `price`, `throughput` or `latency`. `extraBody` merges any other fields into each chat request. |
 | Model list URL | `modelsUrl` | Where to read the model list when it is not `<baseUrl>/models`. |
-| Model settings | `modelOverrides` | Per model id: `contextWindow`, `maxOutput`, `vision`, `reasoning`, `inputPrice` and `outputPrice` (US dollars per 1M tokens) and `temperature`. They win over what the server and the bundled model facts say. |
+| Model settings | `modelOverrides` | Per model id: `contextWindow`, `maxOutput`, `vision`, `reasoning`, `inputPrice` and `outputPrice` (US dollars per 1M tokens), `temperature`, and `protocol`: `text` describes the tools in the prompt and reads tool calls from the reply (for a server whose native tool calling is broken), `native` uses the API's tool calls. They win over what the server and the bundled model facts say. LocalPilot sets `text` on its own (kept in `~/.localpilot/tool-protocol.json`) when a server refuses native tools or a model keeps writing its calls as text; `"protocol": "native"` overrides that. |
 
 ```jsonc
 {

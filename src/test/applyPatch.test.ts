@@ -9,6 +9,7 @@ import { applyPatchTool } from '../tools/applyPatchTool';
 import { editToolsToOmit, prefersApplyPatch } from '../agent/toolRelevance';
 import { writePreview } from '../tools/lineDiff';
 import { ToolContext } from '../types';
+import { recordSeen } from '../tools/readState';
 
 const patch = (...body: string[]) => ['*** Begin Patch', ...body, '*** End Patch'].join('\n');
 const hunk = (lines: string[], anchors: string[] = [], eof = false): PatchHunk => ({ anchors, eof, lines: lines.map((l) => ({ op: l[0] as ' ' | '-' | '+', text: l.slice(1) })) });
@@ -298,7 +299,9 @@ suite('apply_patch: tool', () => {
 
   test('a two-file rename-and-edit in one patch, after one approval', async () => {
     await fs.writeFile(path.join(dir, 'old.py'), 'def helper():\n    return 1\n');
+    await recordSeen('test', path.join(dir, 'old.py')); // read-before-edit: the test's agent has seen it
     await fs.writeFile(path.join(dir, 'main.py'), 'from old import helper\nprint(helper())\n');
+    await recordSeen('test', path.join(dir, 'main.py')); // read-before-edit: the test's agent has seen it
     const c = ctx();
     const input = patch(`*** Update File: ${rel('old.py')}`, `*** Move to: ${rel('new.py')}`, '@@ def helper():', '-    return 1', '+    return 2', `*** Update File: ${rel('main.py')}`, '-from old import helper', '+from new import helper');
     const r = await applyPatchTool.execute({ input }, c);
@@ -315,6 +318,7 @@ suite('apply_patch: tool', () => {
 
   test('a delete asks with the delete kind; declining changes nothing', async () => {
     await fs.writeFile(path.join(dir, 'keep.txt'), 'x\n');
+    await recordSeen('test', path.join(dir, 'keep.txt')); // read-before-edit: the test's agent has seen it
     const c = ctx(false);
     const r = await applyPatchTool.execute({ input: patch(`*** Delete File: ${rel('keep.txt')}`) }, c);
     assert.ok(r.isError);
@@ -324,6 +328,7 @@ suite('apply_patch: tool', () => {
 
   test('a bad hunk fails before asking, with nothing written', async () => {
     await fs.writeFile(path.join(dir, 'a.txt'), 'one\n');
+    await recordSeen('test', path.join(dir, 'a.txt')); // read-before-edit: the test's agent has seen it
     const c = ctx();
     const r = await applyPatchTool.execute({ input: patch(`*** Update File: ${rel('a.txt')}`, '-two', '+three', `*** Add File: ${rel('b.txt')}`, '+b') }, c);
     assert.ok(r.isError && /not found/.test(r.content) && /Nothing was changed/.test(r.content), r.content);
@@ -333,6 +338,7 @@ suite('apply_patch: tool', () => {
 
   test('CRLF files keep CRLF', async () => {
     await fs.writeFile(path.join(dir, 'win.txt'), 'a\r\nb\r\n');
+    await recordSeen('test', path.join(dir, 'win.txt')); // read-before-edit: the test's agent has seen it
     const r = await applyPatchTool.execute({ input: patch(`*** Update File: ${rel('win.txt')}`, ' a', '-b', '+c') }, ctx());
     assert.ok(!r.isError, r.content);
     assert.strictEqual(await fs.readFile(path.join(dir, 'win.txt'), 'utf8'), 'a\r\nc\r\n');

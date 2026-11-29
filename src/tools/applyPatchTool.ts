@@ -6,6 +6,7 @@ import { unifiedDiff } from './lineDiff';
 import { parsePatch, patchArg, PatchError, PatchOp, planPatch, PlannedFile } from './applyPatch';
 import { afterEditWritten } from '../ui/editPreview';
 import { watchNewErrors } from './editDiagnostics';
+import { recordSeen, staleRefusal } from './readState';
 
 const FORMAT = `Format:
 *** Begin Patch
@@ -109,6 +110,15 @@ export const applyPatchTool: Tool = {
         }
       }
       const texts = await readAll(ops, uris);
+      // Read-before-edit: every existing file the patch changes, moves or deletes must have been read (and be unchanged).
+      for (const op of ops) {
+        if (op.type !== 'add' && texts.get(op.path) !== undefined) {
+          const stale = await staleRefusal(ctx.sessionId, uris.get(op.path)!.fsPath, displayPath(uris.get(op.path)!, ctx));
+          if (stale) {
+            return stale;
+          }
+        }
+      }
       plan = planPatch(ops, (p) => texts.get(p));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -166,6 +176,11 @@ export const applyPatchTool: Tool = {
       const doc = await vscode.workspace.openTextDocument(uri);
       if (!(await doc.save())) {
         unsaved.push(displayPath(uri, ctx));
+      }
+    }
+    for (const f of plan) {
+      if (f.kind !== 'delete') {
+        await recordSeen(ctx.sessionId, uris.get(f.moveTo ?? f.path)!.fsPath);
       }
     }
     await afterEditWritten(proposals(plan, uris)).catch(() => undefined);

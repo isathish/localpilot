@@ -358,6 +358,10 @@ function assertWritable(file: string): void {
 /** Defaults the CLI applies when no settings file sets a key and the caller passes none (package.json's defaults in VS Code). */
 export const SETTING_DEFAULTS: Readonly<Record<string, unknown>> = {
   maxIterations: 40,
+  'mcp.deferTools': 'auto',
+  'tools.timeoutSeconds': 300,
+  'tools.timeouts': {},
+  'terminal.killBackgroundOnStop': false,
   'agent.modelRetries': 3,
   'agent.promptTier': 'auto',
   'models.localOnly': false,
@@ -421,7 +425,7 @@ export const cliOverrides: Record<string, unknown> = {};
 function flatten(obj: Record<string, unknown>, into: Record<string, unknown>, prefix = ''): void {
   for (const [k, v] of Object.entries(obj)) {
     const key = prefix ? `${prefix}.${k}` : k;
-    if (v && typeof v === 'object' && !Array.isArray(v) && !['providers', 'mcpServers', 'repos', 'headers', 'policies', 'toolApprovals', 'categories'].includes(key.split('.').pop()!)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && !['providers', 'mcpServers', 'repos', 'headers', 'policies', 'toolApprovals', 'categories', 'timeouts'].includes(key.split('.').pop()!)) {
       flatten(v as Record<string, unknown>, into, key);
     } else {
       into[key] = v;

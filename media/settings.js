@@ -161,7 +161,7 @@
     ['models', 'routing.parallelModels', 'Spread parallel work across models'], ['models', 'routing.fallbackModels', 'Fallback order'], ['models', 'firstTokenTimeoutSeconds', 'First-token wait limit'], ['mcp', 'mcp.toolApprovals', 'MCP tool approvals (per tool)'], ['models', 'contextWindow', 'Context window'], ['models', 'maxOutputTokens', 'Max output tokens'],
     ['models', 'temperature', 'Temperature'], ['models', 'thinking', 'Extended thinking'], ['models', 'keepAlive', 'Keep model loaded'], ['models', 'prewarm', 'Pre-load the model while you type'],
     ['models', 'ollama.flashAttention', 'Ollama flash attention'], ['models', 'ollama.kvCacheType', 'Ollama KV cache'],
-    ['providers', 'providers', 'Providers'], ['mcp', 'mcpServers', 'MCP servers'], ['mcp', 'mcp.watchServerFiles', 'Restart MCP servers on file change'], ['providers', 'gateways.litellmConfig', 'LiteLLM config file'], ['models', 'models.disabled', 'Hidden models'],
+    ['providers', 'providers', 'Providers'], ['mcp', 'mcpServers', 'MCP servers'], ['mcp', 'mcp.watchServerFiles', 'Restart MCP servers on file change'], ['mcp', 'mcp.deferTools', 'Load MCP tools on demand (tool_search)'], ['providers', 'gateways.litellmConfig', 'LiteLLM config file'], ['models', 'models.disabled', 'Hidden models'],
     ['agent', 'autoMode.enabled', 'Review approvals with a local model (auto mode)'], ['agent', 'autoMode.model', 'Auto mode reviewer model'], ['agent', 'queue.concurrency', 'Queued tasks at once'],
     ['memory', 'memory.maxNoteChars', 'Largest memory note'], ['memory', 'memory.maxNotes', 'Memory notes per scope'], ['memory', 'memory.taskExpiryDays', 'Keep task memory after the task is done'],
     ['continuity', 'continuity.dataDir', 'Data folder'], ['continuity', 'continuity.indexMaxMB', 'Largest search index'], ['continuity', 'continuity.trashRetentionDays', 'Keep deleted items in Trash'], ['continuity', 'continuity.historyDays', 'Keep version history'],
@@ -177,7 +177,7 @@
     ['agent', 'hooks.enabled', 'Run hooks'], ['agent', 'worktrees.mode', 'Where agents work'], ['agent', 'worktrees.location', 'Worktree folder'],
     ['agent', 'parallel.maxConcurrency', 'Max concurrent tools / subagents'], ['agent', 'parallel.maxSubagentDepth', 'Max subagent depth'], ['agent', 'compaction.strategy', 'Compaction strategy (when the context fills up)'], ['agent', 'compactionThreshold', 'Compact context at'],
     ['agent', 'maxToolOutputChars', 'Max tool output'], ['agent', 'systemPromptAppend', 'Extra instructions'],
-    ['agent', 'terminal.profile', 'Shell for agent commands'], ['agent', 'terminal.shellIntegrationTimeout', 'Wait for shell integration (ms)'], ['agent', 'terminal.autoDetachSeconds', 'Continue while a command keeps running after (s)'],
+    ['agent', 'terminal.profile', 'Shell for agent commands'], ['agent', 'terminal.shellIntegrationTimeout', 'Wait for shell integration (ms)'], ['agent', 'terminal.autoDetachSeconds', 'Continue while a command keeps running after (s)'], ['agent', 'terminal.killBackgroundOnStop', 'Stop also kills background commands'], ['agent', 'tools.timeoutSeconds', 'Tool time limit (s)'],
     ['agent', 'preferredLanguage', 'Answer in (language)'], ['agent', 'showTips', 'Show tips while the agent thinks'], ['agent', 'repos', 'Extra repositories'],
     ['memory', 'memory.autoSave', 'Save what a run taught automatically'], ['memory', 'history.includeCli', 'Include chats from the terminal CLI'], ['customize', 'plugins.marketplaces', 'Plugin marketplaces'],
     ['agent', 'maxConsecutiveMistakes', 'Stop after errors in a row'], ['agent', 'maxIterations', 'Max model steps per run'], ['agent', 'agent.modelRetries', 'Retries when the model connection fails'], ['agent', 'agent.promptTier', 'System prompt size (compact for small models)'], ['agent', 'disabledTools', 'Tools (switch tools off)'],
@@ -2474,6 +2474,8 @@
       field('terminal.reveal', 'Reveal the terminal when a command runs', 'Shows the panel without stealing focus from the editor.', 'toggle'),
       termProfile(),
       field('terminal.autoDetachSeconds', 'Continue while a command keeps running after (s)', 'The command keeps running and its later output goes to a log the agent can read. <code>0</code> = never detach (stopped at its timeout).', 'number', { min: 0, max: 3600, step: 30 }),
+      field('terminal.killBackgroundOnStop', 'Stop also kills background commands', 'Off: commands the agent left running in the background (a dev server) keep running after Stop; the agent can stop them with <code>kill_command</code>. Closing the window or deleting the chat always stops them.', 'toggle'),
+      field('tools.timeoutSeconds', 'Tool time limit (s)', 'A tool call that runs longer gets a "Timed out" result so the agent can move on. Waiting for your approval does not count; <code>run_command</code> and subagents keep their own limits. <code>0</code> = no limit.', 'number', { min: 0, max: 86400, step: 30 }),
       field('notifications', 'Notifications', 'A native notification when a chat finishes, or when an auto-approved command is still running after 30 seconds. The terminal CLI rings the bell after runs longer than 10 seconds.', 'seg', { options: [['whenHidden', 'When hidden'], ['always', 'Always'], ['off', 'Off']] })
     ));
     sec.appendChild(el('h2', 'sub', 'Edits &amp; checkpoints'));
@@ -3742,6 +3744,7 @@
     bar.innerHTML = `<button class="btn" data-cmd="localpilot.reloadSkills">${I.refresh}Reconnect servers</button><span class="muted small">Servers start when LocalPilot activates and after you reload.</span>`;
     sec.appendChild(bar);
     sec.appendChild(el('h2', 'sub', 'While developing a server'));
+    sec.appendChild(card(field('mcp.deferTools', 'Load MCP tools on demand', 'With many MCP tools, their schemas are left out of requests and the model finds the ones it needs with <code>tool_search</code> (loaded tools stay for the rest of the chat). Auto: when they would take over about 10% of the context window or there are more than 40.', 'seg', { options: [['auto', 'Auto'], ['always', 'Always'], ['never', 'Never']] })));
     sec.appendChild(card(field('mcp.watchServerFiles', 'Restart local servers when their code changes', 'A stdio server restarts 500 ms after a workspace .js/.mjs/.cjs/.py file in its command, or a file under build/ or dist/, changes. Handy while developing a server.', 'toggle')));
   }
   /** Browse tab: the bundled catalog (plus the MCP registry once refreshed), searched and filtered by tag. */
@@ -3855,6 +3858,8 @@
         body.appendChild(item);
       }
       if (!tools.length) { body.innerHTML = '<div class="empty">This server offers no tools.</div>'; }
+      // Tools whose input schema could not be repaired are not offered to the model (the log has the details).
+      if ((st.skipped || []).length) { body.appendChild(el('div', 'prov-result err mcp-err', `<span>${I.x} Not offered to the model (invalid input schema): ${st.skipped.map((x) => `<code>${esc(x.name)}</code> — ${esc(x.reason)}`).join('<br>')}</span>`)); }
     } else if (cur === 'resources') {
       body.innerHTML = [...(st.resources || []).map((r) => row(r.uri, [r.name !== r.uri ? r.name : '', r.description].filter(Boolean).join(' — '), r.mimeType ? `<span class="badge">${esc(r.mimeType)}</span>` : '')), ...(st.resourceTemplates || []).map((r) => row(r.uriTemplate, [r.name, r.description].filter(Boolean).join(' — '), '<span class="badge">template</span>'))].join('') || '<div class="empty">This server offers no resources.</div>';
     } else {

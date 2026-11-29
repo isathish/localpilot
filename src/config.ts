@@ -171,6 +171,10 @@ export interface LocalPilotConfig {
   mcpWatchServerFiles: boolean;
   /** Per-tool MCP approvals set in Settings → MCP servers (User settings only); they override the server's autoApprove list. */
   mcpToolApprovals: McpToolApprovals;
+  /** Leave MCP tool schemas out of requests and offer `tool_search` instead: `auto` when they are many or large. */
+  mcpDeferTools: 'auto' | 'always' | 'never';
+  /** Per-tool time limit in seconds (0 = none) and per-tool overrides by tool name; run_command keeps its own timeout. */
+  toolTimeouts: { defaultSeconds: number; perTool: Record<string, number> };
   /** Seconds to wait for a model's first token before the request counts as stalled (0 = no limit). */
   firstTokenTimeoutSeconds: number;
   /** Extra repositories the agent can work across, name → path (besides the workspace folders and .localpilot/repos.json). */
@@ -221,7 +225,7 @@ export interface LocalPilotConfig {
   systemPromptAppend: string;
   showWelcomeOnStartup: boolean;
   /** Agent terminal: how long to wait for shell integration (ms) and the `terminal.integrated.profiles` entry to use ('default' = VS Code's). */
-  terminal: { runInIntegratedTerminal: boolean; reveal: boolean; shellIntegrationTimeout: number; profile: string; autoDetachSeconds: number };
+  terminal: { runInIntegratedTerminal: boolean; reveal: boolean; shellIntegrationTimeout: number; profile: string; autoDetachSeconds: number; killBackgroundOnStop: boolean };
   /** After edit_file/write_file/apply_patch, append new Error diagnostics of the edited file to the tool result. */
   edit: { reportNewErrors: boolean };
   /** `provider/model` ids hidden from pickers and routing. */
@@ -371,6 +375,11 @@ export function getConfig(): LocalPilotConfig {
     mcpServers: c.get<Record<string, McpServerConfig>>('mcpServers', {}),
     mcpWatchServerFiles: c.get<boolean>('mcp.watchServerFiles', true),
     mcpToolApprovals: parseMcpToolApprovals(c.get<unknown>('mcp.toolApprovals', {})),
+    mcpDeferTools: (['auto', 'always', 'never'] as const).find((m) => m === c.get<string>('mcp.deferTools', 'auto')) ?? 'auto',
+    toolTimeouts: {
+      defaultSeconds: Math.max(0, Math.min(86_400, Math.floor(Number(c.get<number>('tools.timeoutSeconds', 300)) || 0))),
+      perTool: Object.fromEntries(Object.entries(c.get<Record<string, unknown>>('tools.timeouts', {}) ?? {}).filter(([, v]) => typeof v === 'number' && Number.isFinite(v) && v >= 0).map(([k, v]) => [k, Math.floor(v as number)])),
+    },
     firstTokenTimeoutSeconds: (() => { const n = Number(c.get<number>('firstTokenTimeoutSeconds', 180)); return Number.isFinite(n) ? (n <= 0 ? 0 : Math.max(15, Math.min(3600, Math.floor(n)))) : 180; })(),
     repos: Object.fromEntries(Object.entries(c.get<Record<string, unknown>>('repos', {}) ?? {}).filter(([, v]) => typeof v === 'string')) as Record<string, string>,
     skillsPaths: c.get<string[]>('skillsPaths', []),
@@ -441,6 +450,7 @@ export function getConfig(): LocalPilotConfig {
       shellIntegrationTimeout: Math.max(500, Math.floor(Number(c.get<number>('terminal.shellIntegrationTimeout', 4000)) || 4000)),
       profile: (c.get<string>('terminal.profile', 'default') ?? '').trim() || 'default',
       autoDetachSeconds: Math.max(0, Math.floor(Number(c.get<number>('terminal.autoDetachSeconds', 300)) || 0)),
+      killBackgroundOnStop: c.get<boolean>('terminal.killBackgroundOnStop', false),
     },
     edit: { reportNewErrors: c.get<boolean>('edit.reportNewErrors', true) },
     disabledModels: (c.get<string[]>('models.disabled', []) ?? []).filter((s) => typeof s === 'string'),

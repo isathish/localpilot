@@ -577,7 +577,7 @@ suite('Self-healing end to end (scripted model, fake toolchains)', function () {
           }
           return t.toolsAfter
             ? say('Updated alpha and beta.')
-            : { calls: [{ name: 'write_file', args: { path: `${t.match[1]}/src/alpha.ts`, content: FAN.alpha('ALPHA_BUG') } }, { name: 'write_file', args: { path: `${t.match[1]}/src/beta.ts`, content: FAN.beta('BETA_BUG') } }] };
+            : { calls: [{ name: 'read_file', args: { path: `${t.match[1]}/src/alpha.ts` } }, { name: 'read_file', args: { path: `${t.match[1]}/src/beta.ts` } }, { name: 'write_file', args: { path: `${t.match[1]}/src/alpha.ts`, content: FAN.alpha('ALPHA_BUG') } }, { name: 'write_file', args: { path: `${t.match[1]}/src/beta.ts`, content: FAN.beta('BETA_BUG') } }] };
         },
       };
       const fixer: Route = {
@@ -633,7 +633,7 @@ suite('Self-healing end to end (scripted model, fake toolchains)', function () {
         }
         return t.toolsAfter
           ? say('Updated alpha and beta.')
-          : { calls: [{ name: 'write_file', args: { path: `${t.match[1]}/src/alpha.ts`, content: FAN.alpha('ALPHA_BUG') } }, { name: 'write_file', args: { path: `${t.match[1]}/src/beta.ts`, content: FAN.beta('BETA_BUG') } }] };
+          : { calls: [{ name: 'read_file', args: { path: `${t.match[1]}/src/alpha.ts` } }, { name: 'read_file', args: { path: `${t.match[1]}/src/beta.ts` } }, { name: 'write_file', args: { path: `${t.match[1]}/src/alpha.ts`, content: FAN.alpha('ALPHA_BUG') } }, { name: 'write_file', args: { path: `${t.match[1]}/src/beta.ts`, content: FAN.beta('BETA_BUG') } }] };
       },
     };
     const fixer: Route = {

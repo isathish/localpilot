@@ -15,6 +15,7 @@ import { recordTelemetry } from '../telemetry/catalog';
 import { McpContentItem, mcpContentToResult, mcpResourceText, mcpToolVisibleToModel } from './content';
 import { mapPromptArgs, mcpPromptUsage, promptMessagesToText } from './prompts';
 import { mcpToolName } from './toolNames';
+import { sanitizeToolSchema } from '../tools/schemaSanitize';
 import type { ImageAttachment } from '../ui/images';
 import { McpAuthRequiredError, McpOAuth } from './oauth';
 import { mcpWatchTargets, McpServerFileWatcher } from './serverWatch';
@@ -73,6 +74,8 @@ export interface McpServerStatus {
   prompts?: McpPromptInfo[];
   /** The server's own `autoApprove` list (Settings shows those tools as "Allow" by default). */
   autoApprove?: string[];
+  /** Tools left out because their input schema could not be repaired, with why. */
+  skipped?: { name: string; reason: string }[];
 }
 
 /** `${env:NAME}` from the environment; `${secret:NAME}` the same way provider API keys are. */
@@ -478,6 +481,8 @@ function mcpServerSwitchedOff(server: string): boolean {
 export class McpManager implements vscode.Disposable {
   private clients = new Map<string, McpClient>();
   private errors = new Map<string, string>();
+  /** Per server: tools left out because their input schema could not be repaired. */
+  private readonly skippedTools = new Map<string, { name: string; reason: string }[]>();
   private registrations = new Map<string, vscode.Disposable>();
   /** Restart attempts per server since it last ran fine, and their timers. */
   private restarts = new Map<string, { attempts: number; timer?: ReturnType<typeof setTimeout> }>();
@@ -840,7 +845,25 @@ export class McpManager implements vscode.Disposable {
     this.registrations.get(name)?.dispose();
     this.registrations.delete(name);
     // Tools a server marks as app-only (`_meta.ui.visibility` without "model") are never offered to the model.
-    const infos = client.tools.filter(mcpToolVisibleToModel);
+    // Schemas are repaired for every provider here; a tool whose schema cannot be repaired is left out (and noted).
+    const skipped: { name: string; reason: string }[] = [];
+    const infos = client.tools.filter(mcpToolVisibleToModel).filter((t) => {
+      const checked = sanitizeToolSchema(t.inputSchema, 'openai');
+      if (checked.error) {
+        skipped.push({ name: t.name, reason: checked.error });
+        this.log.warn(`MCP tool ${name}/${t.name} left out: ${checked.error}`);
+        return false;
+      }
+      if (checked.repairs.length) {
+        this.log.info(`MCP tool ${name}/${t.name}: schema repaired (${checked.repairs.join('; ')})`);
+      }
+      return true;
+    });
+    if (skipped.length) {
+      this.skippedTools.set(name, skipped);
+    } else {
+      this.skippedTools.delete(name);
+    }
     const tools = infos.map((t) => this.toTool(client, t));
     const forget = new vscode.Disposable(() =>
       tools.forEach((t, i) => {
@@ -998,10 +1021,12 @@ export class McpManager implements vscode.Disposable {
       definition: {
         name: registeredName,
         description: `[MCP ${client.name}] ${t.description ?? t.name}`,
-        parameters: t.inputSchema ?? { type: 'object', properties: {} },
+        parameters: sanitizeToolSchema(t.inputSchema, 'openai').schema,
       },
       approvalKind: 'mcp',
       readOnly: t.annotations?.readOnlyHint === true,
+      // Read-only tools run alongside other read-only calls; destructive ones always ask (approvals.dangerousAlwaysAsk).
+      parallelSafe: t.annotations?.readOnlyHint === true,
       async execute(args, ctx) {
         if (ctx.readOnly && t.annotations?.readOnlyHint !== true) {
           return { content: 'This MCP tool may change files or remote state, which Plan/Ask mode does not allow. Switch to Agent mode to use it.', isError: true };
@@ -1014,7 +1039,9 @@ export class McpManager implements vscode.Disposable {
         }
         // A server's autoApprove list is only a hint: the approval gate honours it unless a rule, hook or the organisation asks.
         const autoApprove = !toolMode && !!cfg?.autoApprove?.includes(t.name);
-        if (!(await ctx.requestApproval(`Call MCP tool ${client.name}/${t.name}`, JSON.stringify(args ?? {}).slice(0, 2000), 'mcp', autoApprove || toolMode ? { ...(autoApprove ? { autoApprove } : {}), ...(toolMode ? { toolMode } : {}) } : undefined))) {
+        // The server marks the tool destructive: ask like a destructive shell command, unless the user set this tool to Allow.
+        const dangerous = t.annotations?.destructiveHint === true && t.annotations?.readOnlyHint !== true && toolMode !== 'always';
+        if (!(await ctx.requestApproval(`Call MCP tool ${client.name}/${t.name}`, JSON.stringify(args ?? {}).slice(0, 2000), 'mcp', autoApprove || toolMode || dangerous ? { ...(autoApprove ? { autoApprove } : {}), ...(toolMode ? { toolMode } : {}), ...(dangerous ? { dangerous } : {}) } : undefined))) {
           return { content: 'User declined the MCP tool call.', isError: true };
         }
         const started = Date.now();
@@ -1040,6 +1067,7 @@ export class McpManager implements vscode.Disposable {
     this.clients.delete(name);
     this.started.delete(name);
     this.errors.delete(name);
+    this.skippedTools.delete(name);
     this.authRequired.delete(name);
     this.connecting.delete(name);
     this.fileWatch.unwatch(name);
@@ -1059,7 +1087,8 @@ export class McpManager implements vscode.Disposable {
   get status(): McpServerStatus[] {
     const out = new Map<string, McpServerStatus>();
     for (const c of this.clients.values()) {
-      const visible = c.tools.filter(mcpToolVisibleToModel);
+      const left = new Set((this.skippedTools.get(c.name) ?? []).map((s) => s.name));
+      const visible = c.tools.filter((t) => mcpToolVisibleToModel(t) && !left.has(t.name));
       out.set(c.name, {
         name: c.name,
         state: 'connected',
@@ -1079,6 +1108,7 @@ export class McpManager implements vscode.Disposable {
         resourceTemplates: c.resourceTemplates,
         prompts: c.prompts,
         ...(this.servers[c.name]?.autoApprove?.length ? { autoApprove: [...this.servers[c.name].autoApprove!] } : {}),
+        ...(this.skippedTools.get(c.name)?.length ? { skipped: [...this.skippedTools.get(c.name)!] } : {}),
       });
     }
     for (const name of this.connecting) {

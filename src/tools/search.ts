@@ -63,7 +63,7 @@ export const grepSearchTool: Tool = {
   definition: {
     name: 'grep_search',
     description:
-      'Search INSIDE file contents with a regex or literal string (uses ripgrep when available) — the right tool to find where a function, class, variable or message is defined or used. Returns `path:line: text` matches from every workspace folder. Use include_pattern to restrict to a glob.',
+      'Search INSIDE file contents with a regex or literal string (uses ripgrep when available) — the right tool to find where a function, class, variable or message is defined or used. Returns `path:line: text` matches from every workspace folder. Use include_pattern (glob) or type (language) to restrict the files, context_lines to see the lines around each match, output_mode "files_with_matches" or "count" for an overview, multiline for patterns that span lines.',
     parameters: {
       type: 'object',
       properties: {
@@ -71,7 +71,14 @@ export const grepSearchTool: Tool = {
         is_regex: { type: 'boolean', description: 'Treat query as a regular expression (default false)' },
         include_pattern: { type: 'string', description: 'Glob such as "src/**/*.ts"' },
         case_sensitive: { type: 'boolean' },
-        max_results: { type: 'integer', description: 'Default 100' },
+        max_results: { type: 'integer', description: 'Most output lines (default 100)' },
+        output_mode: { type: 'string', enum: ['content', 'files_with_matches', 'count'], description: 'content (default): matching lines; files_with_matches: only the paths; count: matches per file' },
+        context_lines: { type: 'integer', description: 'Lines of context before and after each match (like grep -C)' },
+        before_lines: { type: 'integer', description: 'Lines of context before each match (-B)' },
+        after_lines: { type: 'integer', description: 'Lines of context after each match (-A)' },
+        multiline: { type: 'boolean', description: 'Let the pattern match across lines ("." matches newlines too)' },
+        type: { type: 'string', description: 'Only files of this ripgrep type, e.g. ts, py, rust, go, java' },
+        head_limit: { type: 'integer', description: 'Same as max_results: stop after this many output lines' },
       },
       required: ['query'],
     },
@@ -81,7 +88,8 @@ export const grepSearchTool: Tool = {
     if (!query) {
       return { content: 'query is required', isError: true };
     }
-    const max = Number(args.max_results ?? 100);
+    const opts = grepOptions(args);
+    const max = opts.max;
     const root = ctx.workspaceRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     if (!root) {
       return { content: 'No workspace open', isError: true };
@@ -91,7 +99,7 @@ export const grepSearchTool: Tool = {
     const caseSensitive = Boolean(args.case_sensitive);
     const search = async (isRegex: boolean): Promise<{ lines: string[]; note?: string }> => {
       if (rg) {
-        const rgArgs = ['--line-number', '--no-heading', '--color', 'never', '--max-count', String(Math.max(max, 50)), '--max-columns', '300'];
+        const rgArgs = ['--no-heading', '--color', 'never', '--max-columns', '300', ...rgModeArgs(opts, max)];
         if (!isRegex) {
           rgArgs.push('--fixed-strings');
         }
@@ -126,7 +134,7 @@ export const grepSearchTool: Tool = {
         const all = outs.flatMap((out, i) => {
           const rel = i ? path.relative(root, runs[i]) : '';
           return out.split('\n').flatMap((l) => {
-            const m = /^(?:\.[\\/])?(.+?)(:\d+:)/.exec(l);
+            const m = opts.mode === 'files_with_matches' ? /^(?:\.[\\/])?(.+)()$/.exec(l) : opts.mode === 'count' ? /^(?:\.[\\/])?(.+)(:\d+)$/.exec(l) : /^(?:\.[\\/])?(.+?)([:-]\d+[:-])/.exec(l);
             if (!m) {
               return l ? [l] : [];
             }
@@ -155,6 +163,9 @@ export const grepSearchTool: Tool = {
       const risky = isRegex && riskyRegex(pattern);
       const re = new RegExp(isRegex && !risky ? pattern : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? '' : 'i');
       const results: string[] = risky ? [`(the pattern has a nested repetition that can hang a search without ripgrep; it was searched as plain text)`] : [];
+      if (opts.mode !== 'content' || opts.before || opts.after || opts.multiline || opts.type) {
+        results.push('(ripgrep is not available: output_mode, context lines, multiline and type are ignored; plain matching lines follow)');
+      }
       const found = () => results.length - (risky ? 1 : 0);
       const deadline = Date.now() + 10_000;
       let scanned = 0;
@@ -215,6 +226,56 @@ export const grepSearchTool: Tool = {
     return { content: res.lines.join('\n') };
   },
 };
+
+export interface GrepOptions {
+  mode: 'content' | 'files_with_matches' | 'count';
+  before: number;
+  after: number;
+  multiline: boolean;
+  type?: string;
+  max: number;
+}
+
+/** grep_search's optional arguments, validated (context capped at 20 lines, at most 2,000 output lines). */
+export function grepOptions(args: Record<string, unknown>): GrepOptions {
+  const n = (v: unknown, cap: number) => (v === undefined || v === null || v === '' ? 0 : Math.max(0, Math.min(cap, Math.floor(Number(v)) || 0)));
+  const mode = args.output_mode === 'files_with_matches' || args.output_mode === 'count' ? args.output_mode : 'content';
+  const both = n(args.context_lines ?? args['-C'] ?? args.context, 20);
+  const type = typeof args.type === 'string' && /^[\w+-]{1,20}$/.test(args.type) ? args.type : undefined;
+  return {
+    mode,
+    before: n(args.before_lines ?? args['-B'], 20) || both,
+    after: n(args.after_lines ?? args['-A'], 20) || both,
+    multiline: args.multiline === true || args.multiline === 'true',
+    type,
+    max: Math.max(1, Math.min(2000, Math.floor(Number(args.head_limit ?? args.max_results ?? 100)) || 100)),
+  };
+}
+
+/** The ripgrep arguments for the output mode, context, multiline and file type. */
+export function rgModeArgs(o: GrepOptions, max: number): string[] {
+  const out: string[] = [];
+  if (o.mode === 'files_with_matches') {
+    out.push('--files-with-matches');
+  } else if (o.mode === 'count') {
+    out.push('--count');
+  } else {
+    out.push('--line-number', '--max-count', String(Math.max(max, 50)));
+    if (o.before) {
+      out.push('-B', String(o.before));
+    }
+    if (o.after) {
+      out.push('-A', String(o.after));
+    }
+  }
+  if (o.multiline) {
+    out.push('--multiline', '--multiline-dotall');
+  }
+  if (o.type) {
+    out.push('--type', o.type);
+  }
+  return out;
+}
 
 /** Escaped metacharacters, classes or alternation: the query was written as a regex even if is_regex was not set. */
 export function looksLikeRegex(query: string): boolean {

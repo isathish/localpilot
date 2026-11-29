@@ -441,7 +441,8 @@ suite('LocalPilot settings & setup', () => {
     const keys: [string, string][] = [
       ['agent', 'terminal.profile'], ['agent', 'terminal.shellIntegrationTimeout'], ['agent', 'terminal.autoDetachSeconds'],
       ['memory', 'memory.autoSave'], ['memory', 'history.includeCli'], ['agent', 'preferredLanguage'], ['agent', 'showTips'],
-      ['customize', 'plugins.marketplaces'], ['agent', 'repos'], ['mcp', 'mcp.watchServerFiles'],
+      ['customize', 'plugins.marketplaces'], ['agent', 'repos'], ['mcp', 'mcp.watchServerFiles'], ['mcp', 'mcp.deferTools'],
+      ['agent', 'terminal.killBackgroundOnStop'], ['agent', 'tools.timeoutSeconds'],
     ];
     for (const [section, key] of keys) {
       assert.ok(settingKeys.includes(`'${key}'`), `${key} is writable from Settings (SETTING_KEYS)`);

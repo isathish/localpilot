@@ -8,7 +8,7 @@ import { checkReadOnlyCommand, isReadOnlyOrSafe } from '../agent/commandGuard';
 import { summarizeTests, type TestSummary } from '../agent/healing/parsers/testSummary';
 import { profileInvocation } from '../terminal/profiles';
 import { agentTerminalProfile } from '../terminal/profileSetting';
-import { CommandOutcome, CommandRun, formatCommandOutcome, OutputCapture, stripAnsi } from '../terminal/commandRun';
+import { commandOutputSince, CommandOutcome, CommandRun, findCommand, formatCommandOutcome, OutputCapture, stopCommand, stripAnsi } from '../terminal/commandRun';
 import { IntegratedRunOptions, IntegratedRunResult } from '../terminal/terminalManager';
 import { Tool } from '../types';
 import { displayPath, resolveWorkspacePath } from './fs';
@@ -196,4 +196,82 @@ export function killTree(child: cp.ChildProcess): void {
 
 export { stripAnsi } from '../terminal/commandRun';
 
-export const terminalTools: Tool[] = [runCommandTool];
+/** Most a single command_output call waits for a background command to finish or print something. */
+const MAX_OUTPUT_WAIT_S = 60;
+
+export const commandOutputTool: Tool = {
+  // Reads only: it can run beside other read-only calls (never served from the per-turn cache).
+  parallelSafe: true,
+  definition: {
+    name: 'command_output',
+    description: 'Check on a command that keeps running in the background (run_command with background=true, or one that kept running after the detach timer): whether it is still running or exited (with its exit code), and the output it printed since the last check. Pass the id from the run_command result.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The command id run_command returned' },
+        wait_seconds: { type: 'integer', description: `Wait up to this long (max ${MAX_OUTPUT_WAIT_S}) for new output or the exit before answering (default 0)` },
+      },
+      required: ['id'],
+    },
+  },
+  async execute(args, ctx) {
+    const id = String(args.id ?? args._raw ?? '').trim();
+    if (!id) {
+      return { content: 'command_output needs "id": the command id from the run_command result.', isError: true };
+    }
+    const wait = Math.min(MAX_OUTPUT_WAIT_S, Math.max(0, Number(args.wait_seconds) || 0)) * 1000;
+    let r = commandOutputSince(id);
+    const until = Date.now() + wait;
+    let collected = r?.output ?? '';
+    while (r && r.status === 'running' && !collected && Date.now() < until && !ctx.signal.aborted) {
+      await new Promise((res) => setTimeout(res, 500));
+      r = commandOutputSince(id);
+      collected += r?.output ?? '';
+    }
+    if (!r) {
+      return { content: `No command with id "${id}". Ids are shown in run_command results ("Its id is …"); commands from earlier sessions are gone.`, isError: true };
+    }
+    if (r.status === 'waiting') {
+      return { content: `${id} ($ ${r.command}) is still running and its run_command call is waiting for it; the output arrives with that result.` };
+    }
+    const shown = stripAnsi(collected || r.output);
+    const skipped = r.skipped ? `[${r.skipped.toLocaleString()} earlier characters skipped; the whole log is ${r.logPath}]\n` : '';
+    const state = r.status === 'running' ? 'still running' : r.failed ? `failed: ${r.failed}` : `exited with code ${r.exitCode ?? 'unknown'}`;
+    return { content: `$ ${r.command}\n[${state}]\n${skipped}${shown.trim() ? shown.trimEnd() : '(no new output since the last check)'}`, data: { status: r.status, exitCode: r.exitCode } };
+  },
+};
+
+export const killCommandTool: Tool = {
+  // Ends a process: governed by the terminal approval (approvals.terminal = safe runs it without asking).
+  approvalKind: 'terminal',
+  definition: {
+    name: 'kill_command',
+    description: 'Stop a command that keeps running in the background (a dev server, a watcher) and everything it started. Pass the id from the run_command result.',
+    parameters: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'The command id run_command returned' } },
+      required: ['id'],
+    },
+  },
+  async execute(args, ctx) {
+    const id = String(args.id ?? args._raw ?? '').trim();
+    const found = id ? findCommand(id) : undefined;
+    if (!found) {
+      return { content: `No command with id "${id}". Ids are shown in run_command results ("Its id is …").`, isError: true };
+    }
+    if (!found.run) {
+      return { content: `${id} ($ ${found.ended!.command}) already exited (code ${found.ended!.exitCode ?? 'unknown'}). Nothing to stop.` };
+    }
+    if (!(await ctx.requestApproval('Stop background command', `$ ${found.run.command}\n(id ${id})`, 'terminal', { safeCommand: true }))) {
+      return { content: 'User declined to stop the command.', isError: true };
+    }
+    stopCommand(id);
+    // The process tree is killed at once; wait briefly for the exit to be recorded.
+    for (let i = 0; i < 20 && findCommand(id)?.run; i++) {
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    return { content: `Stopped ${id} ($ ${found.run.command}).` };
+  },
+};
+
+export const terminalTools: Tool[] = [runCommandTool, commandOutputTool, killCommandTool];

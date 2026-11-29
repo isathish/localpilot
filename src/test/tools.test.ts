@@ -146,6 +146,7 @@ suite('Filesystem tools', () => {
     const c = ctx();
     const file = path.join(dir, 'edit.ts');
     await fs.writeFile(file, 'function a() {\n    return 1;\n}\nfunction b() {\n    return 2;\n}\n');
+    await readFileTool.execute({ path: rel('edit.ts') }, c);
     let r = await editFileTool.execute({ path: rel('edit.ts'), old_text: '    return 1;', new_text: '    return 10;' }, c);
     assert.ok(!r.isError, r.content);
     assert.match(r.content, /at line 2/);
@@ -183,6 +184,7 @@ suite('Filesystem tools', () => {
     const c = ctx();
     const file = path.join(dir, 'args.ts');
     await fs.writeFile(file, 'const a = 1;\n');
+    await readFileTool.execute({ path: rel('args.ts') }, c);
     let r = await writeFileTool.execute({ path: rel('args.ts') }, c);
     assert.ok(r.isError && /needs "content"/.test(r.content), r.content);
     r = await writeFileTool.execute({ path: rel('args.ts'), content: { a: 1 } }, c);
@@ -207,6 +209,7 @@ suite('Filesystem tools', () => {
     const c = ctx();
     const file = path.join(dir, 'crlf.ts');
     await fs.writeFile(file, 'function a() {\r\n  return 1;\r\n}\r\n');
+    await readFileTool.execute({ path: rel('crlf.ts') }, c);
     let r = await editFileTool.execute({ path: rel('crlf.ts'), old_text: 'function a() {\n  return 1;\n}', new_text: 'function a() {\n  return 2;\n}' }, c);
     assert.ok(!r.isError, r.content);
     assert.strictEqual(await fs.readFile(file, 'utf8'), 'function a() {\r\n  return 2;\r\n}\r\n');
@@ -228,12 +231,14 @@ suite('Filesystem tools', () => {
     const c = ctx();
     const py = path.join(dir, 'indent.py');
     await fs.writeFile(py, 'class A:\n    def f(self):\n        return 1\n\n    def g(self):\n        return 2\n');
+    await readFileTool.execute({ path: rel('indent.py') }, c);
     let r = await editFileTool.execute({ path: rel('indent.py'), old_text: '  def f(self):\n    return 1', new_text: '  def f(self):\n    x = 1\n    return x' }, c);
     assert.ok(!r.isError && /indentation adapted/.test(r.content), r.content);
     assert.strictEqual(await fs.readFile(py, 'utf8'), 'class A:\n    def f(self):\n        x = 1\n        return x\n\n    def g(self):\n        return 2\n');
 
     const tabs = path.join(dir, 'tabs.ts');
     await fs.writeFile(tabs, 'function a() {\n\tif (x) {\n\t\treturn 1;\n\t}\n}\n');
+    await readFileTool.execute({ path: rel('tabs.ts') }, c);
     r = await editFileTool.execute({ path: rel('tabs.ts'), old_text: '    if (x) {\n        return 1;\n    }', new_text: '    if (x) {\n        return 2;\n    }' }, c);
     assert.ok(!r.isError, r.content);
     assert.strictEqual(await fs.readFile(tabs, 'utf8'), 'function a() {\n\tif (x) {\n\t\treturn 2;\n\t}\n}\n');

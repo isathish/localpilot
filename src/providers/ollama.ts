@@ -14,6 +14,8 @@ import { modelFacts, outputLimit } from './modelFacts';
 import { applyModelOverrides, mergeHeaders, withExtraBody } from './providerOptions';
 import { effortOf } from './thinkingParams';
 import { ThinkTagSplitter } from './thinkTags';
+import { pairToolCalls } from './toolPairing';
+import { sanitizeTools } from '../tools/schemaSanitize';
 
 interface OllamaTag {
   name: string;
@@ -142,7 +144,7 @@ export class OllamaProvider implements LLMProvider {
   async *chat(opts: ChatRequestOptions): AsyncIterable<StreamEvent> {
     const body: Record<string, unknown> = {
       model: opts.model,
-      messages: opts.messages.map(toOllamaMessage),
+      messages: pairToolCalls(opts.messages).map(toOllamaMessage),
       stream: true,
       options: {
         // Only when asked: otherwise the model's Modelfile sampling applies (Gemma 4, Qwen 3 loop at low temperatures).
@@ -153,7 +155,7 @@ export class OllamaProvider implements LLMProvider {
       },
     };
     if (opts.tools?.length) {
-      body.tools = opts.tools.map((t) => ({ type: 'function', function: t }));
+      body.tools = sanitizeTools(opts.tools, this.remote ? 'openai' : 'local').map((t) => ({ type: 'function', function: t }));
     }
     if (opts.jsonSchema) {
       body.format = opts.jsonSchema;

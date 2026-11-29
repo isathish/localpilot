@@ -143,7 +143,9 @@ const healSrv = http.createServer(async (req, res) => {
   heal.writeTimes.push(Date.now());
   const file = mode === 'app' ? 'app.js' : 'math.js';
   const content = mode === 'bad' ? `module.exports.add = (a, b) => a * b + ${n}; // attempt ${n}\n` : mode === 'app' ? `console.log('revision ${n}');\n` : `module.exports.add = (a, b) => a + b; // revision ${n}\n`;
-  res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: `call_heal_${n}`, type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: file, content }) } }] }, finish_reason: 'tool_calls' }] })}\n\n`);
+  // Read first: an existing file is only overwritten after the agent has read it (read-before-edit).
+  const read = { index: 0, id: `call_read_${n}`, type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: file }) } };
+  res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [read, { index: 1, id: `call_heal_${n}`, type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: file, content }) } }] }, finish_reason: 'tool_calls' }] })}\n\n`);
   res.end('data: [DONE]\n\n');
 });
 await new Promise((r) => healSrv.listen(0, '127.0.0.1', r));

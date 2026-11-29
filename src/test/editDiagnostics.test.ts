@@ -6,6 +6,7 @@ import { editFileTool, readFileTool } from '../tools/fs';
 import { newErrorLines } from '../tools/editDiagnostics';
 import { notebookToCompactText } from '../context/extractors';
 import { ToolContext } from '../types';
+import { recordSeen } from '../tools/readState';
 
 const root = (): string => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
 
@@ -47,6 +48,7 @@ suite('New errors after an edit', () => {
     this.timeout(30_000);
     const file = path.join(root(), `lp-newerr-${Date.now()}.ts`);
     await fs.writeFile(file, 'export const n: number = 1;\n');
+    await recordSeen('test', file); // read-before-edit: the test's agent has seen it
     try {
       const doc = await vscode.workspace.openTextDocument(file);
       await vscode.window.showTextDocument(doc);
@@ -69,6 +71,7 @@ suite('New errors after an edit', () => {
     await cfg.update('edit.reportNewErrors', false, vscode.ConfigurationTarget.Global);
     const file = path.join(root(), `lp-newerr-off-${Date.now()}.ts`);
     await fs.writeFile(file, 'export const n: number = 1;\n');
+    await recordSeen('test', file); // read-before-edit: the test's agent has seen it
     try {
       const started = Date.now();
       const r = await editFileTool.execute({ path: file, old_text: '= 1;', new_text: "= 'one';" }, ctx());
@@ -116,7 +119,9 @@ suite('Notebook-aware read_file', () => {
     const file = path.join(root(), `lp-nb-${Date.now()}.ipynb`);
     const bad = path.join(root(), `lp-nb-bad-${Date.now()}.ipynb`);
     await fs.writeFile(file, JSON.stringify(nb, null, 1));
+    await recordSeen('test', file); // read-before-edit: the test's agent has seen it
     await fs.writeFile(bad, 'not json');
+    await recordSeen('test', bad); // read-before-edit: the test's agent has seen it
     try {
       const r = await readFileTool.execute({ path: file }, ctx());
       assert.ok(!r.isError, r.content);
