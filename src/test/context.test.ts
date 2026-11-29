@@ -188,7 +188,8 @@ suite('ContextManager', () => {
     history.splice(6, 0, { role: 'assistant', content: '', toolCalls: [{ id: 'cmd', name: 'run_command', arguments: JSON.stringify({ command: 'npm test' }) }] }, { role: 'tool', toolCallId: 'cmd', toolName: 'run_command', content: '$ npm test\nFAIL a\nFAIL b\nexpected 1\n[exit code 1]', meta: { failed: true } });
     const started = Date.now();
     const r = await cm.compact(history, provider, model);
-    assert.ok(Date.now() - started < 50, `took ${Date.now() - started} ms`);
+    // Shared CI runners (Windows especially) are several times slower than a laptop.
+    assert.ok(Date.now() - started < (process.env.CI ? 250 : 50), `took ${Date.now() - started} ms`);
     assert.strictEqual(provider.calls, 0);
     assert.ok(r.removed > 0);
     for (let i = 0; i < 49; i++) {
