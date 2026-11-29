@@ -140,13 +140,19 @@ jobs:
           # mode the installer refuses an unsigned extension (interactively it asks the user instead).
           $setup = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
           $log = Join-Path $env:RUNNER_TEMP 'vsixinstall.log'
-          $p = Start-Process $setup -ArgumentList '/quiet', "/instanceIds:$instance", "/logFile:$log", '--allowUnsignedExtensions', "`"$vsix`"" -Wait -PassThru
-          for ($i = 0; $i -lt 120; $i++) {
-            if (-not (Get-Process -Name setup, vs_installer, vs_installershell -ErrorAction SilentlyContinue)) { break }
-            Start-Sleep -Seconds 5
+          $started = Get-Date
+          $p = Start-Process $setup -ArgumentList '/quiet', "/instanceIds:$instance", "/logFile:$log", '--allowUnsignedExtensions', "`"$vsix`"" -PassThru
+          # Watched, not awaited: the installer may download and modify the instance. Its log is shown as it goes.
+          $last = ''
+          while (-not $p.HasExited -and ((Get-Date) - $started).TotalMinutes -lt 12) {
+            Start-Sleep -Seconds 30
+            $cur = Get-ChildItem $env:TEMP -Filter 'dd_*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $started } | Sort-Object LastWriteTime | Select-Object -Last 1
+            if ($cur) { $tail = (Get-Content $cur.FullName -Tail 3) -join "`n"; if ($tail -ne $last) { "[$([int]((Get-Date) - $started).TotalSeconds)s] $($cur.Name)`n$tail"; $last = $tail } }
           }
+          $all = Get-ChildItem $env:TEMP -Filter 'dd_*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $started } | Sort-Object LastWriteTime
+          foreach ($l in $all) { "----- $($l.Name)"; Get-Content $l.FullName | Select-String -Pattern 'error|warning|fail|exit code|LocalPilot|unsigned|Install' | Select-Object -Last 40 | ForEach-Object { $_.Line } }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Write-Error "The Visual Studio Installer did not finish in 12 minutes"; exit 1 }
           "Visual Studio Installer exit code $($p.ExitCode)"
-          Get-ChildItem $env:TEMP -Filter 'dd_installer*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object { "----- $($_.FullName)"; Get-Content $_.FullName -Tail 30 }
           if ($p.ExitCode -ne 0) { Write-Error "The Visual Studio Installer exited with $($p.ExitCode)"; exit 1 }
           # Per-user extensions go under %LOCALAPPDATA%\Microsoft\VisualStudio\<version>\Extensions, all-users ones under the IDE.
           # Files can land a little after the installer exits: wait up to 5 minutes.
