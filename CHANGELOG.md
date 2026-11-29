@@ -4,6 +4,9 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+### Fixed
+- **No keychain prompts from the agent's browser.** The browser tools and Markdown → PDF export start a headless Chrome with a throwaway profile; on macOS it could ask for your login password to "create a new keychain". They now keep that browser off the keychain entirely.
+
 ## 1.11.0 — 2026-11-18
 
 ### Added

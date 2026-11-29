@@ -167,7 +167,8 @@ ${input.preface ?? ''}${input.article}
 
 /** Chromium arguments that print `url` to `target` as a PDF, in a throwaway profile so a running browser cannot block it. */
 export function printToPdfArgs(url: string, target: string, profileDir: string): string[] {
-  return ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--no-pdf-header-footer', `--user-data-dir=${profileDir}`, `--print-to-pdf=${target}`, url];
+  // The mock keychain and basic password store keep the throwaway profile off the OS keychain (no login-password prompt).
+  return ['--headless=new', '--disable-gpu', '--no-first-run', '--use-mock-keychain', '--password-store=basic', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--no-pdf-header-footer', `--user-data-dir=${profileDir}`, `--print-to-pdf=${target}`, url];
 }
 
 /** `> `-quotes a selection for a chat draft. */

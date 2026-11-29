@@ -8,7 +8,7 @@ const root = process.argv[2] || path.resolve(path.dirname(new URL(import.meta.ur
 const C = process.env.CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((c) => fs.existsSync(c));
 if (!C) { console.error('No Chrome/Chromium found; set CHROME=/path/to/chrome'); process.exit(2); }
 const prof = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-'));
-const ch = spawn(C, ['--headless=new', '--disable-gpu', '--allow-file-access-from-files', '--remote-debugging-port=0', `--user-data-dir=${prof}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+const ch = spawn(C, ['--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-gpu', '--allow-file-access-from-files', '--remote-debugging-port=0', `--user-data-dir=${prof}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 const ws = await new Promise((r) => { let e = ''; ch.stderr.on('data', (d) => { e += d; const m = /ws:\/\/\S+/.exec(e); if (m) r(m[0]); }); });
 const sock = new WebSocket(ws); await new Promise((r) => (sock.onopen = r));
 let id = 0; const w = new Map(); sock.onmessage = (m) => { const x = JSON.parse(m.data); if (x.id && w.has(x.id)) { w.get(x.id)(x); w.delete(x.id); } };
