@@ -8,3 +8,10 @@ node_modules
 docs/_data/pageviews.json
 # Temporary test-runner configs (.vscode-test.tmp.mjs, .vscode-test.e2e.mjs…); .vscode-test.mjs itself is tracked
 .vscode-test.*.mjs
+
+# Visual Studio extension (visualstudio/): .NET build outputs and the CLI copied in by visualstudio/build/copy-cli.mjs
+visualstudio/**/bin/
+visualstudio/**/obj/
+visualstudio/**/TestResults/
+visualstudio/src/LocalPilot.VisualStudio/cli/
+visualstudio/.vs/

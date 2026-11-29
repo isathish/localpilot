@@ -136,6 +136,7 @@ Each tab is an independent agent in its own git worktree, so nothing collides. *
 | **Markdown reader & movable chat** | A distraction-free reader for specs and plans; chat in the Primary or Secondary Side Bar, the Panel or an editor tab. |
 | **PDF viewer** | Offline PDF viewer with find, outline and thumbnails; ask about a page or attach it as an image for a vision model. |
 | **Fits your setup** | Reads `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`, `.claude/skills` and `.claude/agents` as they are. |
+| **Also in Visual Studio** | The same agent in Visual Studio 2022 and 2026: chat, approvals and edits with Undo. [Visual Studio guide](https://isathish.github.io/localpilot/docs/visual-studio/). |
 | **Also in VS Code** | `@localpilot` in the built-in Chat view, local models in Copilot's model picker, light-bulb fixes, right-click Explain / Fix / Refactor / Tests / Docs, commit-message generator. |
 
 ## Works with

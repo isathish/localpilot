@@ -1,0 +1,436 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json.Nodes;
+using LocalPilot.Acp.Chat;
+using LocalPilot.Acp.FileSystem;
+using LocalPilot.Acp.Hosting;
+using LocalPilot.Acp.Protocol;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace LocalPilot.Acp.Tests;
+
+/// <summary>
+/// Drives the real LocalPilot CLI (<c>node dist/cli.js --acp</c>, built by <c>node esbuild.js</c>; or the copy in
+/// <c>LOCALPILOT_CLI_JS</c>) through <see cref="AgentHost"/>, the way the Visual Studio extension does, against a
+/// scripted OpenAI-compatible model server, in a throwaway HOME. Covers initialize → session/new → session/prompt →
+/// streamed chunks → a read through fs/read_text_file → a permission request answered on the approval card →
+/// fs/write_text_file → end of turn; a denied write; Stop; and a new chat on the same agent.
+/// </summary>
+public sealed class RealCliTests : IAsyncLifetime
+{
+    private readonly ITestOutputHelper output;
+    private readonly string root = Directory.CreateTempSubdirectory("lp-vs-it-").FullName;
+    private readonly FakeModel model = new();
+    private readonly EditorFs editor;
+    private AgentHost host = null!;
+
+    public RealCliTests(ITestOutputHelper output)
+    {
+        this.output = output;
+        this.editor = new EditorFs();
+    }
+
+    private string Workspace => Path.Combine(this.root, "ws");
+
+    public async Task InitializeAsync()
+    {
+        string home = Path.Combine(this.root, "home");
+        Directory.CreateDirectory(Path.Combine(home, ".localpilot"));
+        Directory.CreateDirectory(this.Workspace);
+        this.model.Start();
+        var config = new JsonObject
+        {
+            ["providers"] = new JsonArray(new JsonObject { ["id"] = "fake", ["type"] = "openai", ["baseUrl"] = $"{this.model.BaseUrl}/v1" }),
+            ["defaultModel"] = "fake/coder",
+            ["telemetry.enabled"] = false,
+            ["skills.autoInstall"] = "off",
+            ["autoClarify"] = false,
+        };
+        await File.WriteAllTextAsync(Path.Combine(home, ".localpilot", "config.json"), config.ToJsonString());
+        var env = new Dictionary<string, string?>
+        {
+            ["HOME"] = home,
+            ["USERPROFILE"] = home,
+            ["APPDATA"] = Path.Combine(home, "AppData", "Roaming"),
+            ["LOCALAPPDATA"] = Path.Combine(home, "AppData", "Local"),
+            ["XDG_CONFIG_HOME"] = Path.Combine(home, ".config"),
+            ["LOCALPILOT_KEYCHAIN"] = "none",
+            ["LOCALPILOT_SECRETS_PASSPHRASE"] = "vs-integration-test",
+            ["LOCALPILOT_DATA_DIR"] = null,
+            ["OPENAI_API_KEY"] = null,
+            ["ANTHROPIC_API_KEY"] = null,
+        };
+        string cli = FindCli();
+        var (node, problem) = NodeLocator.Find(Environment.GetEnvironmentVariable("LOCALPILOT_NODE"));
+        Assert.True(node is not null, problem?.Message);
+        this.output.WriteLine($"node {node!.Version} at {node.Path}; cli {cli}");
+        this.host = new AgentHost(() => AgentLaunch.ForCli(node.Path, cli, this.Workspace, "--no-mcp", env), this.editor, "0.0.0-test");
+        this.host.Log += line => this.output.WriteLine($"[cli] {line}");
+    }
+
+    public async Task DisposeAsync()
+    {
+        await this.host.DisposeAsync();
+        this.model.Dispose();
+        try
+        {
+            Directory.Delete(this.root, recursive: true);
+        }
+        catch (IOException)
+        {
+            // A file the agent's process held a moment longer (Windows); the temp folder is not a test failure.
+        }
+    }
+
+    [Fact]
+    public async Task FullPromptRoundTripThroughTheEditor()
+    {
+        string file = Path.Combine(this.Workspace, "hello.txt");
+        await File.WriteAllTextAsync(file, "on disk\n");
+        // The editor has unsaved changes: the agent must see those, not the disk.
+        this.editor.Buffers[Path.GetFullPath(file)] = "unsaved buffer text\n";
+        var autoAnswer = this.AnswerApprovals("allow_once");
+
+        await this.host.StartAsync();
+        Assert.True(this.host.Status == AgentStatus.Ready, this.host.StatusDetail);
+        string version = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(RepoRoot(), "package.json")))!["version"]!.ToString();
+        Assert.Equal(("localpilot", version), (this.host.Agent!.Name, this.host.Agent.Version));
+        Assert.True(this.host.Agent.LoadSession);
+        Assert.Contains(this.host.Chat.Modes, m => m.Id == "agent");
+        Assert.Contains(this.host.Chat.Modes, m => m.Id == "ask");
+        Assert.Contains(this.host.Chat.Models, m => m.Id == "fake/coder");
+        string firstSession = this.host.Chat.SessionId!;
+
+        var reason = await this.host.SendAsync("Rewrite hello.txt", new[] { ContentBlocks.Link(file) }, "Rewrite hello.txt").WaitAsync(TimeSpan.FromMinutes(2));
+
+        Assert.Equal(StopReason.EndTurn, reason);
+        var items = this.host.Chat.Items;
+        foreach (var i in items)
+        {
+            this.output.WriteLine(Describe(i));
+        }
+
+        Assert.IsType<UserItem>(items[0]);
+        var calls = items.OfType<ToolCallItem>().ToList();
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(("read", "completed"), (calls[0].Kind, calls[0].Status));
+        Assert.Contains("unsaved buffer text", calls[0].Output, StringComparison.Ordinal);
+        Assert.Equal(("edit", "completed"), (calls[1].Kind, calls[1].Status));
+        var card = Assert.Single(items.OfType<PermissionItem>());
+        Assert.Equal((PermissionState.Answered, "Allow"), (card.State, card.Choice));
+        Assert.Contains(card.Request.Options, o => o.Kind == "allow_always");
+        Assert.Contains(card.Request.Options, o => o.Kind == "reject_once");
+        Assert.Contains("unsaved buffer text", card.Request.Detail, StringComparison.Ordinal);
+        Assert.StartsWith("All done.", items.OfType<AssistantItem>().First().Text, StringComparison.Ordinal);
+
+        // The read and the write went through the editor's file system.
+        Assert.Contains(("fs/read_text_file", Path.GetFullPath(file)), this.editor.Requests);
+        Assert.Contains(("fs/write_text_file", Path.GetFullPath(file)), this.editor.Requests);
+        Assert.Equal("written by the agent\n", this.editor.Buffers[Path.GetFullPath(file)]);
+        var change = Assert.Single(this.host.Files.Changes);
+        Assert.Equal(("unsaved buffer text\n", "written by the agent\n"), (change.Before, change.After));
+        Assert.Equal(1, this.model.ToolRequests("c1"));
+
+        // The prompt's link reached the model as an @mention of the file.
+        Assert.Contains("hello.txt", this.model.FirstUserMessage, StringComparison.Ordinal);
+
+        // A second turn with a write the user rejects: nothing is written and the tool call fails.
+        autoAnswer.Dispose();
+        using var reject = this.AnswerApprovals("reject_once");
+        this.model.Script = "DENY";
+        reason = await this.host.SendAsync("DENY: write it again").WaitAsync(TimeSpan.FromMinutes(2));
+        Assert.Equal(StopReason.EndTurn, reason);
+        Assert.Equal("written by the agent\n", this.editor.Buffers[Path.GetFullPath(file)]);
+        var denied = this.host.Chat.Items.OfType<ToolCallItem>().Last();
+        Assert.Equal("failed", denied.Status);
+        Assert.Contains("declined", denied.Output ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        // New chat: a fresh session on the same agent process.
+        await this.host.NewChatAsync();
+        Assert.NotEqual(firstSession, this.host.Chat.SessionId);
+        Assert.Empty(this.host.Chat.Items);
+        Assert.Empty(this.host.Files.Changes);
+    }
+
+    [Fact]
+    public async Task StopCancelsARunningTurnAndModeChanges()
+    {
+        await this.host.StartAsync();
+        Assert.True(this.host.Status == AgentStatus.Ready, this.host.StatusDetail);
+        await this.host.SetModeAsync("ask");
+        Assert.Equal("ask", this.host.Chat.CurrentModeId);
+        this.model.Script = "SLOW";
+        var turn = this.host.SendAsync("SLOW: think for a long time");
+        await this.model.SlowStarted.Task.WaitAsync(TimeSpan.FromMinutes(1));
+        await this.host.StopTurnAsync();
+        Assert.Equal(StopReason.Cancelled, await turn.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.False(this.host.Chat.IsBusy);
+        Assert.Equal("Stopped.", Assert.IsType<NoticeItem>(this.host.Chat.Items[^1]).Text);
+
+        // Restart: a new process and session; the status goes back to ready.
+        string before = this.host.Chat.SessionId!;
+        await this.host.RestartAsync();
+        Assert.Equal(AgentStatus.Ready, this.host.Status);
+        Assert.NotEqual(before, this.host.Chat.SessionId);
+    }
+
+    [Fact]
+    public async Task MissingCliReportsAnError()
+    {
+        await using var broken = new AgentHost(() => AgentLaunch.ForCli(NodeLocator.Find(null).Node!.Path, Path.Combine(this.root, "missing.js"), this.Workspace), new DiskFileSystem(), "0");
+        await broken.StartAsync();
+        Assert.Equal(AgentStatus.Error, broken.Status);
+        Assert.Contains("missing.js", broken.StatusDetail, StringComparison.Ordinal);
+        await using var noNode = new AgentHost(() => throw new InvalidOperationException("LocalPilot needs Node.js"), new DiskFileSystem(), "0");
+        await noNode.StartAsync();
+        Assert.Equal((AgentStatus.Error, "LocalPilot needs Node.js"), (noNode.Status, noNode.StatusDetail));
+    }
+
+    /// <summary>Answers every approval card with the given option, the way a user clicks it.</summary>
+    private IDisposable AnswerApprovals(string optionId)
+    {
+        void OnAdded(ChatItem item)
+        {
+            if (item is PermissionItem p)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(50);
+                    this.host.Chat.Respond(p.Id, optionId);
+                });
+            }
+        }
+
+        this.host.Chat.ItemAdded += OnAdded;
+        return new Unsubscribe(() => this.host.Chat.ItemAdded -= OnAdded);
+    }
+
+    private static string Describe(ChatItem i) => i switch
+    {
+        UserItem u => $"user: {u.Text}",
+        AssistantItem a => $"assistant: {a.Text}",
+        ThoughtItem t => $"thought: {t.Text}",
+        ToolCallItem c => $"tool {c.Kind} {c.Status}: {c.Title} → {c.Output?.Split('\n')[0]}",
+        PermissionItem p => $"approval {p.State} {p.Choice}: {p.Request.Title}",
+        NoticeItem n => $"notice: {n.Text}",
+        _ => i.ToString() ?? string.Empty,
+    };
+
+    internal static string RepoRoot()
+    {
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
+        {
+            if (File.Exists(Path.Combine(d.FullName, "package.json")) && Directory.Exists(Path.Combine(d.FullName, "visualstudio")))
+            {
+                return d.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("The repo root (package.json next to visualstudio/) was not found above the test binaries.");
+    }
+
+    private static string FindCli()
+    {
+        string? overridden = Environment.GetEnvironmentVariable("LOCALPILOT_CLI_JS");
+        string cli = string.IsNullOrEmpty(overridden) ? Path.Combine(RepoRoot(), "dist", "cli.js") : overridden;
+        Assert.True(File.Exists(cli), $"{cli} is missing: run `node esbuild.js` in the repo first.");
+        return cli;
+    }
+
+    private sealed class Unsubscribe(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
+
+    /// <summary>The editor's documents: unsaved buffers win over the disk; writes land in the buffer and are saved.</summary>
+    private sealed class EditorFs : IAcpFileSystem
+    {
+        public ConcurrentDictionary<string, string> Buffers { get; } = new();
+
+        public ConcurrentQueue<(string Method, string Path)> Requests { get; } = new();
+
+        public async Task<string> ReadTextFileAsync(string path, CancellationToken cancellationToken)
+        {
+            this.Requests.Enqueue(("fs/read_text_file", path));
+            return this.Buffers.TryGetValue(path, out var text) ? text : await File.ReadAllTextAsync(path, cancellationToken);
+        }
+
+        public async Task WriteTextFileAsync(string path, string content, CancellationToken cancellationToken)
+        {
+            this.Requests.Enqueue(("fs/write_text_file", path));
+            this.Buffers[path] = content;
+            await File.WriteAllTextAsync(path, content, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A scripted OpenAI-compatible server. Default script: read hello.txt → write it → answer "All done." in two
+    /// chunks. DENY: write hello.txt (the user rejects) → answer. SLOW: hold the response until the client goes away.
+    /// Requests without tools (titles, summaries) get a short plain answer.
+    /// </summary>
+    private sealed class FakeModel : IDisposable
+    {
+        private readonly HttpListener listener = new();
+        private readonly ConcurrentDictionary<string, int> toolResults = new();
+        private readonly CancellationTokenSource stop = new();
+
+        public string BaseUrl { get; private set; } = string.Empty;
+
+        public string Script { get; set; } = "DEFAULT";
+
+        public string FirstUserMessage { get; private set; } = string.Empty;
+
+        public TaskCompletionSource SlowStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int ToolRequests(string callId) => this.toolResults.GetValueOrDefault(callId);
+
+        public void Start()
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            this.BaseUrl = $"http://127.0.0.1:{port}";
+            this.listener.Prefixes.Add($"{this.BaseUrl}/");
+            this.listener.Start();
+            _ = Task.Run(this.LoopAsync);
+        }
+
+        private async Task LoopAsync()
+        {
+            while (!this.stop.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = await this.listener.GetContextAsync();
+                }
+                catch (Exception) when (this.stop.IsCancellationRequested || !this.listener.IsListening)
+                {
+                    return;
+                }
+
+                _ = Task.Run(() => this.HandleAsync(ctx));
+            }
+        }
+
+        private async Task HandleAsync(HttpListenerContext ctx)
+        {
+            try
+            {
+                string path = ctx.Request.Url!.AbsolutePath;
+                if (path.EndsWith("/models", StringComparison.Ordinal))
+                {
+                    await WriteAsync(ctx, "application/json", """{"data":[{"id":"coder","capabilities":["tool_use"]}]}""");
+                    return;
+                }
+
+                if (!path.EndsWith("/chat/completions", StringComparison.Ordinal))
+                {
+                    ctx.Response.StatusCode = 404;
+                    ctx.Response.Close();
+                    return;
+                }
+
+                string body;
+                using (var r = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
+                {
+                    body = await r.ReadToEndAsync();
+                }
+
+                var req = JsonNode.Parse(body)!;
+                bool tools = req["tools"] is JsonArray { Count: > 0 };
+                var messages = (JsonArray)req["messages"]!;
+                var last = messages[^1]!;
+                var chunks = new List<string>();
+                if (!tools)
+                {
+                    chunks.Add(Text("A title", finish: true));
+                }
+                else if (last["role"]!.ToString() == "user")
+                {
+                    string user = last["content"]?.ToJsonString() ?? string.Empty;
+                    if (this.FirstUserMessage.Length == 0)
+                    {
+                        this.FirstUserMessage = user;
+                    }
+
+                    if (user.Contains("SLOW", StringComparison.Ordinal))
+                    {
+                        ctx.Response.ContentType = "text/event-stream";
+                        await ctx.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes($"data: {Text("Thinking", finish: false)}\n\n"));
+                        await ctx.Response.OutputStream.FlushAsync();
+                        this.SlowStarted.TrySetResult();
+                        await Task.Delay(TimeSpan.FromSeconds(60), this.stop.Token).ContinueWith(_ => { });
+                        ctx.Response.Abort();
+                        return;
+                    }
+
+                    chunks.Add(user.Contains("DENY", StringComparison.Ordinal)
+                        ? Call("d1", "write_file", new JsonObject { ["path"] = "hello.txt", ["content"] = "should not be written\n" })
+                        : Call("c1", "read_file", new JsonObject { ["path"] = "hello.txt" }));
+                }
+                else
+                {
+                    string callId = last["tool_call_id"]?.ToString() ?? string.Empty;
+                    this.toolResults.AddOrUpdate(callId, 1, (_, n) => n + 1);
+                    if (callId == "c1")
+                    {
+                        chunks.Add(Call("c2", "write_file", new JsonObject { ["path"] = "hello.txt", ["content"] = "written by the agent\n" }));
+                    }
+                    else
+                    {
+                        chunks.Add(Text(callId == "d1" ? "Understood, " : "All ", finish: false));
+                        chunks.Add(Text(callId == "d1" ? "left it." : "done.", finish: true));
+                    }
+                }
+
+                await WriteAsync(ctx, "text/event-stream", string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n");
+            }
+            catch (Exception) when (this.stop.IsCancellationRequested)
+            {
+            }
+            catch (HttpListenerException)
+            {
+                // The client went away (Stop).
+            }
+        }
+
+        private static string Text(string text, bool finish) =>
+            new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["delta"] = new JsonObject { ["content"] = text }, ["finish_reason"] = finish ? "stop" : null }) }.ToJsonString();
+
+        private static string Call(string id, string name, JsonObject args) =>
+            new JsonObject
+            {
+                ["choices"] = new JsonArray(new JsonObject
+                {
+                    ["delta"] = new JsonObject { ["tool_calls"] = new JsonArray(new JsonObject { ["index"] = 0, ["id"] = id, ["type"] = "function", ["function"] = new JsonObject { ["name"] = name, ["arguments"] = args.ToJsonString() } }) },
+                    ["finish_reason"] = "tool_calls",
+                }),
+            }.ToJsonString();
+
+        private static async Task WriteAsync(HttpListenerContext ctx, string type, string text)
+        {
+            ctx.Response.ContentType = type;
+            var bytes = Encoding.UTF8.GetBytes(text);
+            await ctx.Response.OutputStream.WriteAsync(bytes);
+            ctx.Response.Close();
+        }
+
+        public void Dispose()
+        {
+            this.stop.Cancel();
+            try
+            {
+                this.listener.Stop();
+                this.listener.Close();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+}

@@ -83,6 +83,8 @@ nav:
     url: /docs/terminal-and-cli/
   - title: Zed, JetBrains & Neovim (ACP)
     url: /docs/acp/
+  - title: Visual Studio
+    url: /docs/visual-studio/
   - title: Context & mentions
     url: /docs/context/
   - title: Screenshots & images

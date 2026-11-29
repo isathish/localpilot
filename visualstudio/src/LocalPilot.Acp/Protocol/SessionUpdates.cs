@@ -1,0 +1,67 @@
+using System.Text.Json.Nodes;
+
+namespace LocalPilot.Acp.Protocol;
+
+/// <summary>A <c>session/update</c> notification, by its <c>sessionUpdate</c> kind.</summary>
+public abstract record SessionUpdate(string SessionId)
+{
+    public static SessionUpdate Parse(JsonNode? p)
+    {
+        string sid = Json.Str(p?["sessionId"]) ?? string.Empty;
+        var u = p?["update"];
+        string kind = Json.Str(u?["sessionUpdate"]) ?? string.Empty;
+        return kind switch
+        {
+            "agent_message_chunk" => new AgentMessageChunk(sid, BlockText(u?["content"])),
+            "agent_thought_chunk" => new AgentThoughtChunk(sid, BlockText(u?["content"])),
+            "user_message_chunk" => new UserMessageChunk(sid, BlockText(u?["content"])),
+            "tool_call" => new ToolCallStarted(sid, ToolCallInfo.Parse(u)),
+            "tool_call_update" => new ToolCallUpdated(sid, ToolCallInfo.Parse(u)),
+            "plan" => new PlanUpdated(sid, Json.Items(u?["entries"]).Select(e => new PlanEntry(Json.Str(e?["content"]) ?? string.Empty, Json.Str(e?["status"]) ?? "pending", Json.Str(e?["priority"]) ?? "medium")).ToList()),
+            "current_mode_update" => new CurrentModeChanged(sid, Json.Str(u?["currentModeId"]) ?? string.Empty),
+            _ => new UnknownUpdate(sid, kind),
+        };
+    }
+
+    /// <summary>The text of a content block (images and audio show as a placeholder).</summary>
+    internal static string BlockText(JsonNode? block) => Json.Str(block?["type"]) switch
+    {
+        "text" => Json.Str(block?["text"]) ?? string.Empty,
+        "resource_link" => $"@{Json.Str(block?["uri"])}",
+        "resource" => Json.Str(block?["resource"]?["text"]) ?? $"@{Json.Str(block?["resource"]?["uri"])}",
+        "image" => "[image]",
+        "audio" => "[audio]",
+        _ => string.Empty,
+    };
+}
+
+public sealed record AgentMessageChunk(string SessionId, string Text) : SessionUpdate(SessionId);
+
+public sealed record AgentThoughtChunk(string SessionId, string Text) : SessionUpdate(SessionId);
+
+public sealed record UserMessageChunk(string SessionId, string Text) : SessionUpdate(SessionId);
+
+public sealed record ToolCallStarted(string SessionId, ToolCallInfo Call) : SessionUpdate(SessionId);
+
+public sealed record ToolCallUpdated(string SessionId, ToolCallInfo Call) : SessionUpdate(SessionId);
+
+public sealed record PlanUpdated(string SessionId, IReadOnlyList<PlanEntry> Entries) : SessionUpdate(SessionId);
+
+public sealed record CurrentModeChanged(string SessionId, string ModeId) : SessionUpdate(SessionId);
+
+public sealed record UnknownUpdate(string SessionId, string Kind) : SessionUpdate(SessionId);
+
+public sealed record PlanEntry(string Content, string Status, string Priority);
+
+/// <summary>The fields of a tool call (on an update, only the ones that changed are set).</summary>
+public sealed record ToolCallInfo(string ToolCallId, string? Title, string? Kind, string? Status, string? Content, IReadOnlyList<string> Locations, JsonNode? RawInput)
+{
+    public static ToolCallInfo Parse(JsonNode? u) => new(
+        Json.Str(u?["toolCallId"]) ?? string.Empty,
+        Json.Str(u?["title"]),
+        Json.Str(u?["kind"]),
+        Json.Str(u?["status"]),
+        PermissionRequest.ContentText(u?["content"]),
+        Json.Items(u?["locations"]).Select(l => Json.Str(l?["path"])).Where(p => p is not null).Select(p => p!).ToList(),
+        u?["rawInput"]?.DeepClone());
+}
