@@ -129,11 +129,14 @@ jobs:
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -prerelease -products * -property installationPath
           $ver = & $vswhere -latest -prerelease -products * -property catalog_productDisplayVersion
+          # VisualStudio.Extensibility (out-of-process) extensions go through the Visual Studio Installer, which needs
+          # the instance named ("Multiple targets are currently not supported" otherwise).
+          $instance = & $vswhere -latest -prerelease -products * -property instanceId
           if (-not $vs) { Write-Error "No Visual Studio on this runner"; exit 1 }
-          "Visual Studio $ver at $vs"
+          "Visual Studio $ver ($instance) at $vs"
           $installer = Join-Path $vs 'Common7\IDE\VSIXInstaller.exe'
           $log = Join-Path $env:RUNNER_TEMP 'vsixinstall.log'
-          $p = Start-Process $installer -ArgumentList '/quiet', "/logFile:$log", (Resolve-Path localpilot-visualstudio.vsix).Path -Wait -PassThru
+          $p = Start-Process $installer -ArgumentList '/quiet', "/instanceIds:$instance", "/logFile:$log", (Resolve-Path localpilot-visualstudio.vsix).Path -Wait -PassThru
           # VSIXInstaller also writes dd_VSIXInstaller_*.log to %TEMP%; show whatever it wrote.
           $logs = @(Get-Item $log -ErrorAction SilentlyContinue) + @(Get-ChildItem $env:TEMP -Filter 'dd_VSIXInstaller*.log' -ErrorAction SilentlyContinue)
           foreach ($l in $logs) { "----- $($l.FullName)"; Get-Content $l.FullName -Tail 60 }
@@ -142,7 +145,7 @@ jobs:
           $ext = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Microsoft\VisualStudio'), (Join-Path $vs 'Common7\IDE\Extensions') -Recurse -Filter LocalPilot.VisualStudio.dll -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $ext) { Write-Error "VSIXInstaller succeeded, but LocalPilot.VisualStudio.dll is in no Extensions folder"; exit 1 }
           "Installed to $($ext.DirectoryName)"
-          $u = Start-Process $installer -ArgumentList '/quiet', '/uninstall:LocalPilot.VisualStudio' -Wait -PassThru
+          $u = Start-Process $installer -ArgumentList '/quiet', "/instanceIds:$instance", '/uninstall:LocalPilot.VisualStudio' -Wait -PassThru
           "Uninstall exit code $($u.ExitCode)"
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
