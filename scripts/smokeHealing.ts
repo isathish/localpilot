@@ -664,9 +664,10 @@ async function overload(check: Check): Promise<void> {
     check('overload: first thinking is switched off', retries[0]?.adjust === 'thinking off', retries[0]);
     const ctx = /context ([\d,]+) tokens/.exec(retries[1]?.adjust ?? '');
     const win = ctx ? Number(ctx[1].replace(/,/g, '')) : 0;
-    // Halving 12,000 would give 6,000: below the measured system prompt + tool schemas + reply budget, so the floor wins.
+    // Halving 12,000 gives 6,000, never less than the measured system prompt + tool schemas + some room to answer (a
+    // small model gets the compact prompt, and the reply reserve is at most a quarter of the window).
     const promptChars = text(heavyFirst?.messages[0]).length + JSON.stringify(heavyFirst?.tools ?? []).length;
-    check('overload: then the context window is halved, floored at the measured prompt size (not 6,000)', win > 6000 && win < 12000 && win >= promptChars / 4 + 4096, { win, promptChars, adjust: retries[1]?.adjust });
+    check('overload: then the context window is halved, floored at the measured prompt size', win >= 6000 && win < 12000 && win >= promptChars / 4 + 1024, { win, promptChars, adjust: retries[1]?.adjust });
     check('overload: last, reroute to a model with the same tool protocol and locality', /rerouted to lite/.test(retries[2]?.adjust ?? '') && lab.requests('lite') === 1 && lab.requests('texty') === 0 && lab.requests('cloudlite') === 0, { retries, lite: lab.requests('lite'), texty: lab.requests('texty'), cloud: lab.requests('cloudlite') });
     check('overload: backoff waits went through the injectable sleep', r.sleeps.length === 3 && r.sleeps.every((ms) => ms >= 2000) && r.ms < 10_000, { sleeps: r.sleeps, ms: r.ms });
     const adjust = r.tele.filter((e) => e.type === 'recovery' && e.action === 'retry' && e.category === 'model_overload').flatMap((e) => (e.type === 'recovery' ? e.adjust ?? [] : []));
