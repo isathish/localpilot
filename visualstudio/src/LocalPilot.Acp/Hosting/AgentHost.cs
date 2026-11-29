@@ -114,6 +114,13 @@ public sealed class AgentHost : IAsyncDisposable
     /// <summary>Whether the running agent serves an extension method (false for an older CLI).</summary>
     public bool Supports(string method) => this.client?.Agent?.Supports(method) == true;
 
+    /// <summary>Calls a <c>_localpilot/…</c> method of the running agent.</summary>
+    public async Task<JsonNode?> CallExtensionAsync(string method, JsonObject? parameters = null, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        return await c.CallExtensionAsync(method, parameters, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>The agent's plan for applying a code block; a whole-file replace when the agent has no planner.</summary>
     public async Task<CodePlan> PlanCodeAsync(string? current, string code, CancellationToken cancellationToken = default)
     {

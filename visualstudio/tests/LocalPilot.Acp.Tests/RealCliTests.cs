@@ -6,6 +6,8 @@ using System.Text.Json.Nodes;
 using LocalPilot.Acp.Chat;
 using LocalPilot.Acp.FileSystem;
 using LocalPilot.Acp.Hosting;
+using LocalPilot.Acp.JsonRpc;
+using LocalPilot.Acp.Management;
 using LocalPilot.Acp.Protocol;
 using Xunit;
 using Xunit.Abstractions;
@@ -256,6 +258,88 @@ public sealed class RealCliTests : IAsyncLifetime
         Assert.Contains("return 2;", plan.Text);
         Assert.Equal("create", (await this.host.PlanCodeAsync(null, "x")).Kind);
     }
+
+    [Fact]
+    public async Task SettingsAndManagementRoundTrips()
+    {
+        await this.host.StartAsync();
+        Assert.True(this.host.Status == AgentStatus.Ready, this.host.StatusDetail);
+        foreach (string m in new[] { ManageMethods.Info, ManageMethods.Dashboard, ManageMethods.ProvidersList, ManageMethods.ProvidersAdd, ManageMethods.ProvidersSetKey, ManageMethods.SettingsSet, ManageMethods.McpAdd, ManageMethods.SecretsSet, ManageMethods.MemoryList, ManageMethods.ModelsPull })
+        {
+            Assert.True(this.host.Supports(m), m);
+        }
+
+        async Task<JsonNode?> Call(string method, JsonObject? p = null) => await this.host.CallExtensionAsync(method, p);
+
+        var env = AgentEnvironment.Parse(await Call(ManageMethods.Info));
+        Assert.EndsWith("config.json", env.ConfigFile, StringComparison.Ordinal);
+        Assert.StartsWith("v", env.Node, StringComparison.Ordinal);
+
+        // Providers: the configured fake server is listed and reachable with its model.
+        var providers = Json(await Call(ManageMethods.ProvidersList, new JsonObject { ["probe"] = true }), "providers").Select(ProviderInfo.Parse).ToList();
+        var fake = providers.Single(p => p.Id == "fake");
+        Assert.True(fake.Reachable, fake.Error);
+        Assert.Equal(1, fake.Models);
+        Assert.Contains(Json(await Call(ManageMethods.ProvidersPresets), "presets").Select(ProviderPresetInfo.Parse), p => p.Key == "ollama" && p.Group == "local");
+
+        // Add a second server by URL, store a key for it (write-only), switch it off and on, test, remove.
+        var added = ManageResult.Parse(await Call(ManageMethods.ProvidersAdd, new JsonObject { ["target"] = $"{this.model.BaseUrl}/v1", ["id"] = "second" }));
+        Assert.True(added.Ok, added.Message);
+        var keyed = ManageResult.Parse(await Call(ManageMethods.ProvidersSetKey, new JsonObject { ["id"] = "second", ["key"] = "sk-test-value-123" }));
+        Assert.True(keyed.Ok, keyed.Message);
+        var listed = await Call(ManageMethods.ProvidersList, new JsonObject { ["probe"] = false });
+        Assert.DoesNotContain("sk-test-value-123", listed!.ToJsonString(), StringComparison.Ordinal);
+        Assert.Equal(("keychain", true), (ProviderInfo.Parse(Json(listed, "providers").Single(p => p?["id"]?.ToString() == "second")).KeySource, ProviderInfo.Parse(Json(listed, "providers").Single(p => p?["id"]?.ToString() == "second")).KeyOk));
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.ProvidersSetEnabled, new JsonObject { ["id"] = "second", ["enabled"] = false })).Ok);
+        Assert.False(ProviderInfo.Parse(Json(await Call(ManageMethods.ProvidersList, new JsonObject { ["probe"] = false }), "providers").Single(p => p?["id"]?.ToString() == "second")).Enabled);
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.ProvidersSetEnabled, new JsonObject { ["id"] = "second", ["enabled"] = true })).Ok);
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.ProvidersTest, new JsonObject { ["id"] = "second" })).Ok);
+        var secrets = await Call(ManageMethods.SecretsList);
+        Assert.Contains(Json(secrets, "secrets").Select(SecretInfo.Parse), x => x.Name == "second" && x.UsedBy.Count > 0);
+        Assert.DoesNotContain("sk-test-value-123", secrets!.ToJsonString(), StringComparison.Ordinal);
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.ProvidersRemove, new JsonObject { ["id"] = "second" })).Ok);
+        Assert.DoesNotContain(Json(await Call(ManageMethods.ProvidersList, new JsonObject { ["probe"] = false }), "providers"), p => p?["id"]?.ToString() == "second");
+
+        // Models and the default model.
+        var models = Json(await Call(ManageMethods.ModelsList), "models").Select(ModelEntry.Parse).ToList();
+        Assert.Contains(models, m => m.Id == "fake/coder" && m.IsDefault);
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.ModelsSetDefault, new JsonObject { ["id"] = "fake/coder" })).Ok);
+
+        // Agent & approvals: saved to config.json; invalid values and other keys are refused.
+        var settings = AgentSettings.Parse(await Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "approvals.terminal", ["value"] = "always" }));
+        Assert.Equal("always", settings.Approvals["terminal"]);
+        Assert.Contains("\"approvals.terminal\": \"always\"", await File.ReadAllTextAsync(settings.ConfigFile), StringComparison.Ordinal);
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "approvals.write", ["value"] = "safe" }));
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "providers", ["value"] = "x" }));
+        Assert.Equal(25, AgentSettings.Parse(await Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "maxIterations", ["value"] = 25 })).MaxIterations);
+
+        // MCP servers in the user file: add, disable, enable, remove.
+        var mcpAdd = ManageResult.Parse(await Call(ManageMethods.McpAdd, new JsonObject { ["name"] = "echo", ["target"] = "node -e \"process.stdin.resume()\"" }));
+        Assert.True(mcpAdd.Ok, mcpAdd.Message);
+        var echo = Json(await Call(ManageMethods.McpList), "servers").Select(McpServerInfo.Parse).Single(m => m.Name == "echo");
+        Assert.True(echo.Enabled && echo.Editable);
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.McpSetEnabled, new JsonObject { ["name"] = "echo", ["enabled"] = false })).Ok);
+        Assert.False(Json(await Call(ManageMethods.McpList), "servers").Select(McpServerInfo.Parse).Single(m => m.Name == "echo").Enabled);
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.McpRemove, new JsonObject { ["name"] = "echo" })).Ok);
+        Assert.DoesNotContain(Json(await Call(ManageMethods.McpList), "servers"), m => m?["name"]?.ToString() == "echo");
+
+        // Secrets: set (write-only), list without values, delete.
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.SecretsSet, new JsonObject { ["name"] = "my.token", ["value"] = "very-secret-42" })).Ok);
+        var after = await Call(ManageMethods.SecretsList);
+        Assert.Contains(Json(after, "secrets").Select(SecretInfo.Parse), x => x.Name == "my.token");
+        Assert.DoesNotContain("very-secret-42", after!.ToJsonString(), StringComparison.Ordinal);
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.SecretsDelete, new JsonObject { ["name"] = "my.token" })).Ok);
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.SecretsDelete, new JsonObject { ["name"] = "my.token" }));
+
+        // Memory and the dashboard answer.
+        Assert.NotNull((await Call(ManageMethods.MemoryList))?["notes"]);
+        var dash = Dashboard.Parse(await Call(ManageMethods.Dashboard, new JsonObject { ["days"] = 7 }));
+        Assert.Equal(7, dash.Days);
+        var jobs = await Call(ManageMethods.ModelsJobs);
+        Assert.NotNull(jobs?["jobs"]);
+    }
+
+    private static IEnumerable<JsonNode?> Json(JsonNode? n, string key) => n?[key] is JsonArray a ? a : Enumerable.Empty<JsonNode?>();
 
     [Fact]
     public async Task MissingCliReportsAnError()

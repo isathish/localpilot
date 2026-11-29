@@ -359,6 +359,24 @@ export async function removeProvider(id: string, st: Style, out: (s: string) => 
   return 0;
 }
 
+/**
+ * Turns a provider on or off for the CLI (and the editors that run it) by patching its entry in the CLI's list; the
+ * organisation's providers cannot be switched off.
+ */
+export async function setProviderEnabled(id: string, enabled: boolean, st: Style, out: (s: string) => void = console.log): Promise<number> {
+  if (!configured().some((p) => p.id === id)) {
+    out(`${st.red('✖')} No provider "${id}".`);
+    return 2;
+  }
+  if (!enabled && orgProvider(id)) {
+    out(`${st.red('✖')} ${id} is provided by your organization's policy and cannot be disabled.`);
+    return 2;
+  }
+  await patchProvider(id, { enabled });
+  out(`${st.green('✓')} ${enabled ? 'Enabled' : 'Disabled'} ${id}`);
+  return 0;
+}
+
 /** `localpilot providers test [id]` */
 export async function testProviders(id: string | undefined, st: Style, out: (s: string) => void = console.log): Promise<number> {
   const list = configured().filter((p) => (id ? p.id === id : p.enabled !== false));

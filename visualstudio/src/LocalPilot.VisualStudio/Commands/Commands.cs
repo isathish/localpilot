@@ -241,14 +241,19 @@ internal sealed class RestartAgentCommand(LocalPilotService service) : Command
     public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) => service.RestartAsync(cancellationToken);
 }
 
+/// <summary>
+/// LocalPilot Settings (providers, models, approvals, MCP, secrets, memory, usage): View, Tools and Extensions menus
+/// and the chat's toolbar gear. Visual Studio's own startup options stay in Tools > Options > LocalPilot.
+/// </summary>
 [VisualStudioContribution]
 internal sealed class OpenLocalPilotSettingsCommand(LocalPilotService service) : Command
 {
     public override CommandConfiguration CommandConfiguration => new("%LocalPilot.OpenSettings%")
     {
-        Placements = [CommandPlacement.KnownPlacements.ToolsMenu, CommandPlacement.KnownPlacements.ExtensionsMenu],
+        Placements = [Placements.ViewMenu.WithPriority(0x0051), CommandPlacement.KnownPlacements.ToolsMenu, CommandPlacement.KnownPlacements.ExtensionsMenu],
         Icon = new(ImageMoniker.KnownValues.Settings, IconSettings.IconAndText),
+        TooltipText = "%LocalPilot.OpenSettings.Tooltip%",
     };
 
-    public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) => service.OpenLocalPilotSettingsAsync(cancellationToken);
+    public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) => service.OpenSettingsPanelAsync(null, cancellationToken);
 }

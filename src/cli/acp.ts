@@ -109,6 +109,8 @@ export interface AcpHost {
   listSessions?(cwd: string): Promise<AcpSessionInfo[]>;
   renameSession?(id: string, cwd: string, title: string): Promise<boolean>;
   deleteSession?(id: string, cwd: string): Promise<boolean>;
+  /** More `_localpilot/…` methods (settings and management, see acpManage.ts), by name. */
+  extensions?: Record<string, (params: Json) => Promise<unknown>>;
 }
 
 /** The commands the server itself serves in every chat. */
@@ -407,6 +409,10 @@ export class AcpServer {
         return undefined;
       }
     }
+    const ext = method.startsWith('_') ? this.host.extensions?.[method] : undefined;
+    if (ext) {
+      return ext(params);
+    }
     return this.fail(-32601, `Method not found: ${method}`);
   }
 
@@ -417,6 +423,7 @@ export class AcpServer {
       ...(this.host.listSessions ? [ACP_EXT.sessionList] : []),
       ...(this.host.renameSession ? [ACP_EXT.sessionRename] : []),
       ...(this.host.deleteSession ? [ACP_EXT.sessionDelete] : []),
+      ...Object.keys(this.host.extensions ?? {}).filter((m) => m.startsWith('_')),
     ];
   }
 

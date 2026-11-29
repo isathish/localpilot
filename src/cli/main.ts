@@ -67,7 +67,7 @@ import { AgentEvent, ALL_MODES, ApprovalDecision, ChatMessage, isSpecialistId, M
 import { SPECIALISTS } from '../agent/builtinAgents';
 import { parseApprovalAnswer, toDecision } from '../agent/approvalLevel';
 import { shouldRingBell } from '../ui/notifyPolicy';
-import { addProvider, listPresets, listProviders, ProviderFlags, removeProvider, setProviderKey, Style, testProviders } from './providers';
+import { addProvider, listPresets, listProviders, ProviderFlags, removeProvider, setProviderEnabled, setProviderKey, Style, testProviders } from './providers';
 import { cmdMcp, parseMcpArgs } from './mcpCmd';
 import { setSecretUsedHook, setSecretValues } from '../providers/cloud';
 import { cliMigration, cliSecretStore, openCliSecrets, readCliKeys } from '../secrets/cliSecrets';
@@ -91,6 +91,8 @@ import { AcpCommand, AcpHost, AcpServer, AcpSlashResult, acpApprovalOverrides, f
 import { teamPrompt } from '../agent/teamBrief';
 import { sessionSlash } from './slash/sessions';
 import { infoSlash } from './slash/info';
+import { manageMethods } from './acpManage';
+import { ModelManager } from '../providers/modelManager';
 import { createCompleter } from './completer';
 import { exitSummary, gitState, nextMode, statusLineText } from './statusLine';
 import { contextPercent } from '../agent/reports';
@@ -172,6 +174,7 @@ ${bold('Usage')}
   localpilot secrets status|list [--json]|set <name> [-]|delete <name>|import-env <name> <ENV_VAR>
                                           the encrypted secret store shared with VS Code (values are never printed)
   localpilot providers test [id]          check a provider and list its models
+  localpilot providers enable|disable <id>  turn a provider on or off
   localpilot providers remove <id>        remove a provider added here (disables a VS Code one for the CLI)
   localpilot mcp [list] [--json]          MCP servers in force; without arguments in a terminal, a menu to manage them
   localpilot mcp add <name> <url> | add <name> [--env K=V]… -- <command> [args…]   add one [--transport stdio|http|sse]
@@ -1532,8 +1535,11 @@ async function cmdProviders(args: Args): Promise<number> {
       if (!target) { console.error(`${red('✖')} Usage: localpilot providers remove <id>`); return 2; }
       return removeProvider(target, STYLE);
     case 'test': case 'check': return testProviders(target, STYLE);
+    case 'enable': case 'disable':
+      if (!target) { console.error(`${red('✖')} Usage: localpilot providers ${sub} <id>`); return 2; }
+      return setProviderEnabled(target, sub === 'enable', STYLE);
     default:
-      console.error(`${red('✖')} Unknown: providers ${sub}. Try: list, presets, add, key, test, remove`);
+      console.error(`${red('✖')} Unknown: providers ${sub}. Try: list, presets, add, key, test, enable, disable, remove`);
       return 2;
   }
 }
@@ -2145,6 +2151,17 @@ async function cmdAcp(args: Args): Promise<number> {
       return s;
     },
     commands: async () => acpCommands(core),
+    // Settings and management for editors with a settings page (Visual Studio): the CLI's own commands, as JSON.
+    extensions: manageMethods({
+      version: VERSION,
+      providers: core.providers,
+      telemetry: core.telemetry,
+      memory: core.memory,
+      workspace: core.workspace,
+      models: new ModelManager(core.providers, core.log),
+      cwd: () => args.cwd,
+      mcp: () => ({ pluginServers: pluginSource(core.plugins).mcpServers() }),
+    }),
     slash: (r) => acpSlash(core, r, storeFor),
     listSessions: async (cwd) => (await storeFor(cwd)).list().map((x) => ({ sessionId: x.id, title: x.title, updatedAt: x.updatedAt, messageCount: x.messageCount, ...(x.pinned ? { pinned: true } : {}) })),
     renameSession: async (id, cwd, title) => {

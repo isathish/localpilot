@@ -103,6 +103,10 @@ public sealed class AcpClient : IAsyncDisposable
     public Task SetModelAsync(string sessionId, string modelId, CancellationToken cancellationToken = default) =>
         this.rpc.RequestAsync(AcpMethods.SessionSetModel, new JsonObject { ["sessionId"] = sessionId, ["modelId"] = modelId }, cancellationToken);
 
+    /// <summary>Calls one of the agent's <c>_localpilot/…</c> extension methods (settings and management).</summary>
+    public Task<JsonNode?> CallExtensionAsync(string method, JsonObject? parameters = null, CancellationToken cancellationToken = default) =>
+        this.rpc.RequestAsync(method, parameters ?? new JsonObject(), cancellationToken);
+
     /// <summary><c>_localpilot/code/plan</c>: what applying <paramref name="code"/> to a file with <paramref name="current"/> text does.</summary>
     public async Task<CodePlan> PlanCodeAsync(string? current, string code, CancellationToken cancellationToken = default)
     {

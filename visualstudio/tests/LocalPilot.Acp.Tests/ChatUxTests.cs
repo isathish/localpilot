@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using LocalPilot.Acp.Chat;
 using LocalPilot.Acp.FileSystem;
 using LocalPilot.Acp.Hosting;
+using LocalPilot.Acp.Management;
 using LocalPilot.Acp.Protocol;
 using LocalPilot.Acp.Text;
 using LocalPilot.Acp.Workspace;
@@ -484,4 +485,54 @@ public class CodeTargetsTests
     [InlineData(50, 100, true)]
     [InlineData(0, 0, false)]
     public void ScrolledAwayFromLatest(double offset, double max, bool away) => Assert.Equal(away, ScrollFollow.IsAway(offset, max));
+}
+
+public class ManagementModelTests
+{
+    [Fact]
+    public void ProviderStatusSaysWhatToFixFirst()
+    {
+        ProviderInfo P(string json) => ProviderInfo.Parse(JsonNode.Parse(json));
+        Assert.Equal("Disabled", P("""{"id":"a","enabled":false,"key":{"source":"none","ok":false}}""").StatusText);
+        Assert.Equal("$OPENAI_API_KEY is not set", P("""{"id":"a","enabled":true,"cloud":true,"key":{"source":"env","ok":false,"env":"OPENAI_API_KEY"}}""").StatusText);
+        Assert.Equal("Needs an API key", P("""{"id":"a","enabled":true,"cloud":true,"key":{"source":"none","ok":false}}""").StatusText);
+        Assert.Equal("3 models · 12 ms", P("""{"id":"a","enabled":true,"key":{"source":"none","ok":false},"probe":{"ok":true,"models":3,"latencyMs":12}}""").StatusText);
+        Assert.Equal("connect ECONNREFUSED", P("""{"id":"a","enabled":true,"key":{"source":"none","ok":false},"probe":{"ok":false,"models":0,"latencyMs":0,"error":"connect ECONNREFUSED"}}""").StatusText);
+        Assert.Equal("Key stored", P("""{"id":"a","key":{"source":"keychain","ok":true}}""").KeyText);
+    }
+
+    [Fact]
+    public void DashboardCostLikeVsCode()
+    {
+        Assert.Equal("$0.00 (local)", Dashboard.Parse(JsonNode.Parse("""{"days":30,"available":true,"costUsd":0}""")).CostText);
+        Assert.Equal("$1.25", Dashboard.Parse(JsonNode.Parse("""{"costUsd":1.25}""")).CostText);
+        Assert.Equal("≥ $0.10 · 2 unpriced", Dashboard.Parse(JsonNode.Parse("""{"costUsd":0.1,"unpricedCalls":2}""")).CostText);
+        var d = Dashboard.Parse(JsonNode.Parse("""{"days":7,"available":true,"runs":4,"done":3,"failed":1,"promptTokens":1200,"models":[{"model":"ollama/qwen3","calls":5,"costUsd":null}]}"""));
+        Assert.Equal((7, 4, 3, 1, 1200L), (d.Days, d.Runs, d.Done, d.Failed, d.PromptTokens));
+        Assert.Null(Assert.Single(d.Models).CostUsd);
+    }
+
+    [Fact]
+    public void ApprovalPresetsMatchLikeVsCode()
+    {
+        var balanced = new Dictionary<string, string> { ["terminal"] = "ask", ["write"] = "always", ["delete"] = "ask", ["network"] = "always", ["mcp"] = "ask" };
+        Assert.Equal("balanced", ApprovalPresets.Match(balanced)); // MCP does not decide the preset
+        balanced["terminal"] = "never";
+        Assert.Null(ApprovalPresets.Match(balanced));
+        Assert.Equal("safe", ApprovalPresets.Match(ApprovalPresets.All[0].Levels));
+        var s = AgentSettings.Parse(JsonNode.Parse("""{"defaultModel":"m","approvals":{"terminal":"always"},"maxIterations":40,"memoryEnabled":false}"""));
+        Assert.Equal(("always", "ask", 40, false), (s.Approvals["terminal"], s.Approvals["write"], s.MaxIterations, s.MemoryEnabled));
+    }
+
+    [Fact]
+    public void JobsServersAndSecrets()
+    {
+        var job = ModelJobInfo.Parse(JsonNode.Parse("""{"id":"j1","kind":"pull","model":"qwen3:8b","status":"running","progress":0.426,"detail":"pulling"}"""));
+        Assert.Equal((43, true), (job.Percent, job.IsRunning));
+        Assert.Equal(-1, ModelJobInfo.Parse(JsonNode.Parse("""{"progress":-1}""")).Percent);
+        Assert.True(McpServerInfo.Parse(JsonNode.Parse("""{"name":"a","source":"user","transport":"stdio","target":"x","enabled":true}""")).Editable);
+        Assert.False(McpServerInfo.Parse(JsonNode.Parse("""{"name":"a","source":"managed"}""")).Editable);
+        var sec = SecretInfo.Parse(JsonNode.Parse("""{"name":"openai","usedBy":["provider openai"],"source":"cli","updatedAt":1764400000000,"lastUsedAt":null}"""));
+        Assert.Equal(("openai", "provider openai", (DateTimeOffset?)null), (sec.Name, sec.UsedBy[0], sec.LastUsed));
+    }
 }

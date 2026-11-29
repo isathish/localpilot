@@ -36,6 +36,8 @@
   <ItemGroup>
     <EmbeddedResource Include="ToolWindows\ChatControl.xaml" LogicalName="$(RootNamespace).ToolWindows.ChatControl.xaml" />
     <Page Remove="ToolWindows\ChatControl.xaml" />
+    <EmbeddedResource Include="ToolWindows\SettingsControl.xaml" LogicalName="$(RootNamespace).ToolWindows.SettingsControl.xaml" />
+    <Page Remove="ToolWindows\SettingsControl.xaml" />
   </ItemGroup>
 
   <ItemGroup>
