@@ -22,11 +22,24 @@ Then install the extension in one of two ways:
 
 ## First run
 
-Open a solution or a folder, then **Tools > LocalPilot Chat** (also under **View > Other Windows**). The window docks next to Solution Explorer and starts the agent in the solution's folder. The line at the top shows its state:
+LocalPilot opens by itself, like Copilot Chat: when Visual Studio starts, the **LocalPilot** tab docks next to Solution Explorer, with or without a solution. Close it and it stays closed until the next start; turn **Show the chat when Visual Studio starts** off in **Tools > Options > LocalPilot** to keep it closed. To open it any time:
 
-- **Starting LocalPilot…** while the agent starts.
-- **LocalPilot 1.x · C:\src\MyApp** (green) when it is ready.
-- **LocalPilot is not running** (red), with the reason and the agent's last log lines, plus **Restart**. When Node.js is missing or too old, **Download Node.js** opens nodejs.org.
+- **View > LocalPilot Chat**, next to Error List and Output.
+- The **LocalPilot Chat** button on the Standard toolbar.
+- **Extensions > LocalPilot Chat**.
+- <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+L</kbd> (the same chord style as Copilot Chat's <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+C</kbd>; <kbd>Ctrl+Alt+L</kbd> is Solution Explorer in Visual Studio). Change it in **Tools > Options > Environment > Keyboard** (command `LocalPilot Chat`).
+
+The agent starts in the open solution's folder. **With no solution or folder open**, it starts in `%USERPROFILE%\LocalPilot` and the window says *No folder open: chatting without project files. Open a folder or solution to let LocalPilot edit it.* You can still ask questions. When you then open a solution, an empty chat moves to its folder by itself; a chat that already has messages shows **Start a new chat there**, so nothing is lost.
+
+The strip at the top shows the state (a gold dot while **Starting LocalPilot…**, green **Ready · model**, red when it is not running) and the working folder. Starting and every turn also show in the Task Status Center at the bottom left, where cancelling a turn stops it.
+
+When something needs setting up, a bar under the strip says what is wrong and offers the fix:
+
+| Problem | Actions |
+|---|---|
+| Node.js missing or too old | **Download Node.js**, **Restart LocalPilot**, details with every `node.exe` tried |
+| The model server does not answer, or no models are found | **Start Ollama** (runs `ollama serve` when Ollama is installed, otherwise opens its download page), **Open settings**, **Retry** |
+| The agent stopped | **Restart LocalPilot**, **Open settings**, the agent's last log lines |
 
 The agent's log is in the **Output** window, under **LocalPilot**.
 
@@ -34,28 +47,34 @@ Providers and models come from LocalPilot's own settings (see [Settings](#settin
 
 ## Chat
 
-Type in the box at the bottom and press **Send** (or <kbd>Ctrl+Enter</kbd>). The answer streams in as text, with code blocks you can select and copy. Below it you see:
+An empty chat shows what LocalPilot does and four suggestions (**Explain this project**, **Find and fix a bug**, **Write unit tests**, **Review my changes**) that send a ready prompt. Type in the box at the bottom and press <kbd>Enter</kbd> to send; <kbd>Shift+Enter</kbd> adds a line. While the agent works, **Send** becomes **Stop** (<kbd>Esc</kbd> also stops).
+
+Context goes with your message:
+
+- **The current file**: the chip above the box names the file in the editor you last used. It is sent with the message while ticked; untick it to leave it out.
+- **A selection**: right-click code, **LocalPilot > Ask LocalPilot** (focuses the chat) or **Add Selection to Chat** (stays in the editor).
+- **Files**: **Add files** (the paper clip) opens a file picker, **Add File to LocalPilot Chat** in Solution Explorer adds the selected file, and `#file:src/Program.cs` (or `#file:"My Folder/a.md"`) in your message adds a file by its path from the working folder.
+
+Your messages appear on the right, LocalPilot's answers on the left with a progress line while they stream. Each code block has **Copy** and **Insert at cursor** (replaces the selection in the editor you last used, one <kbd>Ctrl+Z</kbd>). Below the answer you see:
 
 - **Thinking**: the model's reasoning, collapsed. Click it to expand.
-- **Tool calls**: one row each (*Read Program.cs*, *Edit Program.cs*, *$ dotnet build*…) with its status: ○ waiting, ◐ running, ✓ done, ✗ failed. Expand a row for the output, or use **Open** to open its file.
+- **Steps**: one row per tool call (*Read Program.cs*, *Edit Program.cs*, *$ dotnet build*…) with a status icon and Waiting / Running / Done / Failed. Expand a row for the output, or use the open button to open its file.
 - **Plan**: the agent's checklist, above the box, updated as it works.
-- **Changed files**: every file the agent wrote in this chat, with **Open diff** and **Open**.
+- **Changes to review**: every file the agent wrote (see [Edits and Undo](#edits-and-undo)).
+- **Errors** have **Retry**, which sends the message again.
 
-Below the box:
+Below the box are **Mode** (**Agent** reads, edits and runs commands; **Ask** gives read-only answers; **Plan** is read-only and writes a plan; **Debug** reproduces a bug and proves the fix; **Multitask** splits work across background workers) and **Model** (any model of your providers, for this chat).
 
-- **Mode**: **Agent** (reads, edits, runs commands), **Ask** (read-only answers), **Plan** (read-only, writes a plan), **Debug** (reproduces a bug and proves the fix) or **Multitask** (splits work across background workers).
-- **Model**: any model of your providers. It applies to this chat.
-- **Stop**: ends the current turn (replaces **Send** while the agent works).
-- **New chat**: starts a new conversation. Chats are saved like CLI sessions, so `localpilot -r` in the solution folder and VS Code's history (marked **CLI**) list them.
+**Chats** (top right) lists the chats you started in this folder, newest first. Pick one to reopen it with its messages, or choose **New chat**. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
 
-The window's toolbar repeats **New chat**, **Stop**, **Restart LocalPilot** and **Open LocalPilot Settings**.
+The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot** and **Open LocalPilot Settings**. Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends), and every icon button has a name for screen readers.
 
 ## Approvals
 
 Nothing is changed without asking. Before an edit, a command, a network call or an MCP tool, an approval card appears in the chat with what the agent wants to do (a diff of the edit, the command line…) and:
 
 - **Allow once**: this action only.
-- **Always for this chat**: this kind of action (edits, commands, network, MCP) for the rest of the chat. Never offered for deletes.
+- **Allow for this chat**: this kind of action (edits, commands, network, MCP) for the rest of the chat. Never offered for deletes.
 - **Deny**: the agent is told you declined and continues without it.
 
 **Stop** while a card is open answers it as cancelled. Your organization's LocalPilot policy still applies, and a kind set to `never` in your settings stays refused. To approve everything without asking, add `--yes` to **Extra CLI arguments** (not recommended).
@@ -67,7 +86,13 @@ The agent reads and writes files through Visual Studio, not behind its back:
 - **Reads** see your unsaved changes: if a file is open with edits you have not saved, the agent reads the editor's text.
 - **Writes** go through the editor: the file is opened (unless you turn that off), its text is replaced as one edit and saved. <kbd>Ctrl+Z</kbd> in that file undoes the agent's change, and source control, the solution and the Error List see it like any edit.
 - **New files** are created on disk and opened.
-- **Open diff** in *Changed files* opens Visual Studio's diff viewer: the file before the agent's first edit in this chat against the file now.
+
+**Changes to review** lists every file the agent wrote, with:
+
+- **Diff**: Visual Studio's diff viewer, the file before the agent's first edit against the file now.
+- **Keep**: accept the change and take the file off the list.
+- **Undo**: put the file back the way it was before the agent changed it (through the editor, so <kbd>Ctrl+Z</kbd> brings the change back); a file the agent created is deleted.
+- **Keep all** / **Undo all** for every file at once (Undo all asks first).
 
 Commands the agent runs (`dotnet build`, `dotnet test`, `npm test`…) run in the solution folder on your machine, after your approval.
 
@@ -75,12 +100,14 @@ Commands the agent runs (`dotnet build`, `dotnet test`, `npm test`…) run in th
 
 Right-click in the editor and open **LocalPilot**, or right-click a file in Solution Explorer:
 
-| Command | What it does |
-|---|---|
-| **Ask LocalPilot about Selection** (editor) | Attaches the selected lines (or the whole file when nothing is selected) to the chat box as a chip; type your question and send. |
-| **Explain This File with LocalPilot** | Asks the agent to explain the file and how it fits into the project, without changing anything. |
-| **Fix Errors in This File with LocalPilot** | Asks the agent to fix the file's errors and warnings. Extensions cannot read the Error List, so the agent builds or type-checks the project to see them, fixes them and builds again to confirm. |
-| **LocalPilot Chat** | Opens the chat. |
+| Command | Where | What it does |
+|---|---|---|
+| **Ask LocalPilot** | editor | Attaches the selected lines (or the whole file when nothing is selected) to the chat box and focuses it; type your question and send. |
+| **Add Selection to Chat** | editor | The same, but focus stays in the editor so you can collect several pieces. |
+| **Explain with LocalPilot** | editor, Solution Explorer | Asks the agent to explain the file and how it fits into the project, without changing anything. |
+| **Fix Errors with LocalPilot** | editor, Solution Explorer | Asks the agent to fix the file's errors and warnings. Extensions cannot read the Error List, so the agent builds or type-checks the project to see them, fixes them and builds again to confirm. |
+| **Add File to LocalPilot Chat** | Solution Explorer | Adds the file to the chat box. |
+| **LocalPilot Chat** | editor | Opens the chat. |
 
 ## Settings
 
@@ -91,6 +118,7 @@ Right-click in the editor and open **LocalPilot**, or right-click a file in Solu
 | **Node.js path** | empty | `node.exe` (or its folder) to run LocalPilot with. Empty: Node.js 18.17 or newer is found on `PATH` and in the usual install folders (nodejs.org installer, nvm-windows, Volta, fnm, Scoop, Chocolatey). |
 | **Extra CLI arguments** | empty | Added after `--acp`, for example `-m ollama/qwen3:8b`, `--no-mcp`, `--trust-workspace` or `--data-dir D:\lp`. **Restart LocalPilot** to apply. |
 | **Default mode** | Agent | The mode a new chat starts in. |
+| **Show the chat when Visual Studio starts** | on | Open the chat next to Solution Explorer at startup, with or without a solution. |
 | **Open edited files in the editor** | on | Edits go through the editor (with Undo) by opening each file the agent changes. Off: files that are not open are written on disk. |
 
 Everything else (providers, models, approvals, MCP servers, rules, memory) is LocalPilot's own configuration, shared with the CLI and VS Code. **Tools > Open LocalPilot Settings** (or the toolbar button) opens `%USERPROFILE%\.localpilot\config.json` in Visual Studio, with a commented example when it does not exist yet. The keys are listed in [Terminal & CLI](terminal-and-cli.md#settings). Settings made in VS Code's LocalPilot Settings are read too. After a change, press **Restart LocalPilot**.
@@ -101,11 +129,15 @@ Everything else (providers, models, approvals, MCP servers, rules, memory) is Lo
 
 **The status stays red after starting**: the box shows the agent's last log lines. Common causes are a broken `config.json` (fix it or rename it) and an unknown option in **Extra CLI arguments**. The full log is in **Output > LocalPilot** and in `%USERPROFILE%\.localpilot\cli.log`.
 
-**No models in the picker, or "no model reachable"**: start your model server (for example `ollama serve`) or add a provider to `config.json`, then **Restart**. `localpilot doctor` in a terminal checks every server.
+**No models in the picker, or "Could not reach the model server"**: the setup bar offers **Start Ollama**; otherwise start your model server or add a provider to `config.json`, then **Retry**. `localpilot doctor` in a terminal checks every server.
 
-**The agent works in the wrong folder**: it starts in the open solution's folder (or the active file's folder when no solution is open). After switching solutions, **New chat** restarts it in the new folder.
+**The agent works in the wrong folder**: it starts in the open solution's folder, or `%USERPROFILE%\LocalPilot` when none is open. After switching solutions, **New chat** (or **Start a new chat there**) restarts it in the new folder.
 
-**Open diff does nothing**: it uses Visual Studio's `vsDiffMerge.exe`, which ships with Visual Studio. A minimal installation without the Team Explorer component may not have it; open the file and use Git's diff instead.
+**The chat opens at every start**: that is the default, like Copilot Chat. Turn off **Tools > Options > LocalPilot > Show the chat when Visual Studio starts**.
+
+**Ctrl+\\, Ctrl+L does nothing**: another extension may use the chord. Assign a different shortcut to `LocalPilot Chat` in **Tools > Options > Environment > Keyboard**.
+
+**Diff does nothing**: it uses Visual Studio's `vsDiffMerge.exe`, which ships with Visual Studio. A minimal installation without the Team Explorer component may not have it; open the file and use Git's diff instead.
 
 **The chat does not scroll to the newest message**: Visual Studio's out-of-process UI cannot scroll a list from the extension; scroll down to follow a long answer.
 
