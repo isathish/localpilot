@@ -4,6 +4,15 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+### Added
+- **Visual Studio: LocalPilot opens like Copilot Chat.** The chat docks next to Solution Explorer and opens when Visual Studio starts, with or without a solution. If you close it, it stays closed until the next start, and **Show the chat when Visual Studio starts** in Tools > Options > LocalPilot turns this off. It is also in **View > LocalPilot Chat**, on the Standard toolbar, in the **Extensions** menu and on <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+L</kbd> (Ctrl+Alt+L is Solution Explorer in Visual Studio). The editor's **LocalPilot** menu adds **Ask LocalPilot** and **Add Selection to Chat**, and Solution Explorer adds **Add File to LocalPilot Chat**.
+- **Visual Studio: chat with no code open.** With no solution, the agent works in `%USERPROFILE%\LocalPilot` and the window says so. When you open a solution, an empty chat moves to its folder; a chat that already has messages offers **Start a new chat there**.
+- **Visual Studio: review, context and history.** Each changed file has **Diff**, **Keep** and **Undo** (back to the text from before the agent's edit, through the editor), plus **Keep all** and **Undo all**. Every code block has **Copy** and **Insert at cursor**. The current file goes with your message (untick its chip to leave it out), along with any files you add with **Add files** or `#file:path`. **Chats** reopens earlier chats in the folder through the agent's `session/load`.
+- **Visual Studio: a setup bar for problems.** Missing Node.js, a model server that does not answer, no models, and an agent that stopped each get a bar with the fix: **Download Node.js**, **Start Ollama** (runs `ollama serve`, or opens the download page), **Open settings**, **Retry** or **Restart LocalPilot**. Starting the agent and each turn show in the Task Status Center, and cancelling a turn there stops it.
+
+### Changed
+- **Visual Studio: a cleaner chat window.** An empty chat shows a welcome with four suggestions that send a prompt. <kbd>Enter</kbd> sends and <kbd>Shift+Enter</kbd> adds a line. **Send** becomes **Stop** while the agent works (<kbd>Esc</kbd> stops too). Your messages and LocalPilot's answers look different, answers show a progress line while they stream, and steps show status icons. Approval cards read **Allow once**, **Allow for this chat** and **Deny**. Error rows have **Retry**. The window uses Visual Studio's theme colours, environment font and KnownMonikers icons, with access keys and screen-reader names on every button.
+
 ## 1.12.0 — 2026-11-29
 
 ### Added
