@@ -123,7 +123,7 @@ jobs:
           "VSIX $version, $([math]::Round($vsix.Length / 1MB, 1)) MB, $($names.Count) files"
       - name: Install the VSIX into the runner's Visual Studio
         # What a user's "double-click the .vsix" does: Visual Studio's own installer validates the manifest, the
-        # supported versions and the payload, then installs it for real (and it is uninstalled again).
+        # supported versions and the payload, then installs it for real into the runner's Visual Studio.
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -134,27 +134,22 @@ jobs:
           $instance = & $vswhere -latest -prerelease -products * -property instanceId
           if (-not $vs) { Write-Error "No Visual Studio on this runner"; exit 1 }
           "Visual Studio $ver ($instance) at $vs"
-          $installer = Join-Path $vs 'Common7\IDE\VSIXInstaller.exe'
+          $vsix = (Resolve-Path localpilot-visualstudio.vsix).Path
+          # VisualStudio.Extensibility (out-of-process) extensions are installed by the Visual Studio Installer
+          # (VSIXInstaller.exe only hands them over). Same command line it uses, plus --allowUnsignedExtensions: in quiet
+          # mode the installer refuses an unsigned extension (interactively it asks the user instead).
+          $setup = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
           $log = Join-Path $env:RUNNER_TEMP 'vsixinstall.log'
-          $p = Start-Process $installer -ArgumentList '/quiet', "/instanceIds:$instance", "/logFile:$log", (Resolve-Path localpilot-visualstudio.vsix).Path -Wait -PassThru
-          # VSIXInstaller also writes dd_VSIXInstaller_*.log to %TEMP%; show whatever it wrote.
-          $logs = @(Get-Item $log -ErrorAction SilentlyContinue) + @(Get-ChildItem $env:TEMP -Filter 'dd_VSIXInstaller*.log' -ErrorAction SilentlyContinue)
-          foreach ($l in $logs) { "----- $($l.FullName)"; Get-Content $l.FullName -Tail 60 }
-          # Out-of-process extensions are handed to the Visual Studio Installer ("Restarting into Visual Studio Installer"):
-          # VSIXInstaller then exits 1 while setup.exe does the install. Anything else non-zero is a real failure.
-          $handedOff = $logs | Where-Object { Select-String -Path $_.FullName -Pattern 'Restarting into Visual Studio Installer' -Quiet }
-          if ($p.ExitCode -ne 0 -and -not $handedOff) { Write-Error "VSIXInstaller exited with $($p.ExitCode)"; exit 1 }
-          if ($handedOff) {
-            "Handed to the Visual Studio Installer; waiting for it to finish"
-            for ($i = 0; $i -lt 120; $i++) {
-              $busy = Get-Process -Name setup, vs_installer, vs_installershell, VSIXInstaller -ErrorAction SilentlyContinue
-              if (-not $busy) { break }
-              Start-Sleep -Seconds 5
-            }
-            Get-ChildItem $env:TEMP -Filter 'dd_*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-15) -and $_.Name -notlike 'dd_VSIXInstaller*' } | ForEach-Object { "----- $($_.FullName)"; Get-Content $_.FullName -Tail 25 }
+          $p = Start-Process $setup -ArgumentList '/quiet', "/instanceIds:$instance", "/logFile:$log", '--allowUnsignedExtensions', "`"$vsix`"" -Wait -PassThru
+          for ($i = 0; $i -lt 120; $i++) {
+            if (-not (Get-Process -Name setup, vs_installer, vs_installershell -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Seconds 5
           }
+          "Visual Studio Installer exit code $($p.ExitCode)"
+          Get-ChildItem $env:TEMP -Filter 'dd_installer*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object { "----- $($_.FullName)"; Get-Content $_.FullName -Tail 30 }
+          if ($p.ExitCode -ne 0) { Write-Error "The Visual Studio Installer exited with $($p.ExitCode)"; exit 1 }
           # Per-user extensions go under %LOCALAPPDATA%\Microsoft\VisualStudio\<version>\Extensions, all-users ones under the IDE.
-          # The install may finish in the Visual Studio Installer after VSIXInstaller exits: wait up to 5 minutes.
+          # Files can land a little after the installer exits: wait up to 5 minutes.
           $roots = (Join-Path $env:LOCALAPPDATA 'Microsoft\VisualStudio'), (Join-Path $vs 'Common7\IDE\Extensions'), (Join-Path $vs 'Common7\IDE\VSExtensions')
           $ext = $null
           for ($i = 0; $i -lt 60 -and -not $ext; $i++) {
@@ -163,11 +158,10 @@ jobs:
           }
           if (-not $ext) {
             Get-ChildItem $env:TEMP -Filter 'dd_*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "----- $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
-            Write-Error "VSIXInstaller succeeded, but LocalPilot.VisualStudio.dll is in no Extensions folder"; exit 1
+            Write-Error "The installer succeeded, but LocalPilot.VisualStudio.dll is in no Extensions folder"; exit 1
           }
           "Installed to $($ext.DirectoryName)"
-          $u = Start-Process $installer -ArgumentList '/quiet', "/instanceIds:$instance", '/uninstall:LocalPilot.VisualStudio' -Wait -PassThru
-          "Uninstall exit code $($u.ExitCode)"
+          "Installed for Visual Studio $($ver): the package, its manifest and payload pass the Visual Studio Installer"
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
