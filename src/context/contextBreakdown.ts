@@ -1,5 +1,5 @@
 import { ChatMessage, ToolDefinition } from '../types';
-import { estimateMessageTokens, estimateTokens, estimateToolsTokens } from './tokenizer';
+import { DEFAULT_IMAGE_TOKENS, estimateMessageTokens, estimateTokens, estimateToolsTokens } from './tokenizer';
 
 /**
  * What fills a chat's context window, in the model's tokens: the parts of the prompt sent on the last request. The
@@ -31,7 +31,7 @@ export const BREAKDOWN_KEYS: readonly (keyof ContextBreakdown)[] = ['system', 'r
 
 /** Context blocks the composer attaches to a user message (see WorkspaceContext.readAttachment). */
 const ATTACHED = /<(attachment|workspace_tree|codebase|git|problems|open_editors|terminal_output|url_content|directory|commit)\b[^>]*>[\s\S]*?<\/\1>/g;
-const IMAGE_TOKENS = 768;
+const IMAGE_TOKENS = DEFAULT_IMAGE_TOKENS;
 
 export const isMcpTool = (name: string): boolean => /^mcp_.+__/.test(name) || name === 'mcp_read_resource';
 

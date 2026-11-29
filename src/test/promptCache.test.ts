@@ -9,21 +9,26 @@ import { OllamaProvider } from '../providers/ollama';
 import { ChatMessage } from '../types';
 
 suite('LocalPilot prompt cache and model residency', () => {
-  test('turn context rides on the current user message; earlier turns and the system prompt stay byte-identical', () => {
-    const first: ChatMessage = { role: 'user', content: 'explain foo', meta: { timestamp: 1 } };
+  test('turn context rides on its user message; earlier turns keep theirs byte-identical, the system prompt stays stable', () => {
+    // The agent loop stores each turn's context with its message (meta.turnContext) when the turn starts.
+    const first: ChatMessage = { role: 'user', content: 'explain foo', meta: { timestamp: 1, turnContext: '<turn-context>cursor at line 10</turn-context>' } };
     const reply: ChatMessage = { role: 'assistant', content: 'foo does x', meta: { timestamp: 2 } };
-    const second: ChatMessage = { role: 'user', content: 'now fix it', meta: { timestamp: 3 } };
+    const second: ChatMessage = { role: 'user', content: 'now fix it', meta: { timestamp: 3, turnContext: '<turn-context>cursor at line 42</turn-context>' } };
 
     const turn1 = withTurnContext('SYSTEM', [first], first, '<turn-context>cursor at line 10</turn-context>');
     const turn2 = withTurnContext('SYSTEM', [first, reply, second], second, '<turn-context>cursor at line 42</turn-context>');
 
     assert.strictEqual(turn2[0].content, 'SYSTEM', 'system prompt carries no per-turn data');
-    assert.strictEqual(turn2[1].content, 'explain foo', 'earlier turns are sent as stored');
+    assert.strictEqual(turn2[1].content, turn1[1].content, 'the earlier turn is re-sent exactly as it was first sent');
+    assert.strictEqual(turn2[1].content, '<turn-context>cursor at line 10</turn-context>\n\nexplain foo');
+    assert.strictEqual(turn2[2].content, 'foo does x');
     assert.ok(turn2[3].content.startsWith('<turn-context>cursor at line 42'));
     assert.ok(turn2[3].content.endsWith('now fix it'));
-    assert.ok(turn1[1].content.includes('line 10'));
     assert.ok(turn2.every((m) => !('meta' in m)), 'meta is stripped');
     assert.strictEqual(second.content, 'now fix it', 'the stored message is not modified');
+    // A message stored without a turn context (an older chat) goes out as stored.
+    const plain: ChatMessage = { role: 'user', content: 'old', meta: { timestamp: 0 } };
+    assert.strictEqual(withTurnContext('SYSTEM', [plain, second], second, '<turn-context>x</turn-context>')[1].content, 'old');
 
     // Compaction folded the turn's message into a summary: the context still reaches the model.
     const compacted = withTurnContext('SYSTEM', [reply], second, '<turn-context>x</turn-context>');

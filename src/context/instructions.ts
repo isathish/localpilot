@@ -247,6 +247,52 @@ export async function resolveImports(text: string, file: string, opts: { home?: 
   return restore(out);
 }
 
+/** Instruction files a subfolder may hold (read when a tool touches a file below it, like Claude Code). */
+export const SUBFOLDER_RULE_FILES = ['AGENTS.md', 'CLAUDE.md', path.join('.claude', 'CLAUDE.md')];
+
+/** The share of the window the instruction files may take (~5%, at least 12k characters). */
+export function instructionChars(windowTokens: number): number {
+  return Math.max(12_000, Math.floor((Number.isFinite(windowTokens) && windowTokens > 0 ? windowTokens : 0) * 4 * 0.05));
+}
+
+/**
+ * Instruction files in the folders between `root` (exclusive: its own files are in the system prompt) and the folder
+ * of `target`, farthest first, that are not in `loaded` yet. `target` outside `root` finds nothing.
+ */
+export async function subfolderInstructionFiles(root: string, target: string, loaded: ReadonlySet<string>): Promise<string[]> {
+  const abs = path.resolve(root, target);
+  if (!isInside(abs, root)) {
+    return [];
+  }
+  const st = await fs.stat(abs).catch(() => undefined);
+  const dirs: string[] = [];
+  for (let dir = st?.isDirectory() ? abs : path.dirname(abs); key(dir) !== key(root) && isInside(dir, root); dir = path.dirname(dir)) {
+    dirs.unshift(dir);
+  }
+  const out: string[] = [];
+  for (const dir of dirs) {
+    for (const f of SUBFOLDER_RULE_FILES) {
+      const file = path.join(dir, f);
+      if (!loaded.has(key(file)) && !out.some((o) => key(o) === key(file)) && (await readRule(file)) !== undefined) {
+        out.push(file);
+      }
+    }
+  }
+  return out;
+}
+
+/** Identity used for `subfolderInstructionFiles`' `loaded` set. */
+export const instructionKey = key;
+
+/** One instruction file's text with its imports resolved (empty when it is turned off or unreadable). */
+export async function instructionText(file: string, roots: string[], home = os.homedir()): Promise<string> {
+  const rule = await readRule(file);
+  if (!rule || rule.condition.disabled) {
+    return '';
+  }
+  return (await resolveImports(rule.body, file, { home, scope: 'project', roots })).trim();
+}
+
 /**
  * The concatenated instruction text for the prompt, capped at `maxChars`. The budget goes to the highest-precedence
  * files first (local, then project, ancestors, user), so an oversized user file cannot crowd out the project's rules.

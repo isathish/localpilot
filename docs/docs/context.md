@@ -27,7 +27,7 @@ permalink: /docs/context/
 | `@editors` | The list of open editors |
 | `@terminal` | The last command and output of the active terminal (VS Code only, not the CLI) |
 
-**Limits.** A message takes at most 20 images and files together. Images larger than 7,680 pixels on a side and other files larger than 20 MB are refused with a message. When the selected model cannot read images and no vision model is available for routing, the image button is greyed out and its tooltip says why.
+**Limits.** A message takes at most 20 images and files together. All the text attached to one message shares about 40% of the model's context window: when the attachments are larger, the largest are trimmed first (smaller ones stay whole) to a common size. The chat says which ones were trimmed and by how much, and each trimmed attachment ends with a note telling the model to read the rest with `read_file`. One file is never attached with more than 60,000 characters (`@selection`: 40,000). Images larger than 7,680 pixels on a side and other files larger than 20 MB are refused with a message. When the selected model cannot read images and no vision model is available for routing, the image button is greyed out and its tooltip says why.
 
 **Documents and binaries.** PDFs, Word documents (`.docx`) and Jupyter notebooks (`.ipynb`, as cells with their text outputs; image outputs become `[image output]`) are attached as text. Scanned PDF pages have no text layer and say so. Other binary files, such as a `.zip`, are attached as a note with the file name and size, and the chat shows the same note. The agent reads PDFs on its own with the `read_pdf` tool (20 pages or `localpilot.pdf.maxChars` characters per call); `read_file` on a `.pdf` is redirected to it. For a scanned page, open the PDF in the [PDF viewer]({{ '/docs/viewers/' | relative_url }}) and use **⋯ → Attach page as image** with a vision model; **Ask about selection** there attaches the page (`docs/spec.pdf#page=3`) and quotes the selected text.
 
@@ -86,13 +86,17 @@ Besides your message and the conversation, each request carries short sections t
 
 - the active file and selection,
 - a **project map**: top-level folders with file counts and their subfolders, root files, and detected stack markers such as Node, Python or Docker,
-- project rules files (see [Claude Code compatibility]({{ '/docs/claude-code-compatibility/' | relative_url }}#claudemd-and-instruction-files)),
+- project rules files (see [Claude Code compatibility]({{ '/docs/claude-code-compatibility/' | relative_url }}#claudemd-and-instruction-files)), up to about 5% of the context window (at least 12,000 characters),
 - the memory index,
 - the working set (files already read or edited this session),
 - the current checklist,
 - the one-line index of available skills.
 
 The full file list is only included when you add `@workspace`.
+
+The active file, working set and checklist change from turn to turn, so they travel with your message rather than in the system prompt. Each message keeps the context it was first sent with, and later requests send earlier messages exactly as before. A local server (Ollama, llama.cpp) or a cloud provider's prompt cache can then reuse the whole conversation so far instead of reading it again on every turn.
+
+**Instructions in subfolders.** The project's root `AGENTS.md` / `CLAUDE.md` are in every request. When the agent reads, edits or lists a file in a subfolder that has its own `AGENTS.md`, `CLAUDE.md` or `.claude/CLAUDE.md` (in that folder or any folder between it and the root), those instructions are added to the conversation right after the tool result, once per chat. A conditional rule (`paths:` / `globs:` front matter) that matches a file the agent reaches mid-turn is added the same way. The chat shows *Conditional rules applied* with the files.
 
 ## Multi-root workspaces
 
@@ -122,18 +126,35 @@ The ignore file is not a security boundary. Shell commands run by `run_command` 
 
 ## Automatic context management
 
-Before every model call, LocalPilot adds up the system prompt, tool schemas, history and reserved output tokens. It compares that with the **effective** context window: `localpilot.contextWindow`, capped by what the model supports (`0` means the model's maximum). The same number is sent as the request's `num_ctx`, so LocalPilot trims the history itself instead of letting the server cut it silently.
+Before every model call, LocalPilot adds up the system prompt, tool schemas, history and reserved output tokens. It compares that with the **effective** context window:
+
+- **Local models** (Ollama, LM Studio, llama.cpp, vLLM, colibri): `localpilot.contextWindow`, capped by what the model supports (`0` means the model's maximum). The setting protects your machine's memory, since the KV cache grows with the window. The same number is sent as the request's `num_ctx`, so LocalPilot trims the history itself instead of letting the server cut it silently.
+- **Cloud models**: the model's full window (for example 200k for Claude, 1M for Gemini). `localpilot.contextWindow` does not limit them. To use less, set `modelOverrides.<model>.contextWindow` on the provider (see [Models & providers]({{ '/docs/models/' | relative_url }})).
+
+The output reservation is the `max_tokens` the request really asks for: `localpilot.maxOutputTokens`, at most a quarter of the window, and for a Claude model with thinking on, the larger amount thinking needs (16k, or the thinking budget plus 4k). Images count by provider and size: Claude about width × height / 750 (at most ~1,600), OpenAI by 512-pixel tiles, other models 768 each. Tool definitions are counted too; when they take more than a quarter of the window (many MCP tools), the status line says so and the log names the setting to switch tools off (`localpilot.disabledTools`).
+
+**Silent truncation.** Ollama cuts a prompt longer than `num_ctx` without an error. When the prompt size it reports fills the window (95% or more), or is well below LocalPilot's estimate while the window is full, the answer came from part of the conversation only: LocalPilot drops it, raises its estimate for that model, compacts and asks once more. The chat shows *The server cut the prompt to fit the model's window*.
+
+**Ollama behind `/v1`.** A provider of type `openai` that points at Ollama's OpenAI-compatible endpoint (`http://localhost:11434/v1`) cannot pass `num_ctx` there. LocalPilot detects Ollama (it answers `/api/version` on the same host) and uses its native API for listing and chat, so each model gets its real window and the requested `num_ctx`.
 
 When usage crosses `localpilot.compactionThreshold` (default `0.75`), LocalPilot applies these steps in order until the history fits:
 
 1. **Prune tool outputs.** Older tool results are replaced with a one-line stub that points to the full text (see below). Recent turns are untouched.
-2. **Compact.** The model summarises the older part of the conversation into a structured note: task, decisions, files touched, findings, next steps. The split always lands on a user turn, so tool calls stay paired with their results.
+2. **Compact.** The model summarises the older part of the conversation into a structured note: task, decisions, files touched, findings, next steps. The split always lands on a user turn, so tool calls stay paired with their results. The larger the window, the more of each message the summariser sees and the longer the summary may be. After the summary, the current text of the files the agent was working on (the most recently read or edited ones that fit in about 15% of the window) and the checklist are attached again, so the agent does not have to re-read them.
 3. **Tighten and compact again.** If the recent messages alone still overflow, the number kept word for word shrinks from 8 to 4 to 2, with their tool outputs pruned, and the rest goes into the summary. Each pass shows a *Context compacted* note. Expand it to see what was kept as it was (the latest messages, and the request in progress when the split fell inside a turn), what went into the summary (requests, replies, tool calls and outputs, and the files they involved), whether the model or a plain digest wrote it, and the summary itself.
 4. **Truncate.** If summarising fails, the oldest turns are dropped.
 
+**When the server says the prompt is too long.** LocalPilot prunes every older tool output and compacts, then sends the request again. The results of the tool calls the model has not seen yet are kept: they are shortened (start and end kept), not replaced with a stub.
+
+**`/compact` with instructions.** `/compact` summarises the conversation now. Add instructions to say what the summary must keep in full, for example `/compact keep the database migration details`. `PreCompact` hooks run before it with `trigger: "manual"` and your instructions as `custom_instructions` (automatic compaction runs them with `trigger: "auto"`). Works the same in the CLI.
+
+**Nothing is lost.** Before pruning, stubbing or compacting replaces a message, the original goes to the chat's transcript archive. Rewinding to an earlier message (edit, **Restore checkpoint**, `/undo`) brings back the full tool outputs, and **Export** writes the whole conversation, not the summary.
+
 **Switching to a model with a smaller window.** Every request is measured against the model that answers it, so after you pick a model whose window is smaller than the conversation, the older part is compacted before the next request (the full transcript stays searchable). The chat says so when you switch.
 
-Each tool output is also clamped to `localpilot.maxToolOutputChars` (default 24,000 characters; the start and end are kept). The model is told to read files by line range.
+Each tool output is also clamped to `localpilot.maxToolOutputChars` (default 24,000 characters; the start and end are kept), and never to more than about 20% of the context window. The calls of one step share what is left of the window: eight files read in parallel each get an eighth of it. The model is told to read files by line range. Reports of parallel subagents (`run_parallel_subagents`, `run_todos_parallel`) are each cut to an equal share, so no task's report is lost in the middle.
+
+**Reading a file again.** When the agent reads the same lines of a file that has not changed since (same modification time and size, and no unsaved edits) and the earlier result is still in the conversation, it gets a one-line answer instead of the content: *unchanged since your read at step 3; that content is above*. When it reads a file again after it changed, older copies of that file in the conversation are replaced by a note pointing to the newer result (the originals go to the transcript archive).
 
 The full text of a clamped or pruned output is kept in memory: up to 16 MB per chat, dropped after 5 agent steps without being read. The cut text names it, for example `lp-cache://<chat>/<id>.txt`, and the agent reads the missing part with `read_file` and a `start_line`. A `read_file` result is sized to fit this limit (split across the files of a batched read), so it is never cut again; its footer says which line to continue from. Once it has expired, the agent is told to make a new tool call and not to repeat commands with side effects.
 
@@ -157,7 +178,7 @@ Ask "what breaks if I change `src/util.ts`?" and the agent answers from the grap
 
 ## Larger context windows
 
-- `localpilot.contextWindow` is the window requested per call (Ollama's `num_ctx`). The default is 32768.
+- `localpilot.contextWindow` is the window requested per call for local models (Ollama's `num_ctx`). The default is 32768. Cloud models always use their full window.
 - Set it to `0` (*Model maximum* under **Settings → Models → Generation**) to use everything the model supports. A 128k model then runs at 128k, if the machine has the memory for the KV cache.
 - The context meter, the model picker and the model tooltip show the window the model actually gets, for example *32k of 128k*, with a hint when the model supports more than the setting allows.
 - Memory use grows roughly in line with the window, and with parallel slots × window. If a model slows down or spills to CPU after you raise the window, lower it or lower `localpilot.parallel.maxConcurrency`.

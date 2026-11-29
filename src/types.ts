@@ -40,6 +40,15 @@ export interface ChatMessage {
     tokens?: number;
     /** Marks a compaction summary message. */
     summary?: boolean;
+    /** Hidden message right after a compaction summary: current text of recently read files and the checklist. */
+    reattached?: boolean;
+    /**
+     * On a user message: the turn context (editor state, working set, checklist) it was first sent with. Re-sent in
+     * front of the message on every later request, byte for byte, so the server's prompt cache stays valid.
+     */
+    turnContext?: string;
+    /** A hidden note with instructions found mid-turn (a subfolder's AGENTS.md / CLAUDE.md, a conditional rule). */
+    instructions?: string[];
     /** On a compaction summary: what the compaction kept verbatim and what it folded into the summary. */
     compaction?: CompactionDetails;
     /** Marks that the tool output was truncated / pruned. */
@@ -360,6 +369,13 @@ export interface ToolContext {
   progress(text: string): void;
   /** Id of the tool call being executed (set per call by the agent loop). */
   callId?: string;
+  /** Characters this call's output may take (set per call by the agent loop from the window and the step's calls). */
+  maxOutputChars?: number;
+  /**
+   * The session's read_file history (set by the agent loop): a repeat read of an unchanged range is answered with a
+   * short note instead of the content again.
+   */
+  reads?: import('./context/readTracker').ReadLedger;
   /** The command the user edited in this call's approval prompt, once allowed (run_command runs it instead). */
   approvalEdit?(): string | undefined;
   /** Live output of the running call (run_command), shown under its row as a `tool_progress` event. */

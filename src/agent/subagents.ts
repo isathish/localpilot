@@ -13,6 +13,23 @@ import { reposFor } from '../tools/repos';
 import { releaseIntegratedTerminal } from '../tools/terminal';
 import { ChildWrites, childMutated, childRecovery, isHealingSynthetic, verificationLine } from './childEvents';
 
+/** Characters each of `n` reports joined into one tool result may take: the result's cap split evenly (headers aside). */
+export function reportShare(ctx: Pick<ToolContext, 'maxOutputChars'>, n: number): number {
+  const max = ctx.maxOutputChars ?? getConfig().maxToolOutputChars;
+  return Math.max(400, Math.floor((max - 600) / Math.max(1, n)) - 120);
+}
+
+/** A report cut to `max` characters, keeping its start and its end (where the summary usually is). */
+export function clampReport(text: string, max: number): string {
+  if (text.length <= max) {
+    return text;
+  }
+  const marker = `\n… [${(text.length - max).toLocaleString()} characters of this report omitted] …\n`;
+  const room = Math.max(0, max - marker.length);
+  const head = Math.ceil(room * 0.6);
+  return `${text.slice(0, head)}${marker}${text.slice(text.length - (room - head))}`;
+}
+
 /** Appended to every subagent persona (built-in or custom). */
 const SUBAGENT_CONTRACT = `# You are a subagent
 - The parent agent only sees your final message, and there is no user to answer questions: never call ask_user and never end with a question. If the brief is ambiguous, call gather_context and read the relevant code, choose the most plausible interpretation, state it under "Interpretation" at the top of your report, and carry on.
@@ -148,9 +165,11 @@ export function createAgentTools(runner: AgentRunner, skills: SkillManager, emit
       // `origin: 'healing'` is honoured only on the engine's synthetic call; a model passing it gets an ordinary worker.
       const origin = isHealingSynthetic(ctx) ? 'healing' : undefined;
       const settled = await pool.map(tasks, (t, i) => runChild(t.agent, inRepo(t, i), t.model, roots[i] ? { ...ctx, workspaceRoot: roots[i]!.path, isolatedFrom: undefined } : ctx, roots[i]?.name, strList(t.skills), origin && t.origin === 'healing' ? origin : undefined));
+      // Each report gets an equal share of the result, so the one clamp of the joined text cannot cut the middle tasks.
+      const share = reportShare(ctx, tasks.length);
       const out = settled.map((r, i) => {
         const header = `## Task ${i + 1} (${tasks[i].agent}${roots[i] ? ` in ${roots[i]!.name}` : ''}): ${String(tasks[i].prompt ?? '').slice(0, 80)}`;
-        return r.status === 'fulfilled' ? `${header}\n${r.value.content}` : `${header}\nFAILED: ${String(r.reason)}`;
+        return r.status === 'fulfilled' ? `${header}\n${clampReport(r.value.content, share)}` : `${header}\nFAILED: ${clampReport(String(r.reason), share)}`;
       });
       const writtenFiles = [...new Set(settled.flatMap((r) => (r.status === 'fulfilled' ? (r.value.data?.writtenFiles ?? []) : [])))];
       return { content: out.join('\n\n'), isError: settled.every((r) => r.status === 'rejected' || r.value.isError), data: writtenFiles.length ? { writtenFiles } : undefined };
@@ -528,7 +547,8 @@ export function createAgentTools(runner: AgentRunner, skills: SkillManager, emit
       });
       const byId = new Map(runnable.map((t, i) => [t.id, i]));
       outcomes.sort((a, b) => (byId.get(a.t.id) ?? 0) - (byId.get(b.t.id) ?? 0));
-      const out = outcomes.map(({ t, content, ok }) => `## ${t.id}. ${t.title} (${t.agent})${ok ? '' : ' — FAILED'}\n${content}`);
+      const share = reportShare(ctx, outcomes.length);
+      const out = outcomes.map(({ t, content, ok }) => `## ${t.id}. ${t.title} (${t.agent})${ok ? '' : ' — FAILED'}\n${clampReport(content, share)}`);
       const failedCount = outcomes.filter((o) => !o.ok).length;
       return {
         content: `${outcomes.length - failedCount}/${runnable.length} items completed in ${wave} wave${wave === 1 ? '' : 's'}.${failedCount ? ' Failed items were marked "skipped" — redo them yourself or re-run with fixes.' : ''}${stillWaiting.length ? `\nNot started: ${stillWaiting.join('; ')}.` : ''}\n\n${out.join('\n\n')}\n\nIntegrate the results, verify the combined change (diagnostics/tests), then update the remaining checklist items.`,

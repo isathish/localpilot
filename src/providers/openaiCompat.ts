@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { AnthropicProvider } from './anthropic';
 import { lookupCatalog } from './catalog';
+import { OllamaProvider } from './ollama';
 import { completeViaChat, isAzureUrl, isCloudProvider, isNonChatModel, knownContextWindow, knownVision, resolveApiKey, resolveHeaders } from './cloud';
 import { colibriHealth, colibriSlots, colibriSpec, COLIBRI_OWNER } from './colibri';
 import { getJson, HttpError, newId, postJson, streamSse, withTimeout } from './http';
@@ -146,6 +147,36 @@ export class OpenAICompatProvider implements LLMProvider {
   private readonly deploymentBase = new Map<string, string>();
   /** Claude deployments on Azure answer only Anthropic's Messages API (`/anthropic/v1/messages` on the same resource). */
   private azureClaude?: AnthropicProvider;
+  /**
+   * The server turned out to be Ollama (its `/api/version` answers on the same host): Ollama's OpenAI-compatible
+   * endpoint cannot be given `num_ctx`, so it would run every model at its small default window and cut longer
+   * prompts silently. Listing and chat go to its native API instead. `null`: probed, not Ollama.
+   */
+  private ollamaNative?: OllamaProvider | null;
+
+  /** The native client when this server is Ollama (probed once; a server that does not answer is probed again later). */
+  async ollama(signal?: AbortSignal): Promise<OllamaProvider | undefined> {
+    if (this.ollamaNative !== undefined || this.remote || this.lmStudio || this.engine === 'colibri') {
+      return this.ollamaNative ?? undefined;
+    }
+    let origin: string;
+    try {
+      origin = new URL(this.baseUrl).origin;
+    } catch {
+      this.ollamaNative = null;
+      return undefined;
+    }
+    try {
+      const v = await getJson<{ version?: unknown }>(`${origin}/api/version`, this.headers, withTimeout(2500, signal));
+      this.ollamaNative = typeof v?.version === 'string' ? new OllamaProvider({ ...this.cfg, type: 'ollama', baseUrl: origin, modelsUrl: undefined }) : null;
+    } catch (e) {
+      // An answer that is not Ollama's settles it; a server that is down is asked again on the next listing.
+      if (e instanceof HttpError || e instanceof SyntaxError) {
+        this.ollamaNative = null;
+      }
+    }
+    return this.ollamaNative ?? undefined;
+  }
 
   constructor(cfg: ProviderConfig) {
     this.cfg = cfg;
@@ -249,6 +280,16 @@ export class OpenAICompatProvider implements LLMProvider {
     }
     const colibri = models.some((m) => m.owned_by === COLIBRI_OWNER);
     this.engine = colibri ? 'colibri' : undefined;
+    // A local server on Ollama's port (or listing Ollama's `owned_by`) that says nothing about context lengths may be
+    // Ollama behind /v1: use its native API, which reports each model's window and takes num_ctx (otherwise every
+    // model would get 32k here and run at Ollama's default there).
+    const ollamaLike = /:11434(\/|$)/.test(this.baseUrl) || models.some((m) => m.owned_by === 'library' || m.owned_by === 'ollama');
+    if (!colibri && !this.remote && !this.lmStudio && ollamaLike && !models.some(hasContextField)) {
+      const native = await this.ollama(signal);
+      if (native) {
+        return native.listModels(signal);
+      }
+    }
     // colibri decodes one request per KV slot; its /health says how many there are.
     const slots = colibri ? colibriSlots(await colibriHealth(this.baseUrl, this.headers, signal)) : undefined;
     const native = !colibri && !this.remote && !this.noNativeApi && models.length && (this.lmStudio || !models.some(hasContextField))
@@ -336,6 +377,11 @@ export class OpenAICompatProvider implements LLMProvider {
     const claude = this.claudeOnAzure(opts.model);
     if (claude) {
       yield* claude.chat(opts);
+      return;
+    }
+    // Ollama behind /v1 (detected while listing): its native chat sends num_ctx, so the window LocalPilot budgets is the one it runs.
+    if (this.ollamaNative) {
+      yield* this.ollamaNative.chat(opts);
       return;
     }
     const messages = pairToolCalls(opts.messages).map((m) => toOpenAIMessage(m, isGeminiUrl(this.baseUrl)));
@@ -485,6 +531,9 @@ export class OpenAICompatProvider implements LLMProvider {
   }
 
   async complete(opts: CompletionRequestOptions): Promise<string> {
+    if (this.ollamaNative) {
+      return this.ollamaNative.complete(opts);
+    }
     // Cloud APIs have no `/completions` with `suffix` (it is legacy or missing): fill in the middle through chat.
     if (this.remote || (opts.suffix && this.noSuffix.has(opts.model))) {
       return completeViaChat(this, opts);

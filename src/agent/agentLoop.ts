@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { getConfig } from '../config';
-import { ContextManager, effectiveContextWindow, FitResult, MIN_CONTEXT_WINDOW, tokenCalibration } from '../context/contextManager';
+import { ContextManager, effectiveContextWindow, FitResult, MIN_CONTEXT_WINDOW, stepToolCap, tokenCalibration, toolSchemaTokens } from '../context/contextManager';
 import { contextBreakdown } from '../context/contextBreakdown';
 import { toolResultCache } from '../context/toolResultCache';
 import { WorkspaceContext } from '../context/workspaceContext';
@@ -50,7 +50,8 @@ import { CONTINUE_NUDGE, hasUnterminatedToolCall, joinContinuation, LENGTH_NUDGE
 import { toolDisabled, toolInFilter } from './toolAliases';
 import { listRepos } from './repos';
 import { markRepoGraphStale } from '../context/repoGraph';
-import { archiveCompaction, TranscriptArchive } from '../sessions/transcriptArchive';
+import { archiveCompaction, archiveReplaced, TranscriptArchive } from '../sessions/transcriptArchive';
+import { imageKindFor, instructionChars, InstructionScout, outputTokensFor, ReadTracker, reattachReader, supersededReads, withInstructionBudget } from './contextSupport';
 import type { HealingDelegate, HealingEngine, HealingExec, HealingService, ModelFailureResult } from './healing/engine';
 import { effectivePolicies } from './healing/policy';
 import { repairToolCallText } from './healing/jsonRepair';
@@ -95,6 +96,8 @@ interface ExecOptions {
   tools?: Tool[];
   /** Wraps a model-originated run_command that is about to execute (tree snapshot before/after). */
   aroundCommand?: () => Promise<() => Promise<void>>;
+  /** Tokens left in the window before this step's results: the step's outputs share it (see stepToolCap). */
+  availableTokens?: number;
 }
 
 /** What gateApproval needs from the turn's healing engine. */
@@ -517,7 +520,11 @@ export class AgentRunner {
       session.model = model.id;
     }
 
-    const ctxMgr = new ContextManager({ compactionThreshold: cfg.compactionThreshold, maxToolOutputChars: cfg.maxToolOutputChars, keepAlive: cfg.keepAlive || undefined, scale: () => tokenCalibration.scale(model.id), sessionId: session.id, strategy: cfg.compactionStrategy });
+    const ctxMgr = new ContextManager({
+      compactionThreshold: cfg.compactionThreshold, maxToolOutputChars: cfg.maxToolOutputChars, keepAlive: cfg.keepAlive || undefined, scale: () => tokenCalibration.scale(model.id), sessionId: session.id, strategy: cfg.compactionStrategy,
+      window: () => model.contextWindow, imageKind: () => imageKindFor(provider.type, model),
+      reattach: o.scratch ? undefined : { readFile: reattachReader(o.workspaceRoot ?? this.workspace.root), todos: () => session.todos },
+    });
     let pool = new ParallelPool(cfg.parallel.maxConcurrency);
 
     const toolsEnabled = turnMode !== 'ask' || true; // ask mode still gets read-only tools
@@ -545,6 +552,14 @@ export class AgentRunner {
       }
     }
     const nativeTools = model.supportsTools;
+    // Tool definitions go out with every request: say so when they take a large share of the window (MCP servers).
+    const schemaTokens = toolsEnabled ? toolSchemaTokens(toolList.map((t) => t.definition), tokenCalibration.scale(model.id)) : 0;
+    if (schemaTokens > model.contextWindow * 0.25) {
+      this.log.warn(`context: tool definitions take ~${schemaTokens.toLocaleString()} tokens, ${Math.round((schemaTokens / model.contextWindow) * 100)}% of ${model.name}'s ${model.contextWindow.toLocaleString()}-token window; switch off MCP servers or tools you do not need (localpilot.disabledTools)`);
+      if (depth === 0) {
+        status(`Tool definitions take ${Math.round((schemaTokens / model.contextWindow) * 100)}% of the context window`);
+      }
+    }
     const toolDefs: ToolDefinition[] = toolsEnabled ? toolList.map((t) => t.definition) : [];
 
     // Conditional rules (`paths:` / `globs:` front matter) follow the files in context this turn.
@@ -564,7 +579,8 @@ export class AgentRunner {
       textToolProtocol: toolsEnabled && !nativeTools,
       skills: this.skills,
       canLoadSkills: toolDefs.some((t) => t.name === 'load_skill'),
-      workspace: this.workspace,
+      // Instruction files get ~5% of the window (at least 12k characters), not a fixed 12k (see instructionChars).
+      workspace: withInstructionBudget(this.workspace, instructionChars(model.contextWindow)),
       append: cfg.systemPromptAppend,
       roleOverride: o.roleOverride,
       clarify: cfg.clarify,
@@ -592,9 +608,9 @@ export class AgentRunner {
       : system;
     const systemWithTextTools = !nativeTools && toolDefs.length ? `${systemIsolated}\n\n# Tools\n${toolDefs.map((t) => `- ${t.name}: ${t.description}\n  parameters: ${JSON.stringify(t.parameters)}`).join('\n')}` : systemIsolated;
     // What fills the window, for the context ring's card and /context (rules are cached by the prompt build above).
-    const rulesText = o.scratch || depth > 0 ? '' : await this.workspace.loadInstructions(undefined, contextPaths);
+    const rulesText = o.scratch || depth > 0 ? '' : await this.workspace.loadInstructions(instructionChars(model.contextWindow), contextPaths);
     const breakdownOf = (history: readonly ChatMessage[], total?: number) =>
-      contextBreakdown({ system: turnContext ? `${systemWithTextTools}\n\n${turnContext}` : systemWithTextTools, rules: rulesText, memory: memorySection, tools: toolDefs, toolsInSystem: !nativeTools, messages: history, scale: tokenCalibration.scale(model.id), total });
+      contextBreakdown({ system: promptSystem(history), rules: rulesText, memory: memorySection, tools: toolDefs, toolsInSystem: !nativeTools, messages: history, scale: tokenCalibration.scale(model.id), total });
     const emitContext = (total?: number) => {
       if (depth === 0) {
         session.contextBreakdown = breakdownOf(session.messages, total);
@@ -622,6 +638,17 @@ export class AgentRunner {
       this.startedSessions.add(session.id);
     }
     const turnMessage: ChatMessage = { ...o.userMessage, meta: { ...o.userMessage.meta, timestamp: Date.now() } };
+    // The turn context is stored with the message and re-sent with it, unchanged, on every later request (see
+    // withTurnContext), so the prompt prefix — and the server's KV / prompt cache — survives the next turn.
+    if (turnContext) {
+      turnMessage.meta = { ...turnMessage.meta, turnContext };
+    } else {
+      delete turnMessage.meta!.turnContext;
+    }
+    /** The system prompt as sent: the turn context rides on it only once compaction has folded the turn's message away. */
+    function promptSystem(history: readonly ChatMessage[]): string {
+      return turnContext && !history.includes(turnMessage) ? `${systemWithTextTools}\n\n${turnContext}` : systemWithTextTools;
+    }
     if (nativeTools) {
       closeDanglingToolCalls(session.messages);
     }
@@ -883,6 +910,10 @@ export class AgentRunner {
           recordApproval: (r) => (heal ?? rootHeal())?.recordApproval(r),
         }
       : undefined;
+    // A repeat read of an unchanged file points back to the earlier result while that is still in the history in full.
+    const readTracker = this.perChat(this.readTrackers, session.id, () => new ReadTracker((id) => session.messages.some((m) => (m.role === 'tool' ? m.toolCallId === id : !!m.meta?.toolResults?.includes(id)) && !m.meta?.pruned && !/characters omitted/.test(m.content))));
+    const scout = o.scratch ? undefined : this.perChat(this.instructionScouts, session.id, () => new InstructionScout(o.workspaceRoot ?? this.workspace.root, this.workspace, instructionChars(model.contextWindow)));
+    scout?.markLoaded(conditional.map((f) => f.file));
     const toolCtx: ToolContext = {
       sessionId: session.id,
       skills: [...activeSkills],
@@ -921,6 +952,7 @@ export class AgentRunner {
       approve: (title, detail, kind, opts) => this.gateApproval(kind, getConfig().approvals[kind], (mandatory) => prompt(title, detail, kind, mandatory, opts), emit, session.id, { ...opts, title, detail, root: hookRoot, request: userText(o.userMessage.content), signal: o.signal, heal: approvalHeal }),
       requestApproval: async (title, detail, kind, opts) => (await toolCtx.approve!(title, detail, kind, opts)).ok,
       askUser: depth === 0 ? o.askUser : undefined,
+      reads: readTracker,
       recordUsage: (u, m, p) => {
         // The chat's own last model stays the one it answers with; the subagent's model only travels upwards.
         session.usage = addUsage(session.usage, u, undefined, undefined, true);
@@ -1107,8 +1139,10 @@ export class AgentRunner {
     const healMax = (f: ModelFailureResult['failure']): number => effectivePolicies(cfg.healing)[f?.category ?? 'model_unavailable'].attempts;
     /** Model failures go to the engine unless this run must fail fast (a side model with a fallback, `maxModelRetries: 0`). */
     const healModel = (): HealingEngine | undefined => (maxModelRetries > 0 ? heal : undefined);
+    /** The output tokens asked for: one number for the request (max_tokens / num_predict) and the budget's reservation. */
+    const outTokens = () => outputTokensFor({ configured: cfg.maxOutputTokens, model, providerType: provider.type, think });
     /** The window may shrink after an overload, but never below what the system prompt, tool schemas and a reply need. */
-    const contextFloor = (b: { systemTokens: number; toolsTokens: number }) => Math.max(MIN_CONTEXT_WINDOW, b.systemTokens + b.toolsTokens + cfg.maxOutputTokens + 1024);
+    const contextFloor = (b: { systemTokens: number; toolsTokens: number }) => Math.max(MIN_CONTEXT_WINDOW, b.systemTokens + b.toolsTokens + outTokens() + 1024);
     const rerouteNeeds = (): RerouteRequirement => ({
       protocol: nativeTools ? 'native' : 'text',
       vision: !!o.userMessage.images?.length || session.messages.some((m) => m.role === 'user' && !!m.images?.length && !m.meta?.toolImages),
@@ -1166,6 +1200,7 @@ export class AgentRunner {
 
     for (let iter = 0; iter < iterLimit && healStop === undefined; iter++) {
       toolResultCache.tick(session.id);
+      readTracker.step = iter + 1;
       await hold();
       if (o.signal.aborted || control.aborted) {
         break;
@@ -1180,15 +1215,16 @@ export class AgentRunner {
       // --- Context management ---------------------------------------------------------------
       // Keep splitting until it fits: prune old tool outputs, summarise the older part, and tighten the verbatim
       // window if a few huge recent results still do not leave room for the answer.
-      const budgetOf = (h: ChatMessage[]) => ctxMgr.budget(model, turnContext ? `${systemWithTextTools}\n\n${turnContext}` : systemWithTextTools, nativeTools ? toolDefs : [], h, cfg.maxOutputTokens);
+      const budgetOf = (h: ChatMessage[]) => ctxMgr.budget(model, promptSystem(h), nativeTools ? toolDefs : [], h, outTokens());
       let budget = budgetOf(session.messages);
-      if (ctxMgr.needsCompaction(budget)) {
+      /** Prunes and summarises until the history fits; false when stopped meanwhile (the history stays as it was). */
+      const fitHistory = async (measure = budgetOf): Promise<boolean> => {
         let fit: FitResult | undefined;
         try {
           if (this.hooks?.has('PreCompact')) {
             await this.hooks.run('PreCompact', { session_id: session.id, trigger: 'auto', custom_instructions: '' }, { cwd: hookRoot, matchKey: 'auto', signal: o.signal, onRun: hookRow });
           }
-          fit = await ctxMgr.fit(session.messages, provider, model, budgetOf, o.signal, () => status('Compacting conversation to fit the context window…'));
+          fit = await ctxMgr.fit(session.messages, provider, model, measure, o.signal, () => status('Compacting conversation to fit the context window…'));
         } catch (e) {
           if (!o.signal.aborted && !control.aborted) {
             throw e;
@@ -1196,11 +1232,14 @@ export class AgentRunner {
         }
         // Stopped while compacting: keep the history as it was rather than a half-finished (or truncated) summary.
         if (!fit || o.signal.aborted || control.aborted) {
-          break;
+          return false;
         }
         if (fit.compactions.length) {
           archiveCompaction(depth === 0 ? this.archive : undefined, session.id, session.compactions, session.messages, fit.messages);
           recordContext('before-compaction', session.messages, budget.historyTokens + budget.systemTokens + budget.toolsTokens, fit.compactions[0].details);
+        } else if (fit.messages !== session.messages) {
+          // A prune-only pass replaced tool outputs with stubs: archive the originals first, for rewind and export.
+          archiveReplaced(depth === 0 ? this.archive : undefined, session.id, session.compactions, session.messages, fit.messages);
         }
         session.messages = fit.messages;
         budget = fit.budget;
@@ -1214,6 +1253,10 @@ export class AgentRunner {
             this.turnCompactions.set(session.id, result.summary);
           }
         }
+        return true;
+      };
+      if (ctxMgr.needsCompaction(budget) && !(await fitHistory())) {
+        break;
       }
       session.contextTokens = budget.historyTokens + budget.systemTokens + budget.toolsTokens;
       emitContext();
@@ -1247,6 +1290,9 @@ export class AgentRunner {
       let resumedAfterDrop = false;
       // compaction.strategy off: an overflow is reported, not compacted away.
       let compactedForOverflow = ctxMgr.strategy === 'off';
+      /** The server reported a prompt cut to its window (silent truncation); retried once after compacting. */
+      let truncatedPrompt = false;
+      let retriedTruncation = false;
       let aborted = false;
       while (true) {
         text = '';
@@ -1300,7 +1346,7 @@ export class AgentRunner {
             messages: outgoing,
             tools: nativeTools && toolDefs.length ? toolDefs : undefined,
             temperature: model.temperature ?? cfg.temperature,
-            maxTokens: cfg.maxOutputTokens,
+            maxTokens: outTokens(),
             contextWindow: model.contextWindow,
             think,
             keepAlive: cfg.keepAlive || undefined,
@@ -1380,6 +1426,8 @@ export class AgentRunner {
                   // The server's count is the real size of this prompt: show it, and let it correct the estimate for
                   // the next request. A count the calibration rejects (e.g. only the uncached part) keeps the estimate.
                   const scaleBefore = tokenCalibration.scale(model.id);
+                  // A local server (Ollama) that cut the prompt to num_ctx answers anyway, from a truncated prompt.
+                  truncatedPrompt = !model.remote && tokenCalibration.truncated(model.id, budget.rawPromptTokens, ev.promptTokens, model.contextWindow);
                   if (tokenCalibration.record(model.id, budget.rawPromptTokens, ev.promptTokens, model.contextWindow)) {
                     if (Math.abs(tokenCalibration.scale(model.id) / scaleBefore - 1) > 0.1) {
                       this.log.info(`context: ${model.id} prompt was ${ev.promptTokens.toLocaleString()} tokens (estimated ${budget.rawPromptTokens.toLocaleString()}); estimates for it are now scaled ×${tokenCalibration.scale(model.id).toFixed(2)}`);
@@ -1468,7 +1516,8 @@ export class AgentRunner {
             compactedForOverflow = true;
             this.log.warn(`model rejected the prompt as too long; compacting and retrying: ${msg}`);
             status('Prompt too long for the model — compacting and retrying…');
-            const prunedForOverflow = ctxMgr.pruneToolOutputs(session.messages, 0).messages;
+            // Every older tool output is stubbed; the results the model has not seen yet are clamped, not stubbed.
+            const prunedForOverflow = ctxMgr.pruneForOverflow(session.messages).messages;
             let result: Awaited<ReturnType<typeof ctxMgr.compact>> | undefined;
             try {
               result = await ctxMgr.compact(prunedForOverflow, provider, model, o.signal, 4);
@@ -1484,6 +1533,9 @@ export class AgentRunner {
             if (result.removed > 0) {
               archiveCompaction(depth === 0 ? this.archive : undefined, session.id, session.compactions, session.messages, result.messages);
               recordContext('before-compaction', session.messages, budget.historyTokens + budget.systemTokens + budget.toolsTokens, result.details);
+            } else {
+              // Only pruned: the originals of the stubbed and clamped outputs go to the archive first.
+              archiveReplaced(depth === 0 ? this.archive : undefined, session.id, session.compactions, session.messages, prunedForOverflow);
             }
             session.messages = prunedForOverflow;
             if (result.removed > 0) {
@@ -1547,6 +1599,29 @@ export class AgentRunner {
         o.signal.removeEventListener('abort', onAbort);
         if (depth === 0) {
           this.waitExtenders.delete(session.id);
+        }
+        // The prompt was silently cut to the window: the answer came from a partial conversation. Treat it as an
+        // overflow — raise the model's calibration so the estimate matches, compact, and ask once more.
+        if (truncatedPrompt && !retriedTruncation && !o.signal.aborted && ctxMgr.strategy !== 'off') {
+          retriedTruncation = true;
+          truncatedPrompt = false;
+          const scale = tokenCalibration.raise(model.id, budget.rawPromptTokens, model.contextWindow);
+          modelEvent('retry', 'truncated');
+          this.log.warn(`context: ${model.id} reported a prompt of ${usage?.promptTokens?.toLocaleString() ?? '?'} tokens for a ${model.contextWindow.toLocaleString()}-token window (estimated ${budget.rawPromptTokens.toLocaleString()}): the server truncated it; estimates now scaled ×${scale.toFixed(2)}, compacting and retrying`);
+          emit({ sessionId: session.id, type: 'nudge', payload: { reason: 'truncated' } });
+          status('The model only saw part of the conversation (its window is full) — compacting and asking again…');
+          budget = budgetOf(session.messages);
+          const before = session.messages;
+          // The server proved the prompt did not fit, whatever the estimate says: the current history counts as full.
+          if (!(await fitHistory((h) => (h === before ? { ...budgetOf(h), usageRatio: Math.max(1, budgetOf(h).usageRatio) } : budgetOf(h))))) {
+            aborted = true;
+            break;
+          }
+          session.contextTokens = budget.historyTokens + budget.systemTokens + budget.toolsTokens;
+          emitContext();
+          if (session.messages !== before) {
+            continue;
+          }
         }
         // A completion with neither text nor a tool call is a server hiccup far more often than an answer.
         const emptyHealer = !text.trim() && !calls.length && !o.signal.aborted ? healModel() : undefined;
@@ -1815,7 +1890,7 @@ export class AgentRunner {
       // Files written this step (own edits, and what delegated workers report) for the engine's patch tracking.
       const stepHeal = writeHeal();
       const writes = stepHeal ? new ChildWrites(toolCtx.workspaceRoot) : undefined;
-      const healOpts: ExecOptions = heal ? { aroundCommand: () => this.commandSnapshot(heal!) } : {};
+      const healOpts: ExecOptions = { ...(heal ? { aroundCommand: () => this.commandSnapshot(heal!) } : {}), availableTokens: budgetOf(session.messages).available };
       const stepEmit = writes
         ? (e: AgentEvent) => {
             writes.note(e);
@@ -1872,6 +1947,19 @@ export class AgentRunner {
         }
       }
       session.messages.push(...results);
+      // A file read again after it changed: the older copies of it in the history are out of date — stub them
+      // (the originals go to the archive first).
+      const superseded = supersededReads(session.messages, readTracker.takeStale());
+      if (superseded !== session.messages) {
+        archiveReplaced(depth === 0 ? this.archive : undefined, session.id, session.compactions, session.messages, superseded);
+        session.messages = superseded;
+      }
+      // Instructions of the folders the tools just reached (subfolder AGENTS.md / CLAUDE.md, matching conditional rules).
+      const found = scout && !o.signal.aborted ? await scout.noteFor(calls).catch((e) => this.log.debug(`instructions: ${String(e)}`)) : undefined;
+      if (found) {
+        session.messages.push(found.message);
+        emit({ sessionId: session.id, type: 'rules_applied', payload: { files: found.labels } });
+      }
       if (observed.inject) {
         session.messages.push({ role: 'user', content: observed.inject, meta: { timestamp: Date.now(), hidden: true, healing: {} } });
       }
@@ -2012,6 +2100,22 @@ export class AgentRunner {
 
   /** Tools offered so far per chat (see the tool gating in run): the list only grows, so the prompt prefix stays cacheable. */
   private readonly offeredTools = new Map<string, Set<string>>();
+
+  /** Per chat: what read_file has shown (repeat reads of unchanged files are answered with a note). */
+  private readonly readTrackers = new Map<string, ReadTracker>();
+  /** Per chat: subfolder instruction files and conditional rules already delivered mid-turn. */
+  private readonly instructionScouts = new Map<string, InstructionScout>();
+
+  /** The chat's entry of a per-chat map, most recently used last, at most 200 chats. */
+  private perChat<T>(map: Map<string, T>, id: string, make: () => T): T {
+    const v = map.get(id) ?? make();
+    map.delete(id);
+    map.set(id, v);
+    if (map.size > 200) {
+      map.delete(map.keys().next().value!);
+    }
+    return v;
+  }
 
   /** Cancels background model requests (memory saves) when a new run needs the model. */
   private readonly backgroundAborts = new Set<AbortController>();
@@ -2271,6 +2375,8 @@ export class AgentRunner {
     const byName = new Map((opts.tools ?? available).map((t) => [t.definition.name, t]));
     // Images produced by tools (browser_screenshot) ride along in a user message, which every provider accepts.
     const captured: { callId: string; caption: string; data: string }[] = [];
+    // One output may take ~20% of the window (and the setting), and the step's outputs together what is left of it.
+    const outputCap = stepToolCap(ctxMgr.toolOutputCap, calls.length, opts.availableTokens);
     const toolMsg = (call: ToolCall, content: string, isError = false): ChatMessage => ({ role: 'tool', content: nativeTools ? content : `<tool_result name="${call.name}">\n${content}\n</tool_result>`, toolCallId: call.id, toolName: call.name, meta: { timestamp: Date.now(), ...(isError ? { failed: true } : {}) } });
     const notRun = 'Not run: the user stopped the run. Nothing was done.';
     const hookRow = (h: HookRunInfo) => emit({ sessionId, type: 'hook', payload: h });
@@ -2283,7 +2389,7 @@ export class AgentRunner {
       }
       const started = Date.now();
       let result: ToolResult | undefined;
-      let callCtx: ToolContext = { ...ctx, callId: call.id, output: (chunk) => emit({ sessionId, type: 'tool_progress', payload: { id: call.id, chunk } }) };
+      let callCtx: ToolContext = { ...ctx, callId: call.id, maxOutputChars: outputCap, output: (chunk) => emit({ sessionId, type: 'tool_progress', payload: { id: call.id, chunk } }) };
       /** Set when the user denied an approval of this call: the reason they gave, or '' for none. */
       let denial: string | undefined;
       /** The command line the user edited in this call's approval prompt before allowing it. */
@@ -2439,7 +2545,7 @@ export class AgentRunner {
           result = { ...result, isError: result.isError || onlyImages };
         }
       }
-      let content = ctxMgr.clampToolOutput(text);
+      let content = ctxMgr.clampToolOutput(text, outputCap);
       if (tool && policy?.hooks?.has('PostToolUse') && !ctx.signal.aborted) {
         const r = await policy.hooks.run(
           'PostToolUse',
@@ -2511,6 +2617,11 @@ export class AgentRunner {
         }
         return r;
       };
+      // Reads are deduplicated by the session's read history instead (a repeat read of an unchanged file gets a
+      // short note rather than the same content again), so they skip the per-turn result cache.
+      if (tool && call.name === 'read_file' && ctx.reads) {
+        return (await traceTool(this.telemetry?.tracing, call, args, () => execute(call, tool, args))).msg;
+      }
       const cacheKey = tool?.parallelSafe ? `${call.name}:${JSON.stringify(args)}` : undefined;
       if (cacheKey) {
         const inflight = cache.get(cacheKey);
@@ -2692,14 +2803,19 @@ export function isImplementPlanRequest(text: string): boolean {
 
 /**
  * The request's messages: the stable system prompt, then the history with this turn's context in front of the turn's
- * user message. Earlier turns go out exactly as they did before, so the server reuses its KV cache for all of them.
+ * user message. Every earlier user message carries the context it was first sent with (`meta.turnContext`) and goes
+ * out exactly as it did then, so the server reuses its KV / prompt cache for the whole conversation so far.
  * When compaction has folded the turn's message into a summary, the context rides on the system prompt instead.
  */
 export function withTurnContext(system: string, history: ChatMessage[], turnMessage: ChatMessage, turnContext: string, dropImages = false): ChatMessage[] {
   const at = turnContext ? history.indexOf(turnMessage) : -1;
   const head: ChatMessage = { role: 'system', content: turnContext && at < 0 ? `${system}\n\n${turnContext}` : system };
   const out = (m: ChatMessage) => (dropImages ? withoutImages(stripMeta(m)) : stripMeta(m));
-  return [head, ...history.map((m, i) => (i === at ? { ...out(m), content: `${turnContext}\n\n${out(m).content}` } : out(m)))];
+  return [head, ...history.map((m, i) => {
+    const ctx = i === at ? turnContext : m === turnMessage || m.role !== 'user' ? undefined : m.meta?.turnContext;
+    const sent = out(m);
+    return ctx ? { ...sent, content: `${ctx}\n\n${sent.content}` } : sent;
+  })];
 }
 
 /** For a model that cannot see: the images leave the request (the transcript keeps them) and a note says so. */

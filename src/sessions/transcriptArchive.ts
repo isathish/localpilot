@@ -20,9 +20,60 @@ export interface TranscriptArchive {
   archive(id: string, messages: ChatMessage[], opts: { compactionIndex: number }): void;
 }
 
-/** The messages of `before` that a compaction to `after` must archive: everything not archived yet, summaries aside. */
+/**
+ * The messages of `before` that a compaction to `after` must archive: everything not archived yet, summaries (and the
+ * files re-attached after one) aside.
+ */
 export function messagesToArchive(before: ChatMessage[]): ChatMessage[] {
-  return before.filter((m) => !m.meta?.summary && m.meta?.archived === undefined);
+  return before.filter((m) => !m.meta?.summary && !m.meta?.reattached && m.meta?.archived === undefined);
+}
+
+/**
+ * Archives before a pass that replaces message content without a summary (tool outputs pruned or stubbed, an older
+ * read superseded): when any message of `after` is a changed copy of its counterpart in `before`, the history is
+ * archived as for a compaction, so the originals survive for rewind and export. `after` must line up index for index.
+ * Returns whether anything was replaced.
+ */
+export function archiveReplaced(store: TranscriptArchive | undefined, sessionId: string, compactionIndex: number, before: ChatMessage[], after: ChatMessage[]): boolean {
+  const replaced = after.length === before.length && after.some((m, i) => m !== before[i]);
+  if (replaced) {
+    archiveCompaction(store, sessionId, compactionIndex, before, after);
+  }
+  return replaced;
+}
+
+/** True when `m` differs from the archived original `o` in what the model or a reader sees. */
+function changed(m: ChatMessage, o: ChatMessage): boolean {
+  return m.content !== o.content || (m.toolCalls ?? []).some((c, i) => c.arguments !== o.toolCalls?.[i]?.arguments);
+}
+
+/** `messages` with every pruned or stubbed copy replaced by its archived original (matched by archive number). */
+export function restoreOriginals(messages: ChatMessage[], records: ArchiveRecord[]): ChatMessage[] {
+  if (!records.length) {
+    return messages;
+  }
+  const bySeq = new Map(records.map((r) => [r.seq, r.message]));
+  return messages.map((m) => {
+    const seq = m.meta?.archived;
+    const o = seq === undefined || m.meta?.summary ? undefined : bySeq.get(seq);
+    return o && o.role === m.role && changed(m, o) ? { ...o, meta: { ...o.meta, archived: seq } } : m;
+  });
+}
+
+/**
+ * The whole conversation for an export: the archive (every message a compaction or prune pass replaced, as it was)
+ * followed by the messages added since, without the summaries standing in for the archived part. When the archive
+ * has a gap, the current messages with their pruned copies restored.
+ */
+export function fullTranscript(records: ArchiveRecord[], messages: ChatMessage[]): ChatMessage[] {
+  if (!records.length) {
+    return messages;
+  }
+  const sorted = [...records].sort((a, b) => a.seq - b.seq);
+  if (sorted.some((r, i) => r.seq !== i)) {
+    return restoreOriginals(messages, records);
+  }
+  return [...sorted.map((r) => ({ ...r.message, meta: { ...r.message.meta, archived: r.seq } })), ...messages.filter((m) => m.meta?.archived === undefined && !m.meta?.summary && !m.meta?.reattached)];
 }
 
 /**
