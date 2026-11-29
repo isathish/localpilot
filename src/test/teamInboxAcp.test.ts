@@ -63,7 +63,9 @@ suite('Team inbox watchers and ACP approvals', () => {
     } finally {
       // Stop every watcher, then retry the removal: on Windows a last read-mark write can still hold the folder (ENOTEMPTY).
       upstream.abort();
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      // A poll already in flight (20 ms interval) may still be writing its read mark: let it finish first.
+      await new Promise((r) => setTimeout(r, 200));
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
   });
 
