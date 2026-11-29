@@ -186,6 +186,8 @@ export type StreamEvent =
   | ({ type: 'usage' } & ProviderUsage)
   /** Liveness while a tool call's arguments stream (nothing to show yet). */
   | { type: 'progress' }
+  /** The server refused native tools and the request went without them: the agent switches to the text tool protocol. */
+  | { type: 'tools_unsupported'; reason: string }
   | { type: 'done'; finishReason?: string };
 
 export interface CompletionRequestOptions {
@@ -268,6 +270,8 @@ export interface ModelOverride {
   inputPrice?: number;
   outputPrice?: number;
   temperature?: number;
+  /** How the agent offers tools: `native` (the API's tool calls) or `text` (tool calls written in the reply). */
+  protocol?: 'native' | 'text';
 }
 
 export type ApprovalMode = 'always' | 'never' | 'ask';
@@ -422,6 +426,8 @@ export interface Tool {
   parallelSafe?: boolean;
   /** Declared side-effect free (e.g. MCP readOnlyHint); allowed in Plan/Ask. */
   readOnly?: boolean;
+  /** Its own time limit in milliseconds instead of `localpilot.tools.timeoutSeconds`; 0 = none (run_command, subagents). */
+  timeoutMs?: number;
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;
 }
 

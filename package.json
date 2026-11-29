@@ -1939,7 +1939,7 @@
               },
               "modelOverrides": {
                 "type": "object",
-                "markdownDescription": "Per-model settings by model id: `contextWindow`, `maxOutput`, `vision`, `reasoning`, `inputPrice` and `outputPrice` (US dollars per 1M tokens) and `temperature`.",
+                "markdownDescription": "Per-model settings by model id: `contextWindow`, `maxOutput`, `vision`, `reasoning`, `inputPrice` and `outputPrice` (US dollars per 1M tokens), `temperature`, and `protocol` (`native` tool calls or `text`: tool calls written in the reply, for servers whose native tool calling is broken).",
                 "additionalProperties": {
                   "type": "object",
                   "properties": {
@@ -1965,6 +1965,13 @@
                       "type": "number",
                       "minimum": 0,
                       "maximum": 2
+                    },
+                    "protocol": {
+                      "type": "string",
+                      "enum": [
+                        "native",
+                        "text"
+                      ]
                     }
                   }
                 }
@@ -3828,6 +3835,21 @@
           "default": true,
           "markdownDescription": "Restart a local (stdio) MCP server 500 ms after its script changes: a workspace `.js`, `.mjs`, `.cjs` or `.py` file named in its command or arguments, or a file under `build/` or `dist/`. Handy while you develop a server."
         },
+        "localpilot.mcp.deferTools": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "enumDescriptions": [
+            "Defer MCP tools when their schemas would take more than about 10% of the model's context window or there are more than 40 of them.",
+            "Always defer MCP tools: the model loads the ones it needs with tool_search.",
+            "Always send every MCP tool schema (a provider's tool limit still applies: OpenAI-compatible APIs take at most 128 tools)."
+          ],
+          "markdownDescription": "Leave MCP tool schemas out of requests and give the model a `tool_search` tool instead, which finds tools by keyword and loads their schemas for the rest of the chat. Saves context with many MCP tools; loaded tools stay offered, so the prompt cache keeps working."
+        },
         "localpilot.mcp.toolApprovals": {
           "type": "object",
           "default": {},
@@ -4101,6 +4123,22 @@
           "scope": "application",
           "markdownDescription": "Models to use, in this order, when the chosen model is unavailable (its server is down, the model was removed, or you are offline and it is a cloud model), as `provider/model` ids. The first one that is available answers the turn and the chat says so; when none is, LocalPilot picks the best available model as before. Listing a cloud model here is how you allow a local model to fall back to the cloud: without it LocalPilot never switches a local model to a cloud one. User settings only, so a repository cannot send your code to another model."
         },
+        "localpilot.tools.timeoutSeconds": {
+          "type": "number",
+          "default": 300,
+          "minimum": 0,
+          "maximum": 86400,
+          "markdownDescription": "Longest a tool call may run, in seconds, before the agent gets a \"Timed out\" result and moves on (`0` = no limit). Time spent waiting for your approval does not count. `run_command` and subagents keep their own limits. Override per tool with `#localpilot.tools.timeouts#`."
+        },
+        "localpilot.tools.timeouts": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          },
+          "markdownDescription": "Time limit per tool, in seconds, by tool name: `{ \"web_fetch\": 60, \"mcp_github__search_code\": 120 }`. `0` = no limit for that tool. Tools not listed use `#localpilot.tools.timeoutSeconds#`."
+        },
         "localpilot.terminal.runInIntegratedTerminal": {
           "type": "boolean",
           "default": true,
@@ -4116,6 +4154,11 @@
           "default": 300,
           "minimum": 0,
           "markdownDescription": "Seconds a `run_command` call may run before the agent proceeds while it keeps running (its later output goes to a log the agent can read). `0` = never detach: the command is stopped at its timeout instead."
+        },
+        "localpilot.terminal.killBackgroundOnStop": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Stop also kills the commands the agent started in the background in that chat (`run_command` with `background: true`, or commands that kept running after the detach timer). Off: they keep running after Stop (a dev server you asked for stays up); stop them from the chat's command row, or the agent can call `kill_command`. Closing the window or deleting the chat always stops them."
         },
         "localpilot.terminal.shellIntegrationTimeout": {
           "type": "number",

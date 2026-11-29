@@ -12,7 +12,7 @@ import { isCloudProvider } from '../providers/cloud';
 import { streamsFromDisk } from '../providers/colibri';
 import { getSystemProfile } from '../providers/system';
 import { newId } from '../providers/http';
-import { invalidArgsMessage, parseArgs, parseToolArgs, ToolRegistry } from '../tools/registry';
+import { invalidArgsMessage, parseArgs, parseToolArgs, raceToolCall, ToolRegistry, toolTimeoutMs } from '../tools/registry';
 import { approvalModeFor, deniedResultText, effectiveApproval, toDecision } from './approvalLevel';
 import type { TestSummary } from './healing/parsers/testSummary';
 import { isReadOnlyOrSafe } from './commandGuard';
@@ -36,7 +36,11 @@ import { endRunSpan, recordModelSpan, spanIds, startRunSpan, traceTool } from '.
 import { HookRunInfo, HookRunner } from './hooks';
 import { AutoReviewer } from './autoReviewer';
 import { thinkFor, thinkingLevel } from './thinking';
-import { firstTokenFloor } from '../providers/providerOptions';
+import { firstTokenFloor, overrideFor } from '../providers/providerOptions';
+import { learnedProtocol, learnTextProtocol, toolProtocolTracker } from '../providers/toolProtocol';
+import { createToolSearchTool, loadedTools, planToolDeferral, providerToolCap } from './toolSearch';
+import { extractLeakedToolCalls } from './leakedToolCalls';
+import { runningCommands } from '../terminal/commandRun';
 import { canonicalToolName, claudeToolInput, defaultModeDecision, evaluatePermission, fromClaudeToolInput, toolNames } from './permissions';
 import { audit, autoApprovedMode, flooredApproval, getManagedPolicy, policyVerdict, toolAllowed, WEB_TOOLS } from './managedPolicy';
 import { emptySettings, ProjectSettings } from './settings';
@@ -535,6 +539,35 @@ export class AgentRunner {
     // GPT/Codex/gpt-oss models edit with apply_patch, the rest with edit_file/write_file (localpilot.editTool).
     const editOmit = editToolsToOmit(selected.map((t) => t.definition.name), model.id, getConfig().editTool);
     const toolList = selected.filter((t) => !editOmit.has(t.definition.name));
+    // Many MCP tools: their schemas stay out of the request and tool_search loads the ones the model needs
+    // (localpilot.mcp.deferTools); the provider's tool limit always applies. Loaded tools stay for the rest of the chat.
+    const providerCfg = cfg.providers.find((p) => p.id === model.providerId);
+    const loadedNames = loadedTools(session.id);
+    const toolCap = providerToolCap(provider.type);
+    const deferral = planToolDeferral(toolList, { mode: cfg.mcpDeferTools, contextWindow: model.contextWindow, cap: toolCap, loaded: loadedNames });
+    const deferredTools = deferral.deferred;
+    /** Makes deferred tools callable from the next step on; returns the names that fit under the provider's limit. */
+    const loadDeferred = (names: string[]): string[] => {
+      const done: string[] = [];
+      for (const name of names) {
+        const i = deferredTools.findIndex((t) => t.definition.name === name);
+        if (i < 0 || toolList.length >= toolCap) {
+          continue;
+        }
+        const [tool] = deferredTools.splice(i, 1);
+        toolList.push(tool);
+        toolDefs.push(tool.definition);
+        loadedNames.add(name);
+        done.push(name);
+      }
+      if (done.length && !nativeTools) {
+        systemWithTextTools = withTextTools(systemIsolated);
+      }
+      return done;
+    };
+    if (deferral.search) {
+      toolList.splice(0, toolList.length, ...deferral.offered, createToolSearchTool(() => deferredTools.map((t) => t.definition), loadDeferred));
+    }
     if (!o.toolFilter && depth === 0) {
       toolList.forEach((t) => offered.add(t.definition.name));
       this.offeredTools.delete(session.id);
@@ -544,7 +577,9 @@ export class AgentRunner {
         this.offeredTools.delete(this.offeredTools.keys().next().value!);
       }
     }
-    const nativeTools = model.supportsTools;
+    // Native tool calls unless the model's protocol is set to text (modelOverrides) or was learned to be text: its server
+    // refused `tools`, or it kept writing its calls as text (providers/toolProtocol).
+    let nativeTools = model.supportsTools && (overrideFor(providerCfg?.modelOverrides, model.modelId)?.protocol === 'native' || !learnedProtocol(model.id));
     const toolDefs: ToolDefinition[] = toolsEnabled ? toolList.map((t) => t.definition) : [];
 
     // Conditional rules (`paths:` / `globs:` front matter) follow the files in context this turn.
@@ -553,7 +588,7 @@ export class AgentRunner {
     // Notes the prompt leaves out (local only for a cloud model, over budget) are listed in the context snapshot.
     const memoryExcluded: ExcludedRef[] = [];
     const memorySection = cfg.memoryEnabled && depth === 0 && !o.scratch ? await this.memory?.promptSection(Math.min(12_000, Math.max(1_500, Math.floor(model.contextWindow * 4 * 0.05))), { sessionId: session.id, cloud: !!model.remote, excluded: memoryExcluded }) : undefined;
-    const system = await buildSystemPrompt({
+    const promptFor = (textTools: boolean) => buildSystemPrompt({
       contextPaths,
       mode: turnMode,
       // Only the chat's own turns: a one-off mode (an empty-chat suggestion) or a subagent run is not the specialist.
@@ -561,7 +596,7 @@ export class AgentRunner {
       workspaceRoot: o.workspaceRoot,
       model,
       toolsEnabled,
-      textToolProtocol: toolsEnabled && !nativeTools,
+      textToolProtocol: toolsEnabled && textTools,
       skills: this.skills,
       canLoadSkills: toolDefs.some((t) => t.name === 'load_skill'),
       workspace: this.workspace,
@@ -578,6 +613,7 @@ export class AgentRunner {
       project: !o.scratch,
       memory: memorySection,
     });
+    let system = await promptFor(!nativeTools);
     const conditional = depth === 0 && !o.scratch ? this.workspace.conditionalRulesFor(contextPaths) : [];
     if (conditional.length) {
       emit({ sessionId: session.id, type: 'rules_applied', payload: { files: conditional.map((f) => f.label) } });
@@ -587,10 +623,12 @@ export class AgentRunner {
     const changedNote = depth === 0 && !o.scratch ? this.contextHooks?.turnNote?.(session) : undefined;
     const turnContext = changedNote ? (turnContextBase ? turnContextBase.replace(/<\/turn-context>$/, `\n${changedNote}\n</turn-context>`) : `<turn-context>\n${changedNote}\n</turn-context>`) : turnContextBase;
     const isolated = !!o.isolatedFrom;
-    const systemIsolated = isolated && !o.scratch
-      ? `${system}\n\n# Isolated workspace\nYou are working in an isolated copy of the repository (a git worktree at ${o.workspaceRoot}). It mirrors the user's checkout including their uncommitted work. Use relative paths as usual; file, search and terminal tools already run inside the copy. The user reviews your changes afterwards and applies them to the real workspace, so finish the task completely here — do not ask them to copy anything.`
-      : system;
-    const systemWithTextTools = !nativeTools && toolDefs.length ? `${systemIsolated}\n\n# Tools\n${toolDefs.map((t) => `- ${t.name}: ${t.description}\n  parameters: ${JSON.stringify(t.parameters)}`).join('\n')}` : systemIsolated;
+    const isolate = (sys: string) => (isolated && !o.scratch
+      ? `${sys}\n\n# Isolated workspace\nYou are working in an isolated copy of the repository (a git worktree at ${o.workspaceRoot}). It mirrors the user's checkout including their uncommitted work. Use relative paths as usual; file, search and terminal tools already run inside the copy. The user reviews your changes afterwards and applies them to the real workspace, so finish the task completely here — do not ask them to copy anything.`
+      : sys);
+    let systemIsolated = isolate(system);
+    const withTextTools = (sys: string) => (!nativeTools && toolDefs.length ? `${sys}\n\n# Tools\n${toolDefs.map((t) => `- ${t.name}: ${t.description}\n  parameters: ${JSON.stringify(t.parameters)}`).join('\n')}` : sys);
+    let systemWithTextTools = withTextTools(systemIsolated);
     // What fills the window, for the context ring's card and /context (rules are cached by the prompt build above).
     const rulesText = o.scratch || depth > 0 ? '' : await this.workspace.loadInstructions(undefined, contextPaths);
     const breakdownOf = (history: readonly ChatMessage[], total?: number) =>
@@ -620,6 +658,10 @@ export class AgentRunner {
     const resumed = depth === 0 && !o.scratch && !wasEmpty && !this.startedSessions.has(session.id);
     if (depth === 0 && !o.scratch) {
       this.startedSessions.add(session.id);
+    }
+    // localpilot.terminal.killBackgroundOnStop: Stop also ends the commands this chat left running in the background.
+    if (depth === 0) {
+      o.signal.addEventListener('abort', () => getConfig().terminal.killBackgroundOnStop && runningCommands(session.id).filter((r) => r.state === 'detached').forEach((r) => r.stop()), { once: true });
     }
     const turnMessage: ChatMessage = { ...o.userMessage, meta: { ...o.userMessage.meta, timestamp: Date.now() } };
     if (nativeTools) {
@@ -1264,6 +1306,8 @@ export class AgentRunner {
         const requestedAt = Date.now();
         let firstAt: number | undefined;
         let usage: ProviderUsage | undefined;
+        /** The server refused native tools (the request went without them): set to why. */
+        let toolsRefused: string | undefined;
         // Called exactly once per request, so it is also where the request is booked into the session's usage.
         const modelEvent = (outcome: 'ok' | 'error' | 'retry' | 'aborted', reason?: string, endedAt = Date.now()) => {
           // Priced from the bundled model facts unless the provider reported a cost; subagents pass theirs upwards.
@@ -1344,6 +1388,9 @@ export class AgentRunner {
             },
           });
           for await (const ev of guarded) {
+            if (toolsRefused !== undefined) {
+              break;
+            }
             if (first && (ev.type === 'text' || ev.type === 'thinking' || ev.type === 'tool_call')) {
               first = false;
               firstAt = Date.now();
@@ -1370,6 +1417,9 @@ export class AgentRunner {
                 break;
               case 'tool_call':
                 calls.push(ev.call);
+                break;
+              case 'tools_unsupported':
+                toolsRefused = ev.reason;
                 break;
               case 'done':
                 finish = ev.finishReason;
@@ -1548,6 +1598,19 @@ export class AgentRunner {
         if (depth === 0) {
           this.waitExtenders.delete(session.id);
         }
+        if (toolsRefused !== undefined && nativeTools && toolDefs.length) {
+          // The server cannot take native tools (vLLM without --enable-auto-tool-choice, llama.cpp without --jinja): ask
+          // again with the tools described in the prompt, for the rest of the run and (remembered) later chats.
+          modelEvent('retry', 'tools_unsupported');
+          this.log.warn(`${model.id} refused native tool calls (${toolsRefused}); switching to the text tool protocol`);
+          learnTextProtocol(model.id, toolsRefused);
+          nativeTools = false;
+          system = await promptFor(true);
+          systemIsolated = isolate(system);
+          systemWithTextTools = withTextTools(systemIsolated);
+          status(`${model.name} does not take native tool calls here — describing the tools in the prompt instead…`);
+          continue;
+        }
         // A completion with neither text nor a tool call is a server hiccup far more often than an answer.
         const emptyHealer = !text.trim() && !calls.length && !o.signal.aborted ? healModel() : undefined;
         const emptyVerdict = emptyHealer ? await emptyHealer.onModelFailure('empty', new Error('empty completion'), attempt + 1, { streamed: false, modelName: model.name, target: model.id }) : undefined;
@@ -1615,6 +1678,7 @@ export class AgentRunner {
       // frequently print the call as bare JSON instead of using the tool channel, so fall back to
       // parsing text whenever no native call arrived — restricted to known tool names.
       let malformedCalls: string[] = [];
+      const nativeCount = calls.length;
       if (toolDefs.length && !calls.length) {
         const parsed = extractTextToolCalls(text, new Set(toolDefs.map((t) => t.name)), toolDefs);
         if (parsed.calls.length) {
@@ -1623,6 +1687,11 @@ export class AgentRunner {
         } else {
           malformedCalls = parsed.malformed;
         }
+      }
+      // A model with native tools that keeps writing its calls as text: the text protocol from its next chat on.
+      if (nativeTools && calls.length && toolProtocolTracker.record(model.id, nativeCount, calls.length - nativeCount) && !overrideFor(providerCfg?.modelOverrides, model.modelId)?.protocol) {
+        this.log.info(`${model.id} wrote ${toolProtocolTracker.get(model.id).text} tool calls as text and none natively; it gets the text tool protocol from now on`);
+        learnTextProtocol(model.id, 'the model wrote its tool calls as text instead of using native tool calls');
       }
       // Self-healing: a call written as broken JSON is repaired deterministically before the model is asked to resend
       // it. Never for a cut-off reply, a truncated mutating call, or arguments missing a required parameter (§5.6).
@@ -1822,6 +1891,11 @@ export class AgentRunner {
             emit(e);
           }
         : emit;
+      // A call to a deferred tool the model knew by name (from tool_search's list) loads it instead of failing.
+      const direct = calls.filter((c) => deferredTools.some((t) => t.definition.name === c.name)).map((c) => c.name);
+      if (direct.length) {
+        loadDeferred([...new Set(direct)]);
+      }
       const step = await this.executeToolCalls(calls, toolList, toolCtx, pool, ctxMgr, stepEmit, session.id, nativeTools, toolCache, model.supportsVision, callCounts, turnMode, policy, coordinatorFirst, healOpts);
       let { messages: results, perCall } = step;
       const { hookStop, failed } = step;
@@ -2399,7 +2473,8 @@ export class AgentRunner {
         // A model-originated command is bracketed by tree snapshots (self-healing), so its file changes are known.
         const settle = tool && opts.aroundCommand && !origin && call.name === 'run_command' ? await opts.aroundCommand().catch(() => undefined) : undefined;
         const run = async (): Promise<ToolResult> =>
-          tool ? this.tools.execute(call.name, args, callCtx) : { content: `Tool "${call.name}" is not available in this mode. Available: ${[...byName.keys()].join(', ')}`, isError: true };
+          // Turn-scoped tools (tool_search) are not in the registry; they get the same Stop and time-limit race.
+          tool ? (this.tools.get(call.name) ? this.tools.execute(call.name, args, callCtx) : raceToolCall(call.name, (c) => tool.execute(args, c), callCtx, toolTimeoutMs(tool))) : { content: `Tool "${call.name}" is not available in this mode. Available: ${[...byName.keys()].join(', ')}`, isError: true };
         if (settle) {
           try {
             result = await run();
@@ -2497,7 +2572,7 @@ export class AgentRunner {
           const content = `Refused: this exact call (${call.name} with the same arguments) has already been made ${n - 1} times since the last change and would return the same result. Use the earlier result, change the arguments, or take a different approach — if you are finished, answer the user.`;
           emit({ sessionId, type: 'tool_end', payload: { id: call.id, name: call.name, isError: true, durationMs: 0, content } });
           failed.add(call.id);
-          return { role: 'tool', content: nativeTools ? content : `<tool_result name="${call.name}">\n${content}\n</tool_result>`, toolCallId: call.id, toolName: call.name, meta: { timestamp: Date.now() } };
+          return toolMsg(call, content, true);
         }
       }
       // An edit can change what reads, tests and diagnostics return, so earlier identical calls no longer count.
@@ -2511,7 +2586,9 @@ export class AgentRunner {
         }
         return r;
       };
-      const cacheKey = tool?.parallelSafe ? `${call.name}:${JSON.stringify(args)}` : undefined;
+      // Reads are keyed on the files' modification times (a file changed by a command reads afresh); diagnostics change
+      // as the language server catches up, so they are never served from the cache.
+      const cacheKey = tool?.parallelSafe && !UNCACHED_TOOLS.has(call.name) ? `${call.name}:${JSON.stringify(args)}${call.name === 'read_file' ? readStamp(args, ctx.workspaceRoot) : ''}` : undefined;
       if (cacheKey) {
         const inflight = cache.get(cacheKey);
         if (inflight) {
@@ -2521,7 +2598,7 @@ export class AgentRunner {
           }
           this.telemetry?.record({ type: 'tool', sid: sessionId, name: call.name, mode, durationMs: 0, error: hit.isError, cached: true });
           emit({ sessionId, type: 'tool_end', payload: { id: call.id, name: call.name, isError: hit.isError, durationMs: 0, content: hit.msg.content, cached: true } });
-          return { ...hit.msg, toolCallId: call.id, meta: { timestamp: Date.now() } };
+          return { ...hit.msg, toolCallId: call.id, meta: { timestamp: Date.now(), ...(hit.isError ? { failed: true } : {}) } };
         }
         const p = traceTool(this.telemetry?.tracing, call, args, () => execute(call, tool, args)).then(afterEdit).then((r) => {
           if (r.isError) {
@@ -2553,7 +2630,7 @@ export class AgentRunner {
         if (r.status !== 'fulfilled') {
           failed.add(call.id);
         }
-        results.set(call.id, r.status === 'fulfilled' ? r.value : { role: 'tool', content: `Tool failed: ${String(r.reason)}`, toolCallId: call.id, toolName: call.name });
+        results.set(call.id, r.status === 'fulfilled' ? r.value : toolMsg(call, `Tool failed: ${String(r.reason)}`, true));
       });
     };
     for (const call of calls) {
@@ -2867,6 +2944,11 @@ export function extractTextToolCalls(text: string, known?: ReadonlySet<string>, 
       }
     }
   };
+  // Native formats a server failed to parse and passed through as text (Qwen3-Coder XML, Mistral, Llama, DeepSeek).
+  const leaked = extractLeakedToolCalls(text, known, tools);
+  if (leaked.calls.length) {
+    return { calls: leaked.calls, remainder: leaked.remainder.trim(), malformed: [] };
+  }
   const re = /```(tool_call|json)?\s*\n?(\{[\s\S]*?\})\s*```|<tool_call>\s*(\{[\s\S]*?\})\s*<\/tool_call>/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
@@ -2878,6 +2960,24 @@ export function extractTextToolCalls(text: string, known?: ReadonlySet<string>, 
     }
   }
   return { calls, remainder: remainder.trim(), malformed };
+}
+
+/** Parallel-safe tools whose results are never reused within a turn. */
+const UNCACHED_TOOLS = new Set(['get_diagnostics', 'command_output']);
+
+/** The modification times and sizes of the files a read_file call names, so the per-turn cache notices changed files. */
+export function readStamp(args: Record<string, unknown>, root: string | undefined): string {
+  const paths = [args.path, ...(Array.isArray(args.files) ? args.files.map((f) => (f && typeof f === 'object' ? (f as { path?: unknown }).path : f)) : [])].filter((p): p is string => typeof p === 'string' && !!p);
+  return paths
+    .map((p) => {
+      try {
+        const st = fs.statSync(path.resolve(root ?? '', p));
+        return `@${st.mtimeMs}:${st.size}`;
+      } catch {
+        return '@-';
+      }
+    })
+    .join('');
 }
 
 /** Balanced top-level `{ "name": … }` objects found anywhere in `text` (string-aware brace matching). */

@@ -1,4 +1,7 @@
+import * as fs from 'fs';
 import * as http from 'http';
+import * as path from 'path';
+import * as vscode from 'vscode';
 import { AddressInfo } from 'net';
 
 /**
@@ -62,7 +65,12 @@ export interface ScriptedModel {
 
 export const say = (text: string): Reply => ({ text });
 export const call = (name: string, args: Record<string, unknown>): Reply => ({ calls: [{ name, args }] });
-export const write = (path: string, content: string): Reply => call('write_file', { path, content });
+/** Reads the file first (read-before-edit: an existing file is overwritten only after a read), then writes it. */
+export const write = (file: string, content: string): Reply => {
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
+  const exists = fs.existsSync(path.resolve(root, file));
+  return { calls: [...(exists ? [{ name: 'read_file', args: { path: file } }] : []), { name: 'write_file', args: { path: file, content } }] };
+};
 
 export function scriptedModel(models = ['m-heal']): Promise<ScriptedModel> {
   const routes: Route[] = [];

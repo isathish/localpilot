@@ -21,6 +21,7 @@ import { applyModelOverrides, isOpenRouterUrl, mergeHeaders, OPENROUTER_HEADERS,
 import { effortOf, openRouterReasoning } from './thinkingParams';
 import { ThinkTagSplitter } from './thinkTags';
 import { pairToolCalls } from './toolPairing';
+import { openAiCompatFamily, sanitizeTools } from '../tools/schemaSanitize';
 import { repairJson } from '../agent/healing/jsonRepair';
 
 /** Default provider labels that say nothing about the server actually answering (vLLM's port is also colibri's). */
@@ -122,6 +123,8 @@ export class OpenAICompatProvider implements LLMProvider {
   readonly remote: boolean;
   /** Request parameters a model rejected once (see PARAM_FIXES), re-applied to its later requests. */
   private readonly learnedFixes = new Map<string, Set<string>>();
+  /** Models whose server refused native tools: the error it gave (the agent reports it when it switches to text). */
+  private readonly toolsRejected = new Map<string, string>();
   /** Models whose server rejected a `suffix` on `/completions` (llama.cpp, vLLM): their FIM goes through chat. */
   private readonly noSuffix = new Set<string>();
   private readonly configuredName: string;
@@ -356,8 +359,10 @@ export class OpenAICompatProvider implements LLMProvider {
       body.stop = opts.stop;
     }
     if (opts.tools?.length) {
-      body.tools = opts.tools.map((t) => ({ type: 'function', function: t }));
+      body.tools = sanitizeTools(opts.tools, openAiCompatFamily(this.baseUrl, opts.model, this.remote)).map((t) => ({ type: 'function', function: t }));
       body.tool_choice = 'auto';
+      // llama.cpp and vLLM emit several calls per turn only when asked; servers that reject it learn to drop it (PARAM_FIXES).
+      body.parallel_tool_calls = true;
     }
     if (opts.jsonSchema) {
       body.response_format = { type: 'json_schema', json_schema: { name: 'response', schema: opts.jsonSchema } };
@@ -375,9 +380,13 @@ export class OpenAICompatProvider implements LLMProvider {
     withExtraBody(body, this.cfg.extraBody);
 
     // Accumulate streamed tool-call fragments by index. Some servers (Gemini) send complete calls without an index, and
-    // some gateways send index 0 for every call: those get keys above any real index, in arrival order.
+    // some gateways send index 0 for every call: those get keys above any real index, in arrival order, and `remap`
+    // sends the id-less fragments that follow to the call the server index was last given to.
     const pending = new Map<number, { id: string; name: string; args: string; extra?: Record<string, unknown> }>();
+    const remap = new Map<number, number>();
     let lastKey: number | undefined;
+    const sentTools = body.tools !== undefined;
+    let checkedTools = false;
     let nextFree = 1000;
     let finish: string | undefined;
     const split = new ThinkTagSplitter();
@@ -385,6 +394,13 @@ export class OpenAICompatProvider implements LLMProvider {
     for await (const chunk of this.stream(opts.model, body, opts.signal)) {
       if (chunk.error) {
         throw streamError(chunk.error, `${this.baseUrl}/chat/completions`);
+      }
+      if (!checkedTools) {
+        checkedTools = true;
+        // The server refused native tools and they were dropped (PARAM_FIXES): the agent switches to the text protocol.
+        if (sentTools && body.tools === undefined) {
+          yield { type: 'tools_unsupported', reason: this.toolsRejected.get(opts.model) ?? 'the server rejected the tools parameter' };
+        }
       }
       if (chunk.usage) {
         yield { type: 'usage', ...usageOf(chunk.usage) };
@@ -414,8 +430,12 @@ export class OpenAICompatProvider implements LLMProvider {
           const latest = lastKey === undefined ? undefined : pending.get(lastKey);
           let key: number;
           if (typeof tc.index === 'number') {
-            const at = pending.get(tc.index);
-            key = at?.id && tc.id && tc.id !== at.id ? nextFree++ : tc.index;
+            const current = remap.get(tc.index) ?? tc.index;
+            const at = pending.get(current);
+            // A new id, or a new name after complete arguments, on an index already in use: the gateway reused it.
+            const reused = !!at && ((!!at.id && !!tc.id && tc.id !== at.id) || (!tc.id && !!tc.function?.name && !!at.name && completeJson(at.args)));
+            key = reused ? nextFree++ : current;
+            remap.set(tc.index, key);
           } else if (!latest || (tc.id && tc.id !== latest.id) || (tc.function?.name && latest.name)) {
             key = nextFree++;
           } else {
@@ -473,6 +493,9 @@ export class OpenAICompatProvider implements LLMProvider {
           throw e;
         }
         fix.apply(body);
+        if (fix.name === 'tools') {
+          this.toolsRejected.set(model, (e as HttpError).body.replace(/\s+/g, ' ').slice(0, 200));
+        }
         learned.add(fix.name);
         this.learnedFixes.set(model, learned);
         continue;
@@ -517,6 +540,19 @@ export class OpenAICompatProvider implements LLMProvider {
   async embed(model: string, input: string[]): Promise<number[][]> {
     const res = await postJson<{ data: { embedding: number[] }[] }>(this.url('/embeddings'), { model, input }, this.headers);
     return res.data.map((d) => d.embedding);
+  }
+}
+
+/** Whether streamed tool-call arguments already form a complete JSON value. */
+function completeJson(args: string): boolean {
+  if (!args.trim()) {
+    return false;
+  }
+  try {
+    JSON.parse(args);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -572,7 +608,19 @@ const PARAM_FIXES: ParamFix[] = [
   dropParam('reasoning', /reasoning/i),
   dropParam('stream_options', /stream_options|include_usage/i),
   dropParam('response_format', /response_format|json_schema/i),
+  dropParam('parallel_tool_calls', /parallel_tool_calls|parallel tool calls/i),
   dropParam('tool_choice', /tool_choice/i),
+  {
+    // vLLM without --enable-auto-tool-choice / --tool-call-parser, llama.cpp without --jinja, servers without tools:
+    // the request goes without them and the agent falls back to the text tool protocol (a `tools_unsupported` event).
+    name: 'tools',
+    applies: (body, error) => body.tools !== undefined && /tool.?choice|--jinja|tool-call-parser|does not support tools|tools? (?:are|is) not supported|does not support (?:function|tool) call/i.test(error),
+    apply: (body) => {
+      delete body.tools;
+      delete body.tool_choice;
+      delete body.parallel_tool_calls;
+    },
+  },
   dropParam('stop', /\bstop\b/i),
   dropParam('chat_template_kwargs', /chat_template_kwargs|enable_thinking/i),
 ];

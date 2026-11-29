@@ -244,6 +244,7 @@ export class CommandRun {
     if (this.state === 'done') {
       return;
     }
+    rememberEnded(this, exitCode);
     if (this.state === 'detached') {
       this.log?.close(`\n[exit code ${exitCode ?? 'null'}]\n`);
       this.end();
@@ -259,6 +260,7 @@ export class CommandRun {
     if (this.state === 'done') {
       return;
     }
+    rememberEnded(this, null, message);
     const wasRunning = this.state === 'running';
     this.log?.close(`\n[${message}]\n`);
     this.end();
@@ -346,6 +348,72 @@ function fire(run: CommandRun): void {
   }
 }
 
+/** Commands that ended (most recent 200), for command_output: how they ended and where their log is. */
+export interface EndedCommand {
+  id: string;
+  sessionId: string;
+  command: string;
+  exitCode: number | null | undefined;
+  logPath?: string;
+  failed?: string;
+  endedAt: number;
+}
+const ended = new Map<string, EndedCommand>();
+function rememberEnded(run: CommandRun, exitCode: number | null | undefined, failed?: string): void {
+  ended.set(run.id, { id: run.id, sessionId: run.sessionId, command: run.command, exitCode, logPath: run.logPath, failed, endedAt: Date.now() });
+  if (ended.size > 200) {
+    ended.delete(ended.keys().next().value!);
+  }
+}
+
+/** A command by id: still running (waited for or detached) or ended. */
+export function findCommand(id: string): { run?: CommandRun; ended?: EndedCommand } | undefined {
+  const run = runs.get(id);
+  if (run) {
+    return { run };
+  }
+  const e = ended.get(id);
+  return e ? { ended: e } : undefined;
+}
+
+/** How far command_output has read each command's log, in bytes. */
+const readOffsets = new Map<string, number>();
+
+/**
+ * The output a detached command wrote to its log since the last call (the tail when there is more than `maxChars`),
+ * and whether it is still running. `undefined` when no command has that id.
+ */
+export function commandOutputSince(id: string, maxChars = 8000): { status: 'running' | 'exited' | 'waiting'; exitCode?: number | null; failed?: string; output: string; skipped: number; command: string; logPath?: string } | undefined {
+  const found = findCommand(id);
+  if (!found) {
+    return undefined;
+  }
+  const command = found.run?.command ?? found.ended!.command;
+  const logPath = found.run?.logPath ?? found.ended?.logPath;
+  if (found.run?.state === 'running') {
+    // The agent is still waiting for it in another call: its output arrives with that call's result.
+    return { status: 'waiting', output: '', skipped: 0, command };
+  }
+  let output = '';
+  let skipped = 0;
+  if (logPath) {
+    try {
+      const buf = fs.readFileSync(logPath);
+      const from = Math.min(readOffsets.get(id) ?? 0, buf.length);
+      readOffsets.set(id, buf.length);
+      if (readOffsets.size > 400) {
+        readOffsets.delete(readOffsets.keys().next().value!);
+      }
+      const text = buf.subarray(from).toString('utf8');
+      skipped = Math.max(0, text.length - maxChars);
+      output = skipped ? text.slice(-maxChars) : text;
+    } catch {
+      /* the log is gone (deleted chat) */
+    }
+  }
+  return found.run ? { status: 'running', output, skipped, command, logPath } : { status: 'exited', exitCode: found.ended!.exitCode, failed: found.ended!.failed, output, skipped, command, logPath };
+}
+
 /** Called whenever a command starts, is detached or ends. Returns the unsubscribe function. */
 export function onCommandRunChange(listener: (run: CommandRun) => void): () => void {
   listeners.add(listener);
@@ -416,7 +484,7 @@ export function formatCommandOutcome(command: string, o: CommandOutcome): { cont
   const out = o.output.trim();
   if (o.detached) {
     return {
-      content: `$ ${command}\n${out || '(no output yet)'}\n[Command is still running. Further output goes to ${o.detached.logPath}; read it with read_file.]`,
+      content: `$ ${command}\n${out || '(no output yet)'}\n[Command is still running. Further output goes to ${o.detached.logPath}; read it with read_file. Its id is "${o.detached.id}": command_output shows its new output and whether it exited, kill_command stops it.]`,
       isError: false,
       data: { detached: true, logPath: o.detached.logPath, commandId: o.detached.id },
     };

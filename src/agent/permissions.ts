@@ -34,6 +34,9 @@ export interface PermissionRule {
 /** Claude Code tool name(s) each LocalPilot tool answers to. The first is the canonical one shown to hooks. */
 export const TOOL_ALIASES: Record<string, string[]> = {
   run_command: ['Bash'],
+  command_output: ['BashOutput'],
+  kill_command: ['KillShell', 'KillBash'],
+  tool_search: ['ToolSearch'],
   edit_file: ['Edit', 'MultiEdit'],
   apply_patch: ['Edit', 'Write'],
   write_file: ['Write', 'Edit'],

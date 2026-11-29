@@ -227,6 +227,9 @@ Users see the policy in **Settings** (a note on the Agent & approvals, Providers
 | `localpilot.terminal.shellIntegrationTimeout` | `4000` | Milliseconds to wait for shell integration in the agent terminal before running the command in a hidden process (minimum 500) |
 | `localpilot.terminal.profile` | `default` | Shell for agent commands: `default` or a profile name from `terminal.integrated.profiles.<os>`. Pick one with **LocalPilot: Select Agent Terminal Profile…** |
 | `localpilot.edit.reportNewErrors` | `true` | After `edit_file`, `write_file` or `apply_patch`, wait up to 1.5 s for the language server and append the new errors in that file (at most 10) to the tool result. No effect in the CLI |
+| `localpilot.terminal.killBackgroundOnStop` | `false` | Stop also kills the commands the chat left running in the background (`run_command` with `background: true`, or detached). Off: they keep running; the agent can stop them with `kill_command`. Closing the window or deleting the chat always stops them |
+| `localpilot.tools.timeoutSeconds` | `300` | Longest a tool call may run before the agent gets a "Timed out" result (`0` = no limit). Waiting for your approval does not count; `run_command` and subagents keep their own limits |
+| `localpilot.tools.timeouts` | `{}` | Time limit per tool name, in seconds (`{ "web_fetch": 60 }`); `0` = no limit for that tool |
 | `localpilot.terminal.autoDetachSeconds` | `300` | Seconds a `run_command` call may run before the agent proceeds while it keeps running; later output goes to a log the agent can read. `0` = never detach (the command is stopped at its timeout) |
 
 ## Parallelism & worktrees
@@ -422,6 +425,7 @@ variable into the store once instead.
 
 | Setting | Default | Description |
 |---|---|---|
+| `localpilot.mcp.deferTools` | `auto` | Leave MCP tool schemas out of requests and offer `tool_search`, which loads the ones the model needs for the rest of the chat. `auto`: when their schemas would take over about 10% of the context window or there are more than 40; `always`; `never` (a provider's limit of 128 tools still applies) |
 | `localpilot.mcp.watchServerFiles` | `true` | Restart a local MCP server 500 ms after its workspace script changes (a `.js`, `.mjs`, `.cjs` or `.py` file in its command or arguments, or a file under `build/` or `dist/`) |
 | `localpilot.mcp.toolApprovals` | `{}` | Approval per MCP tool, `{ "server": { "tool": "always" \| "ask" \| "never" } }`. `ask` shows an approval card every time (even when the server's `autoApprove` lists the tool or `approvals.mcp` is `always`), `never` refuses every call without asking. Unlisted tools follow `approvals.mcp` and the server's `autoApprove` list; an organization floor still applies. User settings only. Set it per tool in **Settings → MCP servers** (open a connected server, **Tools** tab) |
 

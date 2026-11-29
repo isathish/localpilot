@@ -81,6 +81,10 @@ export function applyModelOverrides(models: ModelInfo[], overrides: ProviderConf
     if (typeof o.temperature === 'number' && Number.isFinite(o.temperature) && o.temperature >= 0) {
       out.temperature = Math.min(2, o.temperature);
     }
+    // `protocol: text`: tool calls are written in the reply (the server's native tool calls are broken or missing).
+    if (o.protocol === 'text' || o.protocol === 'native') {
+      out.supportsTools = o.protocol === 'native';
+    }
     return out;
   });
 }
@@ -163,6 +167,9 @@ export function cleanModelOverrides(raw: unknown): Record<string, ModelOverride>
     }
     if (typeof v.temperature === 'number' && v.temperature >= 0 && v.temperature <= 2) {
       o.temperature = v.temperature;
+    }
+    if (v.protocol === 'text' || v.protocol === 'native') {
+      o.protocol = v.protocol;
     }
     if (Object.keys(o).length) {
       out[id.trim()] = o;

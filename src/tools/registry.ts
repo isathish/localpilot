@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { Tool, ToolContext, ToolDefinition, ToolResult } from '../types';
 import { repairJson } from '../agent/healing/jsonRepair';
+import { getConfig } from '../config';
 
 /** Central registry of tools available to the agent (built-in + MCP + dynamic). */
 export class ToolRegistry implements vscode.Disposable {
@@ -64,11 +65,7 @@ export class ToolRegistry implements vscode.Disposable {
     if (!tool) {
       return { content: `Unknown tool: ${name}. Available: ${[...this.tools.keys()].join(', ')}`, isError: true };
     }
-    try {
-      return await tool.execute(args, ctx);
-    } catch (e) {
-      return { content: `Tool ${name} failed: ${e instanceof Error ? e.message : String(e)}`, isError: true };
-    }
+    return raceToolCall(name, (c) => tool.execute(args, c), ctx, toolTimeoutMs(tool));
   }
 
   dispose(): void {
@@ -138,4 +135,93 @@ export function parseToolArgs(raw: string): ParsedToolArgs {
 export function invalidArgsMessage(name: string, raw: string, why: string): string {
   const shown = raw.length > 300 ? `${raw.slice(0, 300)}…` : raw;
   return `The arguments of this ${name} call were not valid JSON (${why}), so nothing was run. Arguments received: ${shown}\nSend the call again with the arguments as one complete JSON object, with double-quoted keys and strings, e.g. {"path": "src/index.ts"}.`;
+}
+
+/** How long after Stop a tool may still finish on its own (its real result beats a generic "Stopped"). */
+export const STOP_GRACE_MS = 2000;
+
+/** Tools with their own limits (run_command's timeout) or that legitimately run long (subagents, questions to the user). */
+const UNLIMITED_TOOLS = new Set(['run_command', 'run_subagent', 'run_parallel_subagents', 'run_todos_parallel', 'ask_user', 'analyze_workspace', 'gather_context']);
+
+/** The time limit of a tool: `localpilot.tools.timeouts[name]`, else the tool's own, else `localpilot.tools.timeoutSeconds`. 0 = none. */
+export function toolTimeoutMs(tool: Tool): number {
+  const cfg = getConfig().toolTimeouts;
+  const own = cfg.perTool[tool.definition.name];
+  if (own !== undefined) {
+    return own * 1000;
+  }
+  if (tool.timeoutMs !== undefined) {
+    return tool.timeoutMs;
+  }
+  return UNLIMITED_TOOLS.has(tool.definition.name) ? 0 : cfg.defaultSeconds * 1000;
+}
+
+/**
+ * Runs one tool call so that Stop and a hung tool cannot block the agent: the call is raced against the run's abort
+ * signal (after a short grace for tools that stop by themselves) and against `limitMs` of working time. Time spent
+ * waiting for the user (approval prompts, questions) does not count. The tool's promise is left to settle on its own.
+ */
+export async function raceToolCall(name: string, run: (ctx: ToolContext) => Promise<ToolResult>, ctx: ToolContext, limitMs: number, graceMs = STOP_GRACE_MS): Promise<ToolResult> {
+  let settle!: (r: ToolResult) => void;
+  const outcome = new Promise<ToolResult>((resolve) => (settle = resolve));
+  let timer: NodeJS.Timeout | undefined;
+  let remaining = limitMs;
+  let startedAt = Date.now();
+  let waiting = 0;
+  let done = false;
+  const arm = () => {
+    if (limitMs > 0 && waiting === 0 && !done) {
+      startedAt = Date.now();
+      timer = setTimeout(() => settle({ content: `Timed out after ${Math.round(limitMs / 1000)}s: ${name} did not finish, so its result is unknown. Try a smaller request, or another approach.`, isError: true }), Math.max(0, remaining));
+    }
+  };
+  const pause = () => {
+    if (waiting++ === 0 && timer) {
+      clearTimeout(timer);
+      timer = undefined;
+      remaining -= Date.now() - startedAt;
+    }
+  };
+  const resume = () => {
+    if (--waiting === 0) {
+      arm();
+    }
+  };
+  function userWait<A extends unknown[], R>(fn: (...a: A) => Promise<R>): (...a: A) => Promise<R> {
+    return async (...a: A): Promise<R> => {
+      pause();
+      try {
+        return await fn(...a);
+      } finally {
+        resume();
+      }
+    };
+  }
+  const callCtx: ToolContext = {
+    ...ctx,
+    requestApproval: userWait(ctx.requestApproval.bind(ctx)),
+    ...(ctx.approve ? { approve: userWait(ctx.approve.bind(ctx)) } : {}),
+    ...(ctx.askUser ? { askUser: userWait(ctx.askUser.bind(ctx)) } : {}),
+  };
+  let graceTimer: NodeJS.Timeout | undefined;
+  const onAbort = () => {
+    graceTimer = setTimeout(() => settle({ content: `Stopped: the user pressed Stop while ${name} was running; it may not have finished.`, isError: true }), graceMs);
+  };
+  if (ctx.signal.aborted) {
+    onAbort();
+  } else {
+    ctx.signal.addEventListener('abort', onAbort, { once: true });
+  }
+  arm();
+  Promise.resolve()
+    .then(() => run(callCtx))
+    .then(settle, (e: unknown) => settle({ content: `Tool ${name} failed: ${e instanceof Error ? e.message : String(e)}`, isError: true }));
+  try {
+    return await outcome;
+  } finally {
+    clearTimeout(timer);
+    done = true;
+    clearTimeout(graceTimer);
+    ctx.signal.removeEventListener('abort', onAbort);
+  }
 }

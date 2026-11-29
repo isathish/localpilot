@@ -22,12 +22,16 @@ How it behaves:
 - **Stop** on a running or detached command row kills the command and every process it started.
 - If the shell has no shell integration, or `localpilot.terminal.runInIntegratedTerminal` is off, the command runs in a hidden process instead. The result is the same, but you do not see it run.
 - Commands started with `background: true` (dev servers, watchers) are detached after their first 3 seconds of output, and the rest goes to their log. Detached commands are stopped when the window closes or the CLI exits.
+- **Background command tools.** A detached command's result gives the agent its id. `command_output` (with that id) says whether it is still running or exited, with the exit code, and returns the output printed since its last check (the last 8,000 characters when there is more; `wait_seconds` waits up to a minute for new output or the exit). `kill_command` stops it and everything it started; it follows `localpilot.approvals.terminal` like a read-only command (`safe` runs it without asking).
+- **Stop and background commands.** The chat's **Stop** ends the agent's turn; commands it left running in the background keep running (a dev server you asked for stays up). Turn on `localpilot.terminal.killBackgroundOnStop` to have Stop kill that chat's background commands too. Closing the window, exiting the CLI or deleting the chat always stops them.
+- **Tool time limit.** Any tool call that runs longer than `localpilot.tools.timeoutSeconds` (default 300; `0` = no limit; per tool with `localpilot.tools.timeouts`) gets a "Timed out" result so the agent can move on, and a tool that ignores **Stop** is cut off two seconds after you press it. Time spent waiting for your approval does not count, and `run_command` keeps its own timeout.
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `localpilot.terminal.runInIntegratedTerminal` | `true` | Run agent commands in the visible LocalPilot Agent terminal |
 | `localpilot.terminal.reveal` | `true` | Show the terminal panel, without taking focus, when a command runs |
 | `localpilot.terminal.autoDetachSeconds` | `300` | Seconds before a running command is detached so the agent can continue. `0` = never |
+| `localpilot.terminal.killBackgroundOnStop` | `false` | Stop also kills the commands the chat left running in the background |
 | `localpilot.terminal.shellIntegrationTimeout` | `4000` | Milliseconds to wait for shell integration in the agent terminal before using the hidden process (minimum 500). Raise it if a slow shell startup makes the agent fall back |
 | `localpilot.terminal.profile` | `default` | Shell for agent commands: `default` (VS Code's default shell) or a profile name from `terminal.integrated.profiles.<os>` |
 

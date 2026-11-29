@@ -6,6 +6,7 @@ import { modelFacts, pricingOf } from './modelFacts';
 import { applyModelOverrides, mergeHeaders, withExtraBody } from './providerOptions';
 import { anthropicBudget, anthropicEffort, ANSWER_ROOM } from './thinkingParams';
 import { pairToolCalls } from './toolPairing';
+import { sanitizeTools } from '../tools/schemaSanitize';
 
 const API_VERSION = '2023-06-01';
 
@@ -24,7 +25,7 @@ type Block =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; tool_use_id: string; content: string | Block[] };
+  | { type: 'tool_result'; tool_use_id: string; content: string | Block[]; is_error?: boolean };
 
 type Turn = { role: 'user' | 'assistant'; content: Block[] };
 
@@ -255,7 +256,7 @@ export class AnthropicProvider implements LLMProvider {
       body.stop_sequences = opts.stop.filter((s) => s.trim());
     }
     if (opts.tools?.length) {
-      body.tools = opts.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+      body.tools = sanitizeTools(opts.tools, 'anthropic').map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     }
     if (!this.unsupported.has('cache_control')) {
       // Automatic prompt caching: the system prompt, tools and earlier turns are billed at cache rates on the next request.
@@ -396,7 +397,7 @@ export function toAnthropicMessages(input: ChatMessage[], thinkingFor?: (callId:
         system.push(m.content);
       }
     } else if (m.role === 'tool') {
-      push('user', [{ type: 'tool_result', tool_use_id: safeId(m.toolCallId), content: m.content || '(no output)' }]);
+      push('user', [{ type: 'tool_result', tool_use_id: safeId(m.toolCallId), content: m.content || '(no output)', ...(m.meta?.failed ? { is_error: true } : {}) }]);
     } else if (m.role === 'assistant') {
       const calls = m.toolCalls ?? [];
       const replay = calls.length ? thinkingFor?.(safeId(calls[0].id)) : undefined;

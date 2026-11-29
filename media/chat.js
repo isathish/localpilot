@@ -871,6 +871,9 @@
       case 'create_directory': return `${v('Created', 'Creating')} folder ${fchip(a.path, 'folder')}`;
       case 'delete_path': return `${v('Deleted', 'Deleting')} ${fchip(a.path)}`;
       case 'run_command': return `${v('Ran', 'Running')} <code class="cmd">${highlight(String(a.command || ''), 'sh')}</code>`;
+      case 'command_output': return `${v('Checked', 'Checking')} background command ${code(a.id, 30)}`;
+      case 'kill_command': return `${v('Stopped', 'Stopping')} background command ${code(a.id, 30)}`;
+      case 'tool_search': return `${v('Looked up', 'Looking up')} tools for ${short(a.query, 60)}`;
       case 'edit_file': return `${v('Edited', 'Editing')} ${fchip(a.path)}`;
       case 'write_file': return `${v('Created', 'Creating')} ${fchip(a.path)}`;
       case 'apply_patch': { const files = [...String(a.input || '').matchAll(/^\s*\*\*\* (?:Add|Delete|Update) File:\s*(.+?)\s*$/gm)].map((m) => m[1]); return `${v('Patched', 'Patching')} ${files.length === 1 ? fchip(files[0]) : `<b>${files.length} files</b> ${files.slice(0, 3).map((f) => fchip(f)).join(' ')}`}`; }
@@ -886,7 +889,7 @@
     if (/search|find_|gather/.test(name)) { return I.search; }
     if (/^web|^open_browser|^browser_screenshot$/.test(name)) { return name === 'browser_screenshot' ? I.camera : I.globe; }
     if (name === 'browser_inspect' || name === 'get_diagnostics') { return I.bug; }
-    if (name === 'run_command') { return I.term; }
+    if (name === 'run_command' || name === 'command_output' || name === 'kill_command') { return I.term; }
     if (name === 'edit_file' || name === 'write_file' || name === 'apply_patch') { return I.edit; }
     if (name === 'open_file') { return I.open; }
     if (name.startsWith('memory')) { return I.memory; }

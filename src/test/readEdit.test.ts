@@ -9,6 +9,7 @@ import { toolResultCache, ToolResultCache } from '../context/toolResultCache';
 import { ContextManager } from '../context/contextManager';
 import { toAnthropicMessages } from '../providers/anthropic';
 import { ToolContext } from '../types';
+import { recordSeen } from '../tools/readState';
 
 const root = (): string => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
 
@@ -135,8 +136,11 @@ suite('read_file batches, images and edit_file', () => {
 
   test('one call reads several files; a missing one is reported without failing the rest', async () => {
     await fs.writeFile(path.join(dir, 'a.txt'), 'alpha\n');
+    await recordSeen('test', path.join(dir, 'a.txt')); // read-before-edit: the test's agent has seen it
     await fs.writeFile(path.join(dir, 'b.txt'), 'beta 1\nbeta 2\nbeta 3\n');
+    await recordSeen('test', path.join(dir, 'b.txt')); // read-before-edit: the test's agent has seen it
     await fs.writeFile(path.join(dir, 'c.txt'), 'gamma\n');
+    await recordSeen('test', path.join(dir, 'c.txt')); // read-before-edit: the test's agent has seen it
     const r = await readFileTool.execute({ files: [{ path: rel('a.txt') }, { path: rel('b.txt'), start_line: '2', end_line: '2' }, rel('c.txt'), rel('none.txt')] }, ctx());
     assert.ok(!r.isError, r.content);
     assert.match(r.content, /1 \| alpha/);
@@ -149,13 +153,16 @@ suite('read_file batches, images and edit_file', () => {
   test('Unicode spaces, binary files and images', async () => {
     const name = 'Shot 1.00\u202FPM.txt';
     await fs.writeFile(path.join(dir, name), 'lenient\n');
+    await recordSeen('test', path.join(dir, name)); // read-before-edit: the test's agent has seen it
     const r = await readFileTool.execute({ path: rel('Shot 1.00 PM.txt') }, ctx());
     assert.match(r.content, /1 \| lenient/);
     await fs.writeFile(path.join(dir, 'blob.bin'), Buffer.from([1, 0, 2, 3, 0, 4]));
+    await recordSeen('test', path.join(dir, 'blob.bin')); // read-before-edit: the test's agent has seen it
     const bin = await readFileTool.execute({ path: rel('blob.bin') }, ctx());
     assert.ok(bin.isError && /binary file, 6 bytes/.test(bin.content), bin.content);
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
     await fs.writeFile(path.join(dir, 'dot.png'), png);
+    await recordSeen('test', path.join(dir, 'dot.png')); // read-before-edit: the test's agent has seen it
     const img = await readFileTool.execute({ path: rel('dot.png') }, ctx());
     assert.ok(!img.isError && img.images?.length === 1 && img.images[0].mime === 'image/png' && img.images[0].data === png.toString('base64'), img.content);
   });
@@ -176,6 +183,7 @@ suite('read_file batches, images and edit_file', () => {
   test('edit_file inserts at a line, keeps CRLF, refuses huge text, writes $ literally and returns a diff', async () => {
     const file = path.join(dir, 'ins.txt');
     await fs.writeFile(file, 'one\ntwo\nthree\n');
+    await recordSeen('test', file); // read-before-edit: the test's agent has seen it
     let r = await editFileTool.execute({ path: rel('ins.txt'), insert_line: 2, new_text: 'between' }, ctx());
     assert.ok(!r.isError, r.content);
     assert.strictEqual(await fs.readFile(file, 'utf8'), 'one\nbetween\ntwo\nthree\n');
@@ -188,11 +196,13 @@ suite('read_file batches, images and edit_file', () => {
 
     const crlf = path.join(dir, 'crlf.txt');
     await fs.writeFile(crlf, 'a\r\nb\r\n');
+    await recordSeen('test', crlf); // read-before-edit: the test's agent has seen it
     r = await editFileTool.execute({ path: rel('crlf.txt'), insert_line: 2, new_text: 'x\ny' }, ctx());
     assert.ok(!r.isError, r.content);
     assert.strictEqual(await fs.readFile(crlf, 'utf8'), 'a\r\nx\r\ny\r\nb\r\n');
     const lf = path.join(dir, 'lf.txt');
     await fs.writeFile(lf, 'a\nb\n');
+    await recordSeen('test', lf); // read-before-edit: the test's agent has seen it
     r = await editFileTool.execute({ path: rel('lf.txt'), old_text: 'b', new_text: 'b\r\nc' }, ctx());
     assert.ok(!r.isError, r.content);
     assert.strictEqual(await fs.readFile(lf, 'utf8'), 'a\nb\nc\n', 'CRLF from the model becomes LF in an LF file');

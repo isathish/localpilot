@@ -115,6 +115,7 @@ suite('Multi-root path resolution', () => {
       assert.strictEqual(await fs.readFile(path.join(primary, added), 'utf8'), 'new\n');
       assert.strictEqual(await fs.readFile(path.join(ws(), added), 'utf8'), 'other folder\n');
 
+      await readFileTool.execute({ path: `${dirName}/src/edit.ts` }, ctx(primary));
       const e = await editFileTool.execute({ path: `${dirName}/src/edit.ts`, old_text: 'before', new_text: 'after' }, ctx(primary));
       assert.ok(!e.isError, e.content);
       assert.match(e.content, /is not in the primary folder; using workspace folder/);
