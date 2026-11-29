@@ -249,6 +249,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .turn.assistant > .body + .body, .turn.assistant > .note + .body { margin-top: .6em; }
 /* A reply the agent loop retracted (it claimed an action it never took): kept for honesty, visibly superseded. */
 .body.retracted { color: var(--muted); opacity: .55; text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 55%, transparent); }
+/* The model's reply to a self-healing fix prompt: labelled and quieter, the turn's answer follows it. */
+.body.heal-reply { color: var(--muted); font-size: var(--fs-sm); border-left: 2px solid var(--border); padding-left: 10px; }
+.body.heal-reply .heal-label { display: flex; align-items: center; gap: 5px; font-size: var(--fs-xs); font-weight: 500; margin-bottom: 2px; }
+.body.heal-reply .heal-label svg { width: 12px; height: 12px; flex: none; }
 .note.nudge { display: flex; align-items: flex-start; gap: 6px; margin: 4px 0; padding: 0; border: none; font-size: var(--fs-xs); color: var(--muted); }
 .note.nudge svg { width: 12px; height: 12px; flex: none; margin-top: 2px; color: var(--warn-text); }
 /* "Understood as: …" — the agent's restatement of an ambiguous request, set as a quiet kicker rather than body text. */

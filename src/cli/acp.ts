@@ -437,6 +437,15 @@ export class AcpServer {
         l.streamed = (l.streamed ?? '') + String(e.payload ?? '');
         this.update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: String(e.payload ?? '') } });
         return;
+      case 'healing_answer': {
+        // After a self-healing fix the task's answer is the turn's last message again; the footer follows at turn_end.
+        const text = typeof p.text === 'string' ? p.text.trimEnd() : '';
+        if (text) {
+          l.streamed = `${l.streamed ?? ''}\n\n${text}`;
+          this.update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\n${text}` } });
+        }
+        return;
+      }
       case 'turn_end': {
         // The self-healing footer (Verified / Not verified / Incomplete) is appended to the answer, not streamed.
         const report = (p.recovery as { report?: unknown } | undefined)?.report;

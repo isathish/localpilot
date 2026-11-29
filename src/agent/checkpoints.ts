@@ -158,7 +158,7 @@ export function relativeIn(root: string, fsPath: string): string | undefined {
   return rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : undefined;
 }
 
-interface GitResult {
+export interface GitResult {
   code: number;
   stdout: string;
   stderr: string;
@@ -167,7 +167,7 @@ interface GitResult {
 // Private refs need no real author, and must not prompt for a signing key or fail on a repo without user.name.
 const IDENTITY = { GIT_AUTHOR_NAME: 'LocalPilot', GIT_AUTHOR_EMAIL: 'localpilot@localhost', GIT_COMMITTER_NAME: 'LocalPilot', GIT_COMMITTER_EMAIL: 'localpilot@localhost' };
 
-function git(args: string[], cwd: string, opts: { env?: Record<string, string>; input?: string } = {}): Promise<GitResult> {
+export function git(args: string[], cwd: string, opts: { env?: Record<string, string>; input?: string } = {}): Promise<GitResult> {
   return new Promise((resolve) => {
     let child: cp.ChildProcess;
     try {

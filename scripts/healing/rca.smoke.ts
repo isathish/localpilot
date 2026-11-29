@@ -213,7 +213,7 @@ export async function rcaSmoke(check: Check): Promise<void> {
     check('prompt header', c.startsWith('[LocalPilot self-healing · attempt 2/3 · typescript TS2345]\nChecks ran by LocalPilot failed. Fix ONLY this problem, with the smallest change.'), c.split('\n').slice(0, 2));
     check('prompt problem + where', c.includes("Problem: Argument of type 'string'") && c.includes('Where: src/api/user.ts:42  (code below)'));
     check('prompt excerpt + diff', c.includes('>42| saveUser') && c.includes('Your change this turn in that file:') && c.includes('```diff'));
-    check('prompt steps', c.includes('1. First line of your reply: "Root cause: <one sentence>".') && c.includes('Do not run the checks yourself') && c.includes('reply "Blocked: <reason>"'));
+    check('prompt steps', c.includes('1. First line of your reply: "Root cause: <one sentence>".') && c.includes('LocalPilot reruns them right after your reply') && !c.includes('Do not run the checks yourself') && c.includes('reply "Blocked: <reason>"'));
     check('prompt test rule', c.includes(TEST_RULE) && TEST_RULE === 'Do not change tests, test config or package.json scripts; LocalPilot will not count that as a fix.');
     check('duplicate note', c.includes('Note: the previous fix did not change this error'));
     check('previous attempts listed', c.includes('Previous attempts that did not work:\n- #1 wrong import -> not_fixed'));

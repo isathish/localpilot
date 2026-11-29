@@ -1274,6 +1274,8 @@ async function runTurn(core: Core, session: Session, text: string, files: string
           // A recovery phase change (checks starting, a fix attempt) comes before the long waits: the chat is written at once,
           // so a crash or a hard kill there (Windows has no SIGTERM) still leaves it on disk for -c and recovery resume.
           case 'recovery': if (!p.childId) {recovery = p as unknown as RecoveryEventPayload; notes.lines(recovery).forEach((l) => r.note(l)); if (core.store) { core.store.save(session); void core.store.flush(session).catch(() => undefined); }} break;
+          // After a self-healing fix the task's answer comes again (the fix reply above is not it); the outcome block follows.
+          case 'healing_answer': if (!p.childId && typeof p.text === 'string' && p.text.trim()) {r.note('Self-healing done. The answer:'); r.text(`${p.text.trimEnd()}\n`);} break;
           case 'todos': r.todos((e.payload as TodoItem[]) ?? []); break;
           case 'memory': r.note(`Saved to memory: ${((p.saved as string[]) ?? []).join(', ')}`); break;
           // Spending limits: the 80% warning goes to stderr (also in --print/--json runs); the stop arrives as the run's error.

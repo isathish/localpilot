@@ -8,7 +8,7 @@ import { isSafeHealingCheck } from '../commandGuard';
 import { classifyModelError, retryDelayMs, type ModelFailure } from '../resilience';
 import { checkDefiningEdit } from './checkDefining';
 import { CheckRunner, STAGE_ORDER, type CheckStage, type Fingerprint, type SecurityScan } from './checkRunner';
-import { checkDefiningFiles, definitionBodies, isInCheckScope, type DiscoverOptions } from './checks';
+import { checkDefiningFiles, definitionBodies, fastSpecs, isInCheckScope, type DiscoverOptions } from './checks';
 import { classify, groupFailures, type FailureGroup } from './classifier';
 import { recoveryDashboard, type RecoveryDashboard } from './dashboardData';
 import { buildIntervention, outcomeFor, report as escalationReport, type EscalationContext } from './escalation';
@@ -18,6 +18,7 @@ import { attemptCap, effectivePolicies } from './policy';
 import { buildContract, detectChecksModified, evaluate, formatReport, type AttemptWrite, type GateContract } from './qualityGate';
 import { buildEvidence, dependencyInfo, fixBrief, fixPrompt, hypothesis, inferEcosystem, parseReply, resolverCommands, type FixPromptMessage, type PackageManager, type ResolverCommand } from './rca';
 import type { RecoveryStore, UnfinishedSummary } from './recoveryStore';
+import { materialisePreTurnTree, runInFolder, type PreTurnExec, type PreTurnSource } from './preTurnTree';
 import { attribute, compare, isWorse } from './regression';
 import { backoffMs, decide, type AdjustmentPlan, type RerouteRequirement, type RetryDecision } from './retryController';
 import { rootSessionId, type RecoveryBus } from './scheduler';
@@ -89,6 +90,8 @@ export interface HealingServiceOptions {
   /** Changed-file fingerprint for the check cache (default `treeFingerprint`). */
   fingerprint?: Fingerprint;
   owner?: 'vscode' | 'cli';
+  /** Runs a check in the rebuilt pre-turn tree (lazy test baseline); default: a shell in that folder. */
+  preTurnExec?: PreTurnExec;
 }
 
 /** Flags of one synthetic `run_command` (design §2.5); `runSyntheticCommand` maps them onto `ToolContext.healingExec`. */
@@ -137,6 +140,11 @@ export interface HealingRunContext {
   maxConcurrency?: number;
   /** Main checkout when the run works in a worktree of it. */
   mainRoot?: string;
+  /**
+   * The turn's git checkpoint (taken before its first change), for the lazy test baseline: a check that was not in the
+   * baseline and fails after the turn is run again on this tree. Undefined = no git / no checkpoint (old behaviour).
+   */
+  preTurnTree?: () => Promise<PreTurnSource | undefined>;
 }
 
 export interface CompleteInput {
@@ -324,6 +332,8 @@ export class HealingEngine {
   private delegations = 0;
   private failedDelegations = 0;
   private baselineDone = false;
+  /** Checks (spec ids) already run again on the pre-turn tree this run, whatever the result. */
+  private readonly lazyChecked = new Set<string>();
   private request = '';
   private finished?: { outcome: TaskOutcome; contract?: CompletionContract; report?: string };
   private verdict?: WorkerVerdict;
@@ -709,6 +719,7 @@ export class HealingEngine {
     let run = specs;
     let from: CheckStage | undefined;
     let results: CheckResult[] = [];
+    const gateStart = this.now();
     this.outOfScope = false;
     this.budgetOut = false;
     for (let pass = 0; pass < STAGE_ORDER.length + 1; pass++) {
@@ -716,7 +727,10 @@ export class HealingEngine {
         specs: run, root: this.root, changedFiles: this.pm.changedFiles(), scoped: worker || cfg.scopeTests, fullTests: !worker,
         budgetMs, deadlineAt: this.inRecovery() ? this.state.deadlineAt : undefined, signal: this.ctx.signal, cache: this.state.checks, stagesFrom: from,
       });
-      const mine = r.results.map((x) => ({ ...x, failures: this.attributed(x.failures) }));
+      let mine = r.results.map((x) => ({ ...x, failures: this.attributed(x.failures) }));
+      if (await this.lazyBaseline(mine, gateStart, budgetMs)) {
+        mine = r.results.map((x) => ({ ...x, failures: this.attributed(x.failures) }));
+      }
       results = [...results.filter((x) => !mine.some((m) => m.checkId === x.checkId)), ...mine];
       if (r.outOfScope && pass === 0) {
         this.outOfScope = true;
@@ -776,6 +790,120 @@ export class HealingEngine {
 
   private stageStatuses(): Record<string, CheckResult['status'] | undefined> {
     return Object.fromEntries([...this.results.values()].map((r) => [r.checkId, r.status]));
+  }
+
+  /** Spec ids the baseline before the turn covered (`fast`: typecheck + lint; `all`: every non-security check). */
+  private baselineCovers(specs: readonly CheckSpec[]): Set<string> {
+    const mode = this.cfg().baseline;
+    if (mode === 'off' || !this.state.baseline) {
+      return new Set();
+    }
+    const runnable = specs.filter((s) => s.kind !== 'security' && !s.when?.length);
+    return new Set((mode === 'fast' ? fastSpecs(runnable) : runnable).map((s) => s.id));
+  }
+
+  /**
+   * Lazy test baseline: a failed check the baseline did not cover (with `fast`, the tests) is run again on the
+   * pre-turn tree (the turn's git checkpoint, rebuilt in a temp folder) before its failures are blamed on the turn.
+   * Signatures that fail there too join the baseline (preexisting: shown, never fixed, never blocking). Only the
+   * failing checks, within what is left of the gate's time budget, cached by checkpoint commit. Returns true when
+   * the baseline grew. No checkpoint (no git, checkpoints off) or `baseline: off`: nothing changes.
+   */
+  private async lazyBaseline(results: readonly CheckResult[], gateStart: number, budgetMs: number): Promise<boolean> {
+    const cfg = this.cfg();
+    if (this.kind !== 'full' || cfg.baseline === 'off' || !this.ctx.preTurnTree || this.ctx.signal.aborted) {
+      return false;
+    }
+    const specs = this.specsCache ?? [];
+    const covered = this.baselineCovers(specs);
+    const wanted = new Map<string, CheckSpec>();
+    for (const r of results) {
+      const spec = this.specOf(r.checkId);
+      if (r.status !== 'failed' || !spec || spec.kind === 'security' || spec.when?.length || covered.has(spec.id) || this.lazyChecked.has(spec.id)) {
+        continue;
+      }
+      const open = r.failures.filter((f) => !f.preexisting && !f.foreign && !this.accepted(f.signature));
+      // Cheap first filter: failures located only in files this turn created cannot predate it.
+      if (!open.length || open.every((f) => f.file && this.newThisTurn.has(this.pm.relOf(path.resolve(this.root, f.file)) ?? ''))) {
+        continue;
+      }
+      wanted.set(spec.id, spec);
+    }
+    if (!wanted.size) {
+      return false;
+    }
+    for (const id of wanted.keys()) {
+      this.lazyChecked.add(id);
+    }
+    let src: PreTurnSource | undefined;
+    try {
+      src = await this.ctx.preTurnTree();
+    } catch {
+      src = undefined;
+    }
+    if (!src) {
+      return false;
+    }
+    const found: string[] = [];
+    const todo: CheckSpec[] = [];
+    for (const spec of wanted.values()) {
+      const cached = this.svc.cachedBaseline(this.root, `lazy:${spec.id}\0${spec.command}`, src.sha);
+      if (cached) {
+        found.push(...cached);
+      } else {
+        todo.push(spec);
+      }
+    }
+    if (todo.length) {
+      const remaining = budgetMs - (this.now() - gateStart);
+      if (remaining <= 0) {
+        return this.addPreexisting(found);
+      }
+      this.emitRecovery({ phase: 'verifying', decision: 'checking whether these failures were there before this task' });
+      const tree = await materialisePreTurnTree(src, this.root, todo.map((s) => s.cwd ?? ''));
+      if (!tree) {
+        this.opts.log.info?.('Self-healing: the pre-turn tree could not be rebuilt; failing tests count as caused by this task');
+        return this.addPreexisting(found);
+      }
+      try {
+        const exec = this.opts.preTurnExec ?? runInFolder;
+        const runner = new CheckRunner({
+          exec: (spec, signal) => exec(spec, path.join(tree.root, spec.cwd ?? ''), signal),
+          semaphore: this.opts.semaphore,
+          classify,
+          now: () => this.now(),
+        });
+        const res = await runner.runBaseline({ specs: todo, root: tree.root, mode: 'all', key: src.sha, signal: this.ctx.signal, budgetMs: remaining, deadlineAt: this.inRecovery() ? this.state.deadlineAt : undefined });
+        for (const r of res.results) {
+          if (r.status !== 'passed' && r.status !== 'failed') {
+            continue; // timed out or skipped: unknown, so the failures stay attributed (old behaviour)
+          }
+          const spec = todo.find((s) => s.id === r.checkId)!;
+          const sigs = [...new Set(r.failures.map((f) => f.signature))];
+          this.svc.cacheBaseline(this.root, `lazy:${spec.id}\0${spec.command}`, src.sha, sigs);
+          found.push(...sigs);
+        }
+      } catch (e) {
+        if (this.ctx.signal.aborted) {
+          throw e;
+        }
+        this.opts.log.warn(`Self-healing: could not run the failing checks on the pre-turn tree: ${errText(e)}`);
+      } finally {
+        await tree.dispose();
+      }
+    }
+    return this.addPreexisting(found);
+  }
+
+  private addPreexisting(sigs: readonly string[]): boolean {
+    const before = new Set(this.baselineSigs());
+    const added = sigs.filter((s) => !before.has(s));
+    if (!added.length) {
+      return false;
+    }
+    const b = this.state.baseline;
+    this.state.baseline = { signatures: [...before, ...added].sort(), fingerprint: b?.fingerprint ?? '', at: b?.at ?? this.now() };
+    return true;
   }
 
   /** Baseline before the first file-changing call of the turn: `fast` = typecheck + lint, cached by whole-tree key. */

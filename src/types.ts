@@ -94,8 +94,12 @@ export interface ChatMessage {
     failed?: boolean;
     /** Position of this message in the session's transcript archive (`<id>.archive.jsonl`), once a compaction archived it. */
     archived?: number;
-    /** Self-healing: a hidden fix prompt (attempt, category, signature) or, on the final answer, the outcome footer (`report`). */
-    healing?: { attempt?: number; category?: string; signature?: string; report?: string };
+    /**
+     * Self-healing: a hidden fix prompt (attempt, category, signature) or, on the final answer, the outcome footer
+     * (`report`). `fixReply`: the model's reply to a fix prompt (shown labelled, never the turn's answer); `restated`:
+     * the turn's answer repeated after the fix with the footer, `answered` on the original answer it repeats.
+     */
+    healing?: { attempt?: number; category?: string; signature?: string; report?: string; fixReply?: boolean; restated?: boolean; answered?: boolean };
     /** A message the self-healing engine added (e.g. the assistant tool call of a delegated fix) rather than the model. */
     synthetic?: 'healing';
   };
@@ -804,6 +808,11 @@ export interface AgentEvent {
      * (`level: 'stop'`, the run stops before its next step). Payload: { level, message, limit }.
      */
     | 'budget'
+    /**
+     * Self-healing fixed (or stopped fixing) what the checks found after the turn's answer: the answer is shown again
+     * as the turn's last message, with the outcome footer. Payload: { text, report? }.
+     */
+    | 'healing_answer'
     | 'turn_end';
   payload?: unknown;
 }

@@ -480,7 +480,9 @@ export function formatReport(contract: CompletionContract | GateContract, outcom
     for (const r of latest.values()) {
       const spec = specById.get(r.checkId);
       const required = spec?.required ?? DEFAULT_REQUIRED[spec?.kind ?? inferKind(r.checkId)];
-      const mark = r.status === 'passed' ? '✓' : r.status === 'failed' ? '✗' : r.status === 'timeout' ? 'timed out' : 'not run';
+      // A check that failed only on what was already failing before the task (or another task's files) is not this task's failure.
+      const onlyOld = r.status === 'failed' && r.failures.length > 0 && r.failures.every((f) => f.preexisting || f.foreign);
+      const mark = r.status === 'passed' ? '✓' : onlyOld ? '✗ (failing before this task)' : r.status === 'failed' ? '✗' : r.status === 'timeout' ? 'timed out' : 'not run';
       parts.push(`${r.checkId}${required ? '' : ' (not required)'} ${mark}`);
     }
     if (parts.length) {

@@ -324,7 +324,13 @@ suite('Agent loop: self-healing integration', () => {
     assert.ok(!events.some((e) => e.type === 'nudge'), 'a fix prompt is not a nudge');
     const last = session.messages[session.messages.length - 1];
     assert.strictEqual(last.meta?.healing?.report, 'Not verified: x');
-    assert.ok(last.content.startsWith('Root cause: a wrong type.') && last.content.endsWith('Not verified: x'), last.content);
+    // The turn's answer stays the answer after a fix; the fix reply is kept above it, labelled.
+    assert.strictEqual(last.content, 'All good.\n\nNot verified: x');
+    assert.ok(last.meta?.healing?.restated);
+    const fixReply = session.messages.find((m) => m.role === 'assistant' && m.content.startsWith('Root cause: a wrong type.'));
+    assert.ok(fixReply?.meta?.healing?.fixReply, 'the fix reply is labelled');
+    assert.ok(!fixReply.content.includes('Not verified'), 'the footer is not on the fix reply');
+    assert.strictEqual(turnEnd(events)!.text, last.content);
     const end = turnEnd(events)!;
     assert.strictEqual(end.outcome, 'completed_unverified');
     assert.ok(end.contract && end.recovery);
