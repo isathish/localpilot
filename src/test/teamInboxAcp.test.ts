@@ -52,7 +52,13 @@ suite('Team inbox watchers and ACP approvals', () => {
       watchInbox(root, me, second, upstream.signal, 20);
       await until(() => second.pendingSteers().length > 0);
       assert.match(second.pendingSteers()[0]?.content ?? '', /first note/);
+      // The watcher marks the messages read right after handing them to the run: wait for that write.
+      let unread = 1;
+      for (const end = Date.now() + 2000; unread && Date.now() < end; await new Promise((r) => setTimeout(r, 10))) {
+        unread = (await mail.inbox(me, [], { peek: true })).length;
+      }
       second.close();
+      assert.strictEqual(unread, 0);
       assert.strictEqual((await mail.inbox(me)).length, 0);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
