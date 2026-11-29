@@ -134,7 +134,9 @@ jobs:
           $installer = Join-Path $vs 'Common7\IDE\VSIXInstaller.exe'
           $log = Join-Path $env:RUNNER_TEMP 'vsixinstall.log'
           $p = Start-Process $installer -ArgumentList '/quiet', "/logFile:$log", (Resolve-Path localpilot-visualstudio.vsix).Path -Wait -PassThru
-          if (Test-Path $log) { Get-Content $log -Tail 40 }
+          # VSIXInstaller also writes dd_VSIXInstaller_*.log to %TEMP%; show whatever it wrote.
+          $logs = @(Get-Item $log -ErrorAction SilentlyContinue) + @(Get-ChildItem $env:TEMP -Filter 'dd_VSIXInstaller*.log' -ErrorAction SilentlyContinue)
+          foreach ($l in $logs) { "----- $($l.FullName)"; Get-Content $l.FullName -Tail 60 }
           if ($p.ExitCode -ne 0) { Write-Error "VSIXInstaller exited with $($p.ExitCode)"; exit 1 }
           # Per-user extensions go under %LOCALAPPDATA%\Microsoft\VisualStudio\<version>\Extensions, all-users ones under the IDE.
           $ext = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Microsoft\VisualStudio'), (Join-Path $vs 'Common7\IDE\Extensions') -Recurse -Filter LocalPilot.VisualStudio.dll -ErrorAction SilentlyContinue | Select-Object -First 1
