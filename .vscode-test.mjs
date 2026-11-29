@@ -17,6 +17,11 @@ fs.mkdirSync(lp, { recursive: true });
 export default defineConfig({
 	files: 'out/test/**/*.test.js',
 	workspaceFolder,
+	// macOS: VS Code keeps its encryption key ("Code Key") in the Keychain under HOME. The throwaway HOME has none, so
+	// every run asked "Keychain Not Found … Reset To Defaults". Chromium's mock keychain keeps test instances off the
+	// Keychain entirely: no dialog, nothing stored in the developer's real Keychain. Configs that set their own
+	// launchArgs must keep these (`launchArgs: [...base.launchArgs, …]`).
+	launchArgs: process.platform === 'darwin' ? ['--use-mock-keychain'] : [],
 	env: {
 		// Except on macOS CI runners: there VS Code's own secret storage finds the login keychain through HOME, and a
 		// throwaway HOME leaves it waiting for a keychain dialog nobody can answer (the whole run hung at start-up). The

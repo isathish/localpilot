@@ -31,7 +31,7 @@ import base from './.vscode-test.mjs';         // keeps the isolated home and th
 export default {
   ...base,
   files: 'out/test/autonomy.test.js',            // or 'out/test/**/*.test.js'
-  launchArgs: ['--user-data-dir', '$d/ud'],
+  launchArgs: [...base.launchArgs, '--user-data-dir', '$d/ud'],   // keep base.launchArgs: on macOS it has --use-mock-keychain
   mocha: { timeout: 60000 },
 };
 EOF
@@ -39,6 +39,7 @@ npx vscode-test --config .vscode-test.tmp.mjs 2>&1 | grep -E "✔|passing|failin
 rm -f .vscode-test.tmp.mjs; rm -rf "$d"
 ```
 
+- Keep `base.launchArgs` when you set your own: on macOS it carries `--use-mock-keychain`, without which every run pops a "Keychain Not Found" dialog (the throwaway HOME has no keychain).
 - A config without `...base` must set the env itself; the telemetry folder **must end in `telemetry`**, because `telemetry.test.ts` asserts it.
 - Don't kill VS Code processes you didn't start. Another session or the user may own them.
 - The full suite takes about 4 minutes. Run it in the background and keep working.
