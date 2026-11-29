@@ -142,8 +142,17 @@ jobs:
           foreach ($l in $logs) { "----- $($l.FullName)"; Get-Content $l.FullName -Tail 60 }
           if ($p.ExitCode -ne 0) { Write-Error "VSIXInstaller exited with $($p.ExitCode)"; exit 1 }
           # Per-user extensions go under %LOCALAPPDATA%\Microsoft\VisualStudio\<version>\Extensions, all-users ones under the IDE.
-          $ext = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Microsoft\VisualStudio'), (Join-Path $vs 'Common7\IDE\Extensions') -Recurse -Filter LocalPilot.VisualStudio.dll -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $ext) { Write-Error "VSIXInstaller succeeded, but LocalPilot.VisualStudio.dll is in no Extensions folder"; exit 1 }
+          # The install may finish in the Visual Studio Installer after VSIXInstaller exits: wait up to 5 minutes.
+          $roots = (Join-Path $env:LOCALAPPDATA 'Microsoft\VisualStudio'), (Join-Path $vs 'Common7\IDE\Extensions'), (Join-Path $vs 'Common7\IDE\VSExtensions')
+          $ext = $null
+          for ($i = 0; $i -lt 60 -and -not $ext; $i++) {
+            $ext = Get-ChildItem $roots -Recurse -Filter LocalPilot.VisualStudio.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $ext) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $ext) {
+            Get-ChildItem $env:TEMP -Filter 'dd_*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "----- $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
+            Write-Error "VSIXInstaller succeeded, but LocalPilot.VisualStudio.dll is in no Extensions folder"; exit 1
+          }
           "Installed to $($ext.DirectoryName)"
           $u = Start-Process $installer -ArgumentList '/quiet', "/instanceIds:$instance", '/uninstall:LocalPilot.VisualStudio' -Wait -PassThru
           "Uninstall exit code $($u.ExitCode)"
