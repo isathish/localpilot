@@ -956,7 +956,7 @@ export interface FixPromptMessage {
 /** The hidden user message of an inline fix attempt (§5.2). No `nudge` meta: chat.js would retract the reply. */
 export function fixPrompt(ev: Evidence, opts: FixPromptOptions): FixPromptMessage {
   const head = `[LocalPilot self-healing · attempt ${opts.attempt}/${opts.max} · ${opts.category}${opts.code ? ` ${opts.code}` : ''}]`;
-  const lines = [head, 'Checks ran by LocalPilot failed. Fix ONLY this problem, with the smallest change.'];
+  const lines = [head, 'Checks ran by LocalPilot failed. Fix ONLY this problem, with the smallest change. Your answer to the user stands; this reply is shown as a separate self-healing note, so keep it about the fix.'];
   if (opts.duplicateNote) {
     lines.push(`Note: ${opts.duplicateNote.trim()}`);
   }
@@ -968,7 +968,7 @@ export function fixPrompt(ev: Evidence, opts: FixPromptOptions): FixPromptMessag
     'Steps:',
     '1. First line of your reply: "Root cause: <one sentence>".',
     '2. Edit the code (edit_file/apply_patch).',
-    '3. Do not run the checks yourself; LocalPilot reruns them after your reply.',
+    '3. You do not need to run the failing checks: LocalPilot reruns them right after your reply and adds the result to the answer. Do not say whether tests were run; end with one line naming the files you changed.',
     '4. If it cannot be fixed without the user (credentials, product decision), reply "Blocked: <reason>".',
     TEST_RULE,
   );

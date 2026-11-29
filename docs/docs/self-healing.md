@@ -45,6 +45,8 @@ Inside one verification run the stages go in this order and stop at the first fa
 
 Before the first file change of a turn, LocalPilot runs a quick baseline so failures that already existed are not blamed on the task, and not "fixed" by it. With `localpilot.healing.baseline: fast` (the default) the baseline is **typecheck + lint only**, never a build or tests; ecosystems whose only compile check is a build (Maven, Gradle, .NET, Go) skip it. `all` runs every check, `off` treats every failure as new. Failures that match the baseline are shown as *preexisting* and never block. The baseline is cached by the state of the tree, so a clean tree is not checked twice.
 
+Tests are checked lazily. When verification finds a failure in a check the baseline did not run (with `fast`, the tests), LocalPilot runs **just that failing check** again on the tree as it was before the turn, before it blames the task. The card shows *checking whether these failures were there before this task* while this runs. LocalPilot rebuilds that tree from the turn's git checkpoint in a temporary folder outside your workspace, linking your `node_modules` or virtualenv into it. Your working tree, index and stash are never touched, and the folder is deleted afterwards. Failures that also happen there count as preexisting. They are not "fixed", they don't block the task, and the footer says so: `npm:test ✗ (failing before this task)` and *Note: 2 preexisting failures (present before this task) were not attributed.* Failures that are new, including those located only in files the turn created, are fixed as before. The rerun counts against the same time budget (`checkTimeBudgetSeconds`) and is cached for that checkpoint. LocalPilot falls back to treating every failure as caused by the task when it can't get the pre-turn tree: the folder isn't a git repository, it has no commit yet, checkpoints are off (`localpilot.checkpoints.enabled`), the rerun times out or the budget is spent. `off` turns the rerun off too. `all` already includes the tests.
+
 ## Check discovery
 
 LocalPilot finds the checks by reading project files. Nothing is executed during discovery. In a monorepo it also looks at the package folders that contain changed files.
@@ -218,7 +220,9 @@ Each task with a recovery gets one card that updates in place:
 - the root cause line, chips for each check (✓, ✗, ⏱ with durations) and the patches per attempt (file, +/−; rolled-back ones struck through, with **Rollback** per attempt);
 - the end state: **Recovered after N attempts** (green), **Not verified** (amber) or **Needs you: reason** (red) with actions: Resume, Retry with guidance, Approve install, Rollback, Open merge editor, Accept risk (security findings only, confirmed and audited) and Dismiss.
 
-The check commands appear as **Verification** rows under the card. The answer's footer shows the outcome badge. Open interventions are also listed in the Agents view.
+The check commands appear as **Verification** rows under the card. The answer's footer shows the outcome badge.
+
+When a fix ran, the task's answer stays the answer. The model's reply to the fix prompt is kept in the chat as a separate message, labelled **Self-healing fix**. The answer is then shown again as the turn's last message, with the outcome under it (for example `Verified: npm:test ✓`). The CLI does the same: `-p`, piped output and the `--json` `run_result.text` hold the task's answer followed by the outcome lines, never the fix reply. Open interventions are also listed in the Agents view.
 
 ## Dashboard
 
@@ -237,7 +241,9 @@ Telemetry stays local like every other metric. Recovery events carry only catego
 | Always *Not verified* | A check is denied (`deny` rule, hook, `approvals.terminal: never`), times out (raise that check's `timeoutSeconds` in `.localpilot/checks.json` or `localpilot.healing.checks`), needs a prompt in a queued task, or the worktree has no dependencies. The footer says which |
 | Asked to approve checks again in the same turn | The check scripts changed (for example the agent edited `package.json` `scripts`), or a mandatory organization or `settings.json` rule asks every time |
 | The first edit of a turn is slow | The baseline is running. `fast` runs only typecheck and lint; use `off` to skip it |
-| A failure that was already there blocks the task | Keep `baseline` on (`fast` or `all`) so preexisting failures are recognised |
+| A failure that was already there blocks the task | Keep `baseline` on (`fast` or `all`) so preexisting failures are recognised. With `fast`, failing tests are rerun on the pre-turn tree, which needs a git repository with at least one commit and `localpilot.checkpoints.enabled` on |
+| The agent "fixed" tests unrelated to the task | The pre-turn rerun could not run: the folder isn't a git repository, checkpoints are off, or the rerun timed out or ran out of budget (look for *the pre-turn tree could not be rebuilt* in the LocalPilot log). Or the failure message changed during the turn, so it counts as new |
+| The pre-turn rerun fails for a reason unrelated to the code | Only ignored `node_modules`, `.venv` and `venv` folders are linked into the temporary copy. Generated files or build outputs that the tests need aren't there, so the failures look different and count as new. Use `baseline: all` for such projects |
 | It stopped with *task deadline reached* | Raise `localpilot.healing.taskDeadlineMinutes` or set `0`. The deadline only runs while recovering |
 | A queued task shows `needs_input` | It needs an approval (usually an install), credentials or a conflict review. Open the chat, act, then **Retry** |
 | The CLI exits with 4 or 5 in CI | 4 = incomplete (or not verified with `--require-verified`), 5 = blocked. The `run_result` line has `outcome` and `contract` |

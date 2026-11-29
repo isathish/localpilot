@@ -1535,6 +1535,11 @@
       d.appendChild(errorBox(err));
       return d;
     }
+    const hm = (m.meta && m.meta.healing) || {};
+    // The answer self-healing repeated after its fix (the last message of the turn): drawn there, not twice.
+    if (hm.answered && !(m.toolCalls || []).length) { return d.children.length ? d : null; }
+    // The model's reply to a fix prompt: kept, labelled, never mistaken for the answer.
+    if (hm.fixReply && m.content && m.content.trim()) { d.appendChild(healReplyEl(m.content)); return d; }
     // Self-healing's footer ("Verified: …", "Incomplete: …") is drawn as its card, not repeated at the end of the answer.
     const report = m.meta && m.meta.healing && typeof m.meta.healing.report === 'string' && m.meta.healing.report.trim();
     const content = report && m.content && m.content.trimEnd().endsWith(report) ? m.content.trimEnd().slice(0, -report.length).trimEnd() : m.content;
@@ -1546,6 +1551,12 @@
       d.appendChild(answerFoot(m, long));
     } else if (report) { d.appendChild(recSettled(state.session ? state.session.id : '', null, report)); }
     return d.children.length ? d : null;
+  }
+  /** A self-healing fix reply: a quiet labelled block (the turn's answer follows it). */
+  function healReplyEl(text) {
+    const b = el('div', 'body heal-reply', `<div class="heal-label">${I.refresh}<span>Self-healing fix</span></div>${renderMarkdown(text)}`);
+    b.setAttribute('role', 'note'); b.setAttribute('aria-label', 'Self-healing fix');
+    return b;
   }
   /** Under every answer: which model replied and how fast (from the turn's meta), then Copy / Regenerate / Open as
    *  document. Visible (dimmed) on the latest answer; older answers show them on hover or focus, and always on touch
@@ -3167,6 +3178,14 @@
       case 'budget': { const p = e.payload || {}; if (p.childId) { break; } rotateBody(live); const n = el('div', `note budget${p.level === 'stop' ? ' failed' : ''}`, `<span class="ico">${I.warn}</span><span>${esc(String(p.message || ''))}</span>`); n.setAttribute('role', 'status'); live.root.insertBefore(n, live.body); break; }
       case 'error': { clearWait(live); if (live.retryRow) { live.retryRow.className = 'note retry failed'; live.retryRow.querySelector('.ico').innerHTML = I.warn; live.retryRow = null; } rotateBody(live); live.failed = true; setPhase(live, e.payload && (e.payload.kind === 'mistake_limit' || e.payload.kind === 'budget') ? 'Stopped' : 'Failed'); const box = errorBox(e.payload); errorActions(box, sid); enter(box); live.root.insertBefore(box, live.body); foldRecCards(live.root); break; }
       case 'recovery': onRecovery(live, sid, e.payload, visible); for (const n of live.root.querySelectorAll('.step.has-tests')) { syncHealLink(n); } break;
+      // After a fix, the task's answer comes back as the turn's last message; the fix reply streamed so far gets its label.
+      case 'healing_answer': {
+        const p = e.payload || {}; if (typeof p.text !== 'string' || !p.text.trim()) { break; }
+        clearTyping(live);
+        if (live.text.trim()) { const lab = healReplyEl(live.text); live.root.replaceChild(lab, live.body); live.body = lab; live.steps = el('div', 'steps'); live.root.appendChild(live.steps); live.body = el('div', 'body'); live.root.appendChild(live.body); }
+        live.text = p.text; live.settled = null; scheduleRender(live);
+        break;
+      }
       case 'turn_end': noteStatus(sid, 'Finishing…'); recTurnEnd(live, sid, e.payload, visible); if (e.payload && typeof e.payload.durationMs === 'number') { live.durationMs = e.payload.durationMs; } if (visible && e.payload && typeof e.payload.contextTokens === 'number') { state.session.contextTokens = e.payload.contextTokens; updateCtx(); } break;
     }
   }

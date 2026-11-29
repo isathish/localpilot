@@ -7,6 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { AgentRunner } from '../agent/agentLoop';
+import { CheckpointService } from '../agent/checkpoints';
 import { CheckSemaphore, discoverChecks, FailureMemory, HealingService, RecoveryBus, RecoveryStore, type CompletionContract, type HealingEngineConfig, type RecoveryEventPayload, type RecoveryState, type RecoverySummary, type TaskOutcome } from '../agent/healing';
 import { changedFilesScan, repoGraphView } from '../agent/healing/hostAdapters';
 import { SkillManager } from '../agent/skills';
@@ -395,6 +396,8 @@ interface RunOpts {
   session?: Session;
   resume?: boolean;
   controller?: AbortController;
+  /** Git checkpoints before the turn's first change (the lazy test baseline reruns failing tests on that tree). */
+  checkpoints?: boolean;
 }
 
 interface TurnEnd {
@@ -438,6 +441,9 @@ async function run(o: RunOpts): Promise<RunResult> {
   Object.assign(providers, { route: async () => ({ provider, model }), residentModels: async () => new Set<string>(), markUnresponsive: () => undefined });
   const runner = new AgentRunner(providers, tools, new SkillManager(log), new WorkspaceContext(log), log);
   runner.healing = h.svc;
+  if (o.checkpoints) {
+    runner.checkpoints = new CheckpointService({ globalStorageDir: tmp('lp-fi-cp-'), enabled: () => true });
+  }
   runner.telemetry = { record: (e: TelemetryInput) => h.tele.push(e) } as unknown as AgentRunner['telemetry'];
   const now = Date.now();
   const session: Session = o.session ?? { id: `fi-${o.model}-${now.toString(36)}`, title: 'fault injection', createdAt: now, updatedAt: now, model: model.id, mode: 'agent', messageCount: 0, messages: [], contextTokens: 0, compactions: 0, attachments: [], todos: [], workingSet: [] };
@@ -900,5 +906,112 @@ suite('Self-healing fault injection (spec scenarios, extension host)', function 
     assert.ok(recoveryActions(r).includes('exhausted'), recoveryActions(r).join(','));
     const d = dashboard(r);
     assert.ok(d.exhausted >= 1 && d.recovered === 0, JSON.stringify(d));
+  });
+});
+
+// ---------------------------------------------------------------- lazy test baseline and the turn's answer
+
+suite('Self-healing: lazy test baseline and the task answer (extension host)', function () {
+  this.timeout(300_000);
+  const cfg = () => vscode.workspace.getConfiguration('localpilot');
+  const settings: Record<string, unknown> = {
+    'approvals.write': 'always', 'approvals.terminal': 'always', autoClarify: false, 'prompts.autoCorrect': false, 'hooks.enabled': false, 'memory.enabled': false,
+    'autoMode.enabled': false, 'skills.autoInstall': 'off', 'terminal.runInIntegratedTerminal': false, 'healing.enabled': true, 'healing.delegateFixes': false,
+    'healing.extraSteps': 16, 'checkpoints.enabled': true,
+  };
+  const saved: Record<string, unknown> = {};
+  const ANSWER = 'Added src/other.ts with the helper; it is exported from the module.';
+  const OTHER = 'export const other = 1;\n';
+
+  suiteSetup(async function () {
+    if (process.platform === 'win32') {
+      this.skip();
+    }
+    for (const [k, v] of Object.entries(settings)) {
+      saved[k] = cfg().inspect(k)?.globalValue;
+      await cfg().update(k, v, vscode.ConfigurationTarget.Global);
+    }
+    lab = new FaultModel();
+    await lab.listen();
+  });
+
+  setup(() => lab.ensure());
+
+  suiteTeardown(async () => {
+    await lab?.shut();
+    for (const k of Object.keys(settings)) {
+      await cfg().update(k, saved[k], vscode.ConfigurationTarget.Global);
+    }
+    temps.splice(0).forEach(removeTemp);
+  });
+
+  const committed = (p: Project) => {
+    git(p.root, 'init -q');
+    git(p.root, 'add -A');
+    git(p.root, '-c commit.gpgSign=false commit -qm init');
+    return p;
+  };
+  const preturnDirs = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('lp-preturn-'));
+
+  test('a test that already failed before the turn (baseline fast) is rerun on the pre-turn tree: preexisting, never fixed, the answer kept', async () => {
+    lab.scripts.set('lazy-pre', (t) => (t.n === 1 ? write('src/other.ts', OTHER) : t.fix ? write('src/sum.ts', SUM_OK) : say(t.fixes ? 'Root cause: subtraction.' : ANSWER)));
+    const p = committed(project({ 'src/sum.ts': SUM_BAD, 'src/sum.test.ts': SUM_TEST }));
+    const before = preturnDirs().length;
+    const r = await run({ model: 'lazy-pre', project: p, h: harness({ heal: { baseline: 'fast' } }), checkpoints: true, prompt: 'Add src/other.ts.' });
+    assert.strictEqual(r.hidden.length, 0, `no fix prompt for a preexisting failure: ${show(r)}`);
+    assert.strictEqual(p.read('src/sum.ts'), SUM_BAD, 'the unrelated failing code was not touched');
+    assert.strictEqual(r.outcome, 'completed', show(r));
+    assert.ok(r.cards.some((c) => /before this task/.test(c.decision ?? '')), 'the card says it checks whether the failures predate the task');
+    assert.ok(r.text.startsWith(ANSWER), r.text);
+    assert.match(r.text, /1 preexisting failure \(present before this task\)/);
+    assert.match(r.text, /✗ \(failing before this task\)/);
+    assert.ok(r.state?.baseline?.signatures.length, 'the signature joined the baseline');
+    const tests = p.runs().filter((x) => x.kind === 'test' && x.status === 'fail');
+    assert.ok(tests.length >= 2, 'the test check ran after the turn and again on the pre-turn tree');
+    assert.strictEqual(preturnDirs().length, before, 'the temporary pre-turn tree was removed');
+    assert.strictEqual(git(p.root, 'status --porcelain').trim(), '?? src/other.ts', 'the working tree holds only the task\'s change');
+    assert.strictEqual(git(p.root, 'stash list').trim(), '', 'the stash is untouched');
+  });
+
+  test('a test failure the turn introduced is still fixed; the answer stays the task\'s, the fix reply is a labelled message', async () => {
+    lab.scripts.set('lazy-new', (t) => (t.n === 1 ? write('src/sum.ts', SUM_BAD) : t.fix ? write('src/sum.ts', SUM_OK) : say(t.fixes ? 'Root cause: the refactor turned the addition into a subtraction. I have not run the tests.' : ANSWER)));
+    const p = committed(project({ 'src/sum.ts': SUM_OK, 'src/sum.test.ts': SUM_TEST }));
+    const r = await run({ model: 'lazy-new', project: p, h: harness({ heal: { baseline: 'fast' } }), checkpoints: true, prompt: 'Refactor src/sum.ts.' });
+    assert.strictEqual(r.outcome, 'completed', show(r));
+    assert.deepStrictEqual(r.state?.attempts.map((a) => [a.category, a.result]), [['unit_test', 'fixed']]);
+    assert.strictEqual(p.read('src/sum.ts'), SUM_OK);
+    // The run's answer (what -p, piped output and --json run_result.text print) is the task's answer with the outcome under it.
+    assert.ok(r.text.startsWith(ANSWER), r.text);
+    assert.match(r.text, /\n\nVerified: .*✓/);
+    assert.ok(!/Root cause/.test(r.text), 'the fix reply is not the answer');
+    assert.strictEqual(r.end?.text, r.text, 'turn_end carries the same text');
+    const msgs = r.session.messages.filter((m) => m.role === 'assistant' && m.content.trim());
+    const last = msgs[msgs.length - 1];
+    assert.strictEqual(last.content, r.text);
+    assert.ok(last.meta?.healing?.restated && last.meta.healing.report, JSON.stringify(last.meta));
+    const fix = msgs.find((m) => /^Root cause/.test(m.content));
+    assert.ok(fix?.meta?.healing?.fixReply, 'the fix reply is kept and labelled');
+    assert.ok(msgs.find((m) => m.content === ANSWER)?.meta?.healing?.answered, 'the original answer is marked as repeated');
+    assert.ok(r.events.some((e) => e.type === 'healing_answer'), 'the chat and the CLI are told to show the answer again');
+    assert.match(r.hidden[0]?.content ?? '', /reruns them right after your reply/);
+    assert.ok(!/Do not run the checks yourself/.test(r.hidden[0]?.content ?? ''));
+  });
+
+  test('without git (no checkpoint) a failing test is attributed to the turn as before', async () => {
+    lab.scripts.set('lazy-nogit', (t) => (t.n === 1 ? write('src/other.ts', OTHER) : t.fix ? write('src/sum.ts', SUM_OK) : say(t.fixes ? 'Root cause: subtraction.' : ANSWER)));
+    const p = project({ 'src/sum.ts': SUM_BAD, 'src/sum.test.ts': SUM_TEST });
+    const r = await run({ model: 'lazy-nogit', project: p, h: harness({ heal: { baseline: 'fast' } }), checkpoints: true, prompt: 'Add src/other.ts.' });
+    assert.strictEqual(r.hidden.length, 1, show(r));
+    assert.ok(!r.cards.some((c) => /before this task/.test(c.decision ?? '')), 'no pre-turn rerun without a git checkpoint');
+    assert.strictEqual(p.read('src/sum.ts'), SUM_OK, 'old behaviour: the failure was fixed');
+    assert.ok(r.text.startsWith(ANSWER), `the answer is still the task's: ${r.text}`);
+  });
+
+  test('baseline off: no pre-turn rerun, every failure is new', async () => {
+    lab.scripts.set('lazy-off', (t) => (t.n === 1 ? write('src/other.ts', OTHER) : t.fix ? write('src/sum.ts', SUM_OK) : say(t.fixes ? 'Root cause: subtraction.' : ANSWER)));
+    const p = committed(project({ 'src/sum.ts': SUM_BAD, 'src/sum.test.ts': SUM_TEST }));
+    const r = await run({ model: 'lazy-off', project: p, h: harness({ heal: { baseline: 'off' } }), checkpoints: true, prompt: 'Add src/other.ts.' });
+    assert.ok(!r.cards.some((c) => /before this task/.test(c.decision ?? '')), show(r));
+    assert.strictEqual(r.hidden.length, 1, show(r));
   });
 });

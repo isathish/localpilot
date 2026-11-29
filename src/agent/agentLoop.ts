@@ -1220,6 +1220,15 @@ export class AgentRunner {
         exec: runSyntheticCommand, injectHidden, delegate: runSyntheticDelegation, contextWindow: model.contextWindow, resume: o.resume, scratch: o.scratch, taskId: o.taskId,
         turnKey: o.userMessage.meta?.checkpoint ?? this.tracker?.currentTurnOf(session.id) ?? Math.max(0, session.messages.indexOf(turnMessage)),
         maxConcurrency: cfg.parallel.maxConcurrency, mainRoot: o.isolatedFrom,
+        // The lazy test baseline reruns a failing test on the tree before this turn: its git checkpoint, when one was taken.
+        preTurnTree: async () => {
+          if (!checkpointTaken) {
+            return undefined;
+          }
+          await checkpointTaken;
+          const e = session.checkpoints?.history.find((x) => x.run === checkpointRun);
+          return e?.sha && e.root && (e.outcome === 'stash' || e.outcome === 'head_clean') ? { root: e.root, sha: e.sha, kind: e.kind === 'stash' ? 'stash' : 'commit' } : undefined;
+        },
       });
     } catch (e) {
       this.log.warn(`Self-healing: could not start for this run: ${e instanceof Error ? e.message : String(e)}`);
@@ -1231,6 +1240,8 @@ export class AgentRunner {
     let contract: CompletionContract | undefined;
     /** The engine ended the turn (policy stop, deadline, resume verdict): its report is the final message. */
     let healStop: string | undefined;
+    /** The turn's answer when the completion gate sent the model off to fix what the checks found: it stays the answer. */
+    let taskAnswer: { text: string; message: ChatMessage } | undefined;
     /** Times a Stop / SubagentStop hook sent the agent back to work this turn. */
     let stopHookContinues = 0;
 
@@ -2132,13 +2143,22 @@ export class AgentRunner {
         if (heal && !o.signal.aborted && !control.aborted) {
           const gate = await heal.beforeComplete({ todos: session.todos, finalText: text, request: userText(o.userMessage.content) });
           if (gate.action === 'continue') {
+            if (!taskAnswer && text.trim()) {
+              taskAnswer = { text, message: assistant };
+            } else if (taskAnswer && assistant !== taskAnswer.message) {
+              markFixReply(assistant);
+            }
             iterLimit = Math.min(iterLimit + gate.grantSteps, maxIter + cfg.healing.extraSteps);
             status('Self-healing: fixing what the checks found…');
             continue;
           }
           outcome = gate.outcome;
           contract = gate.contract;
-          if (gate.report) {
+          if (taskAnswer && assistant !== taskAnswer.message) {
+            // The model's reply to the fix prompt is not the answer: the task's answer comes back with the outcome under it.
+            markFixReply(assistant);
+            finalText = this.restateAnswer(session, taskAnswer, gate.report, emit);
+          } else if (gate.report) {
             finalText = this.appendReport(session, assistant, gate.report);
           }
         }
@@ -2289,7 +2309,13 @@ export class AgentRunner {
         return undefined;
       }
     };
-    if (healStop !== undefined && !o.signal.aborted) {
+    if (healStop !== undefined && !o.signal.aborted && taskAnswer) {
+      // The engine stopped a fix (deadline, data corruption, a conflict): the task's answer, with its report under it.
+      if (session.messages[session.messages.length - 1]?.role === 'assistant' && session.messages[session.messages.length - 1] !== taskAnswer.message) {
+        markFixReply(session.messages[session.messages.length - 1]);
+      }
+      finalText = this.restateAnswer(session, taskAnswer, healStop, emit);
+    } else if (healStop !== undefined && !o.signal.aborted) {
       // The engine ended the turn (data corruption, git conflict, deadline, exhausted repairs, a resume verdict): its report is the answer.
       session.messages.push({ role: 'assistant', content: healStop, meta: { timestamp: Date.now(), healing: { report: healStop } } });
       emit({ sessionId: session.id, type: 'assistant_delta', payload: healStop });
@@ -2431,6 +2457,20 @@ export class AgentRunner {
   /** Aborts background work (the memory save), e.g. when the user presses Ctrl+C while the CLI waits on it. */
   cancelBackground(): void {
     this.backgroundAborts.forEach((a) => a.abort());
+  }
+
+  /**
+   * After a self-healing fix: the turn's answer again, as the last message, with the outcome footer under it, so the
+   * reply to the fix prompt (kept above, labelled) never stands in for it. The original answer is marked `answered`
+   * so the chat does not draw it twice.
+   */
+  private restateAnswer(session: Session, answer: { text: string; message: ChatMessage }, report: string | undefined, emit: (e: AgentEvent) => void): string {
+    const text = answer.text.trimEnd();
+    const content = report ? `${text}\n\n${report}` : text;
+    answer.message.meta = { ...answer.message.meta, healing: { ...answer.message.meta?.healing, answered: true } };
+    session.messages.push({ role: 'assistant', content, meta: { timestamp: Date.now(), healing: { restated: true, ...(report ? { report } : {}) } } });
+    emit({ sessionId: session.id, type: 'healing_answer', payload: { text, ...(report ? { report } : {}) } });
+    return content;
   }
 
   /** Adds the self-healing footer to the turn's answer (`meta.healing.report`); a message of its own when the engine wrote after it. */
@@ -3200,6 +3240,11 @@ export function mayMutate(call: ToolCall, tool: Tool | undefined): boolean {
 }
 
 /** The JSON-schema `properties` / `required` of a tool definition (empty when it has none). */
+/** The model's reply to a self-healing fix prompt: kept in the transcript, labelled, never the turn's answer. */
+function markFixReply(m: ChatMessage): void {
+  m.meta = { ...m.meta, healing: { ...m.meta?.healing, fixReply: true } };
+}
+
 function schemaOf(defs: readonly ToolDefinition[], name: string): { properties?: Record<string, { type?: unknown } | undefined>; required?: string[] } {
   const params = defs.find((d) => d.name === name)?.parameters as { properties?: Record<string, { type?: unknown } | undefined>; required?: unknown } | undefined;
   return { properties: params?.properties, required: Array.isArray(params?.required) ? params.required.filter((r): r is string => typeof r === 'string') : undefined };
