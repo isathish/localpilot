@@ -54,6 +54,9 @@ import * as path from 'path';
 import * as os from 'os';
 import { describePolicy, getManagedPolicy } from '../agent/managedPolicy';
 import { formatBoard, TeamBoard } from '../agent/teamBoard';
+import { cloneUsage, sessionUsageOwner } from '../agent/usage';
+import { withUsageOwner } from '../providers/metered';
+import { chatCostReport } from '../agent/usageFormat';
 import { isPdfPath, openPdf } from './pdf/open';
 import { detachCommand, onCommandRunChange, runningCommands, stopCommand } from '../terminal/commandRun';
 import type { McpManager } from '../mcp/mcpManager';
@@ -297,7 +300,7 @@ export type FromWebview =
   | { type: 'newSession'; mode?: Session['mode'] | 'auto'; specialist?: string; text?: string; attachments?: string[]; images?: string[]; folder?: string }
   /** Multi-root: the workspace folder an empty chat works in (refused once the chat has messages). */
   | { type: 'setFolder'; sessionId: string; folder: string }
-  | { type: 'runParallel'; tasks: string[]; mode?: Session['mode'] }
+  | { type: 'runParallel'; tasks: string[]; mode?: Session['mode']; parentId?: string }
   | { type: 'selectSession'; id: string }
   | { type: 'deleteSession'; id: string }
   | { type: 'deleteSessions'; ids: string[] }
@@ -1753,7 +1756,8 @@ export class ChatController implements vscode.Disposable {
       // Everything is summarised (nothing kept verbatim). A chat too long or a summary that fails gets compact()'s
       // size-capped digest, one that times out or is too short to compact the deterministic digest here.
       const digest = () => basicSummary(s.messages, BASIC_KEEP_ASSISTANT, Math.floor(model.contextWindow * 0.4) * 4);
-      const res = await cm.compact(s.messages, provider, model, AbortSignal.timeout(180_000), 0, true).catch((e) => {
+      // The summary request is booked to the chat it summarises.
+      const res = await withUsageOwner(sessionUsageOwner(s), () => cm.compact(s.messages, provider, model, AbortSignal.timeout(180_000), 0, true)).catch((e) => {
         this.log.warn(`newtask: summary failed, handing off the digest instead (${e instanceof Error ? e.message : String(e)})`);
         return { summary: '' };
       });
@@ -2077,7 +2081,7 @@ export class ChatController implements vscode.Disposable {
       case 'runParallel': {
         const tasks = msg.tasks.map((t) => t.trim()).filter(Boolean);
         if (tasks.length) {
-          await this.runParallel(tasks, msg.mode ?? 'agent');
+          await this.runParallel(tasks, msg.mode ?? 'agent', msg.parentId);
         }
         return;
       }
@@ -2631,7 +2635,7 @@ export class ChatController implements vscode.Disposable {
           const snapshot = s.messages;
           const len = snapshot.length;
           // A server that stalls must not leave the chat stuck in "compacting": give up after 3 minutes, history unchanged.
-          const res = await cm.compact(s.messages, provider, model, AbortSignal.timeout(180_000), 4, false);
+          const res = await withUsageOwner(sessionUsageOwner(s), () => cm.compact(s.messages, provider, model, AbortSignal.timeout(180_000), 4, false));
           if (!this.store.get(s.id)) {
             return; // the chat was deleted meanwhile
           }
@@ -3893,6 +3897,18 @@ export class ChatController implements vscode.Disposable {
     return result;
   }
 
+  /** Copies a worker chat's usage into its parent's team total (`teamUsage`), so the parent shows what the team spent. */
+  rollUpTeamUsage(workerId: string): void {
+    const w = this.store.get(workerId);
+    const parent = w?.worker && w.parentId ? this.store.get(w.parentId) : undefined;
+    if (!w || !parent || !w.usage) {
+      return;
+    }
+    parent.teamUsage = { ...parent.teamUsage, [w.id]: cloneUsage(w.usage)! };
+    this.store.save(parent);
+    this.broadcast(this.sessionMsg(parent));
+  }
+
   /** Start a new session for an externally supplied prompt (CLI / URI handler). */
   async runPrompt(prompt: string, mode: Session['mode'] = 'agent', attachments: string[] = []): Promise<string> {
     const s = this.createSession(mode);
@@ -3902,21 +3918,30 @@ export class ChatController implements vscode.Disposable {
     return s.id;
   }
 
-  /** Launch several independent agent sessions at once (one per task) and return their ids. */
-  async runParallel(tasks: string[], mode: Session['mode'] = 'agent'): Promise<string[]> {
+  /**
+   * Launch several independent agent sessions at once (one per task) and return their ids. Launched from a chat
+   * (`parentId`), the workers are tagged with it and their usage is rolled up into its team total.
+   */
+  async runParallel(tasks: string[], mode: Session['mode'] = 'agent', parentId?: string): Promise<string[]> {
     const ids: string[] = [];
     const groupId = `g_${Date.now().toString(36)}`;
+    const parent = parentId ? this.store.get(parentId) : undefined;
     for (const task of tasks) {
       const s = this.createSession(mode);
       s.title = task.slice(0, 60);
       s.isolated = true;
+      if (parent && parent.messages.length) {
+        s.parentId = parent.id;
+        s.parentTitle = parent.title;
+        s.worker = true;
+      }
       s.group = { id: groupId, kind: 'batch', prompt: tasks.length === 1 ? task : `${tasks.length} tasks: ${tasks.map((t) => t.slice(0, 30)).join(' · ')}`, size: tasks.length };
       this.store.save(s);
       ids.push(s.id);
     }
-    // Fire all runs without awaiting; each streams into its own session.
+    // Fire all runs without awaiting; each streams into its own session. A worker's usage joins its parent's team total.
     for (let i = 0; i < ids.length; i++) {
-      void this.send(ids[i], tasks[i]);
+      void this.send(ids[i], tasks[i]).finally(() => this.rollUpTeamUsage(ids[i]));
     }
     const first = this.store.get(ids[0]);
     if (first) {
@@ -4991,7 +5016,7 @@ export class ChatController implements vscode.Disposable {
             '- `/skill mode auto|ask|off` — how this chat uses skills · `/skill pin <name>` / `unpin` — load a skill into every request of this chat',
             '- `/agent <name> <task>` — delegate directly to a subagent · `/agent new <job>` — create a custom subagent',
             '- `/memory` — instruction files in force (CLAUDE.md, AGENTS.md…) and saved memory notes · `/permissions` — permission rules · `/hooks` — configured hooks',
-            '- `/context` — show context usage · `/board` — the shared task board (`.localpilot/board`) · `/keys` — keyboard shortcuts',
+            '- `/context` — show context usage · `/cost` (`/usage`) — tokens and cost of this chat · `/board` — the shared task board (`.localpilot/board`) · `/keys` — keyboard shortcuts',
             ...(custom.length ? ['', '**Custom commands** (`.claude/commands`, `.localpilot/commands`, Cline workflows, plugins)', ...custom.map((c) => `- \`${c.invoke}${c.argumentHint ? ` ${c.argumentHint}` : ''}\` — ${c.description || c.file}`)] : []),
           ].join('\n')
         );
@@ -5058,6 +5083,9 @@ export class ChatController implements vscode.Disposable {
         const parts = session.contextBreakdown ? formatBreakdown(session.contextBreakdown, window) : '';
         return say(`${contextReport(session, win, window)}${parts ? `\n\nWhat fills it (last request):\n${parts}` : '\n\nThe breakdown by part (system, rules, tools, history, files) appears after the next request.'}`);
       }
+      case 'cost':
+      case 'usage':
+        return say(chatCostReport(session));
       case 'clear':
         void this.handle({ type: 'clearSession', sessionId: session.id });
         return '';

@@ -266,6 +266,9 @@ export async function completeViaChat(provider: Pick<LLMProvider, 'chat'>, opts:
   for await (const ev of provider.chat({ model: opts.model, messages, maxTokens: opts.maxTokens ?? 128, temperature: opts.temperature ?? 0.1, stop: opts.stop, think: false, signal: opts.signal })) {
     if (ev.type === 'text') {
       text += ev.text;
+    } else if (ev.type === 'usage') {
+      const { type: _t, ...u } = ev;
+      opts.onUsage?.(u);
     }
   }
   return stripFences(text);

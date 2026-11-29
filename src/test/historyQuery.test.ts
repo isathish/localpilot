@@ -17,7 +17,7 @@ suite('Usage display', () => {
 
   test('input counts cached tokens; cost is kept only when priced', () => {
     const t = usageTotals(usage(100, 50, { cacheReadTokens: 900, cacheWriteTokens: 10 }));
-    assert.deepStrictEqual(t, { input: 1010, output: 50, total: 1060, costUsd: undefined, requests: 1 });
+    assert.deepStrictEqual(t, { input: 1010, output: 50, total: 1060, costUsd: undefined, requests: 1, unpriced: 0, estimated: 0 });
     assert.strictEqual(usagePills(usage(100, 50))?.cost, '');
     assert.strictEqual(usagePills(usage(1200, 50, { costUsd: 0.01234 }))?.tokens, '↑1.2k ↓50');
     assert.strictEqual(usagePills(undefined), undefined);

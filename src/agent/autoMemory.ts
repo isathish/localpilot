@@ -1,5 +1,6 @@
 import { scanText } from '../security/scan';
 import { ChatMessage, LLMProvider, Session, TodoItem } from '../types';
+import { MeterModel, meteredChat } from '../providers/metered';
 import { MemoryStore } from './memory';
 
 /**
@@ -69,8 +70,13 @@ const PROMPT = `You keep the long-term memory of a coding assistant for this pro
 Only durable facts confirmed by the task (a command that ran successfully, a fix that worked). Not the task itself, not what changed in this task, not guesses, never secrets.
 Reply with JSON only: {"notes":[{"name":"short-kebab-topic","content":"- fact\\n- fact","kind":"fact"}]}. Use "kind":"pitfall" for an error and what fixed it, "fact" otherwise. Reuse an existing note name when the topic matches. Usually the right answer is {"notes":[]}.`;
 
+/** The model a memory request is metered against: the full model when the caller has it (prices), else its ids. */
+function meterModel(o: { provider: Pick<LLMProvider, 'id'>; model: string; modelInfo?: MeterModel }): MeterModel {
+  return o.modelInfo ?? { modelId: o.model, providerId: o.provider.id };
+}
+
 export async function extractMemories(
-  o: { provider: LLMProvider; model: string; contextWindow: number; keepAlive?: string; signal?: AbortSignal },
+  o: { provider: LLMProvider; model: string; contextWindow: number; keepAlive?: string; signal?: AbortSignal; modelInfo?: MeterModel },
   digest: string,
   existing: string
 ): Promise<MemoryNoteDraft[]> {
@@ -79,7 +85,7 @@ export async function extractMemories(
     { role: 'user', content: `${existing ? `Existing notes:\n${existing.slice(0, 2000)}\n\n` : ''}Task:\n${digest}` },
   ];
   let out = '';
-  for await (const ev of o.provider.chat({ model: o.model, messages, temperature: 0, think: false, maxTokens: 400, contextWindow: o.contextWindow, keepAlive: o.keepAlive, signal: o.signal })) {
+  for await (const ev of meteredChat(o.provider, { model: o.model, messages, temperature: 0, think: false, maxTokens: 400, contextWindow: o.contextWindow, keepAlive: o.keepAlive, signal: o.signal }, { purpose: 'memory', model: meterModel(o) })) {
     if (ev.type === 'text') {
       out += ev.text;
     }
@@ -128,6 +134,8 @@ export interface AfterTurn {
   session: Session;
   provider: LLMProvider;
   model: string;
+  /** The model's prices and whether it is a cloud model, for metering the summary request. */
+  modelInfo?: MeterModel;
   contextWindow: number;
   keepAlive?: string;
   signal: AbortSignal;
@@ -166,7 +174,7 @@ export async function summarizeConversation(o: Omit<AfterTurn, 'session' | 'comp
     return '';
   }
   let out = '';
-  for await (const ev of o.provider.chat({ model: o.model, messages: [{ role: 'system', content: SUMMARY_PROMPT }, { role: 'user', content: digest }], temperature: 0, think: false, maxTokens: 500, contextWindow: o.contextWindow, keepAlive: o.keepAlive, signal: o.signal })) {
+  for await (const ev of meteredChat(o.provider, { model: o.model, messages: [{ role: 'system', content: SUMMARY_PROMPT }, { role: 'user', content: digest }], temperature: 0, think: false, maxTokens: 500, contextWindow: o.contextWindow, keepAlive: o.keepAlive, signal: o.signal }, { purpose: 'memory', model: meterModel(o) })) {
     if (ev.type === 'text') {
       out += ev.text;
     }

@@ -49,8 +49,8 @@ export async function getJson<T>(url: string, headers: Record<string, string>, s
   return (await res.json()) as T;
 }
 
-/** Yields each newline-delimited line of a streaming response body. */
-export async function* streamLines(url: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal): AsyncGenerator<string> {
+/** Yields each newline-delimited line of a streaming response body. `onHeaders` sees a successful response's headers (rate limits). */
+export async function* streamLines(url: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal, onHeaders?: (h: Headers) => void): AsyncGenerator<string> {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
@@ -59,6 +59,11 @@ export async function* streamLines(url: string, body: unknown, headers: Record<s
   });
   if (!res.ok || !res.body) {
     throw new HttpError(res.status, await res.text().catch(() => ''), url, res.headers);
+  }
+  try {
+    onHeaders?.(res.headers);
+  } catch {
+    // a header reader never breaks the stream
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -88,8 +93,8 @@ export async function* streamLines(url: string, body: unknown, headers: Record<s
 }
 
 /** Yields parsed JSON payloads from a Server-Sent-Events stream (`data: {...}` lines). */
-export async function* streamSse<T>(url: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal): AsyncGenerator<T> {
-  for await (const line of streamLines(url, body, headers, signal)) {
+export async function* streamSse<T>(url: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal, onHeaders?: (h: Headers) => void): AsyncGenerator<T> {
+  for await (const line of streamLines(url, body, headers, signal, onHeaders)) {
     if (!line.startsWith('data:')) {
       continue;
     }

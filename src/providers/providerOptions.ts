@@ -69,14 +69,20 @@ export function applyModelOverrides(models: ModelInfo[], overrides: ProviderConf
     }
     const input = price(o.inputPrice);
     const output = price(o.outputPrice);
+    const cacheRead = price(o.cacheReadPrice);
+    const cacheWrite = price(o.cacheWritePrice);
     if (input !== undefined || output !== undefined) {
       const base = out.pricing;
       const i = input ?? base?.input;
       const p = output ?? base?.output;
-      // A half-known price would make every cost estimate wrong: both sides are needed.
+      // A half-known price would make every cost estimate wrong: both sides are needed. The bundled cache prices and
+      // long-context tiers belong to the bundled base price, so they go unless overridden too (cache reads then cost
+      // the input price, writes 1.25 × it).
       if (i !== undefined && p !== undefined) {
-        out.pricing = { ...base, input: i, output: p };
+        out.pricing = { input: i, output: p, ...(cacheRead !== undefined ? { cacheRead } : {}), ...(cacheWrite !== undefined ? { cacheWrite } : {}) };
       }
+    } else if (out.pricing && (cacheRead !== undefined || cacheWrite !== undefined)) {
+      out.pricing = { ...out.pricing, ...(cacheRead !== undefined ? { cacheRead } : {}), ...(cacheWrite !== undefined ? { cacheWrite } : {}) };
     }
     if (typeof o.temperature === 'number' && Number.isFinite(o.temperature) && o.temperature >= 0) {
       out.temperature = Math.min(2, o.temperature);
@@ -160,6 +166,12 @@ export function cleanModelOverrides(raw: unknown): Record<string, ModelOverride>
     }
     if (price(v.outputPrice) !== undefined) {
       o.outputPrice = price(v.outputPrice);
+    }
+    if (price(v.cacheReadPrice) !== undefined) {
+      o.cacheReadPrice = price(v.cacheReadPrice);
+    }
+    if (price(v.cacheWritePrice) !== undefined) {
+      o.cacheWritePrice = price(v.cacheWritePrice);
     }
     if (typeof v.temperature === 'number' && v.temperature >= 0 && v.temperature <= 2) {
       o.temperature = v.temperature;

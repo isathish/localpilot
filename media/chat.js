@@ -149,7 +149,7 @@
   // Built-in slash commands by group: [command, description, group]. A trailing space means the command takes an argument;
   // the rest run as soon as they are picked. /smol (same as /compact) still works when typed.
   const SLASH = [
-    ['/clear', 'Clear this chat', 'Chat'], ['/compact', 'Summarise older messages', 'Chat'], ['/newtask ', 'Continue in a new chat that starts from a summary of this one', 'Chat'], ['/context', 'Context usage', 'Chat'],
+    ['/clear', 'Clear this chat', 'Chat'], ['/compact', 'Summarise older messages', 'Chat'], ['/newtask ', 'Continue in a new chat that starts from a summary of this one', 'Chat'], ['/context', 'Context usage', 'Chat'], ['/cost', 'Tokens and cost of this chat: per model, cache, subagents (alias /usage)', 'Chat'],
     ['/mode auto', 'Auto: each message picks its mode', 'Chat'], ['/mode ask', 'Ask mode', 'Chat'], ['/mode agent', 'Agent mode', 'Chat'], ['/mode plan', 'Plan mode', 'Chat'], ['/mode debug', 'Debug mode', 'Chat'], ['/mode multitask', 'Multitask mode', 'Chat'], ['/model ', 'Switch model for this chat', 'Chat'],
     ['/mode architect', 'Architect: design the change first (Plan)', 'More modes'], ['/mode review', 'Review: findings by severity (Ask)', 'More modes'], ['/mode test', 'Test: write and run tests (Agent)', 'More modes'], ['/mode refactor', 'Refactor: same behaviour, better structure (Agent)', 'More modes'], ['/mode explain', 'Explain: walk through code (Ask)', 'More modes'], ['/mode terminal', 'Terminal: shell tasks, commands shown first (Agent)', 'More modes'], ['/mode project', 'Project: overview, build and test (Ask)', 'More modes'],
     ['/deep-planning ', 'Investigate, ask, then write implementation_plan.md', 'Plan & delegate'], ['/team ', 'Split a task for background workers and the shared board', 'Plan & delegate'], ['/agent ', 'Delegate to a subagent', 'Plan & delegate'], ['/agent new ', 'Create a custom subagent', 'Plan & delegate'],
@@ -1557,6 +1557,13 @@
     // Kept from its draft after a crash or a closed laptop: the generation stopped part way.
     if (mt.partial) { info.unshift(`<span class="partial-tag" title="LocalPilot closed while this answer was being written; this is the text written so far">${I.pause}Partial answer</span>`); }
     if (speed) { info.push(`<span class="spd" title="${speed}">${Math.round(mt.outputTokens / (mt.genMs / 1000))} tok/s</span>`); }
+    // What this turn spent (its requests, subagents and side requests included); dropped first when the footer is narrow.
+    const tu = mt.usage;
+    if (tu && tu.requests) {
+      const ap = tu.estimated ? '~' : ''; const c = costText({ costUsd: tu.costUsd, unpriced: tu.unpriced, estimated: tu.estimated });
+      const tip = `This turn: ${ap}${tu.in.toLocaleString()} tokens in${tu.cached ? ` (${tu.cached.toLocaleString()} from cache)` : ''} · ${tu.out.toLocaleString()} out · ${tu.requests} request${tu.requests === 1 ? '' : 's'}${c ? ` · ${c}` : ''}${tu.estimated ? '\n~ some requests reported no usage: estimated' : ''}`;
+      info.push(`<span class="tuse" title="${esc(tip)}">${ap}${fmtTok(tu.in)}↑ ${fmtTok(tu.out)}↓${c ? ` · ${esc(c)}` : ''}</span>`);
+    }
     const trace = mt.traceId ? `<button data-act="trace" title="Trace: this run's model calls, tool calls, retries, fallbacks and approvals in order, with durations" aria-label="Show run trace">${I.trace}</button>` : '';
     const f = el('div', 'afoot', `<span class="info">${info.join('<i>·</i>')}</span><span class="acts" role="group" aria-label="Answer actions"><button data-act="copy" title="Copy response" aria-label="Copy response">${I.copy}</button>${long ? `<button data-act="doc" title="Open as document in the Markdown reader" aria-label="Open as document">${I.open}</button>` : ''}${trace}${mt.id ? `<button data-act="msgmore" title="More: continue or duplicate from here, compare answers" aria-label="More answer actions" aria-haspopup="listbox">${I.more}</button>` : ''}</span>`);
     if (mt.id) { f.dataset.mid = mt.id; }
@@ -3126,7 +3133,8 @@
       }
       case 'waiting': showWait(live, sid, e.payload || {}); break;
       case 'route': routeNote(live, sid, e.payload || {}); break;
-      case 'error': { clearWait(live); if (live.retryRow) { live.retryRow.className = 'note retry failed'; live.retryRow.querySelector('.ico').innerHTML = I.warn; live.retryRow = null; } rotateBody(live); live.failed = true; setPhase(live, e.payload && e.payload.kind === 'mistake_limit' ? 'Stopped' : 'Failed'); const box = errorBox(e.payload); errorActions(box, sid); enter(box); live.root.insertBefore(box, live.body); foldRecCards(live.root); break; }
+      case 'budget': { const p = e.payload || {}; if (p.childId) { break; } rotateBody(live); const n = el('div', `note budget${p.level === 'stop' ? ' failed' : ''}`, `<span class="ico">${I.warn}</span><span>${esc(String(p.message || ''))}</span>`); n.setAttribute('role', 'status'); live.root.insertBefore(n, live.body); break; }
+      case 'error': { clearWait(live); if (live.retryRow) { live.retryRow.className = 'note retry failed'; live.retryRow.querySelector('.ico').innerHTML = I.warn; live.retryRow = null; } rotateBody(live); live.failed = true; setPhase(live, e.payload && (e.payload.kind === 'mistake_limit' || e.payload.kind === 'budget') ? 'Stopped' : 'Failed'); const box = errorBox(e.payload); errorActions(box, sid); enter(box); live.root.insertBefore(box, live.body); foldRecCards(live.root); break; }
       case 'recovery': onRecovery(live, sid, e.payload, visible); for (const n of live.root.querySelectorAll('.step.has-tests')) { syncHealLink(n); } break;
       case 'turn_end': noteStatus(sid, 'Finishing…'); recTurnEnd(live, sid, e.payload, visible); if (e.payload && typeof e.payload.durationMs === 'number') { live.durationMs = e.payload.durationMs; } if (visible && e.payload && typeof e.payload.contextTokens === 'number') { state.session.contextTokens = e.payload.contextTokens; updateCtx(); } break;
     }
@@ -3228,25 +3236,41 @@
   }
   /** Compact decimal token count, as providers quote windows: 950, 12.3k, 32.8k, 400k, 1M. */
   function fmtTok(n) { const v = Number(n) > 0 ? Number(n) : 0; return v >= 1e6 ? `${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1).replace(/\.0$/, '')}M` : v >= 1e5 ? `${Math.round(v / 1e3)}k` : v >= 1e3 ? `${(v / 1e3).toFixed(1).replace(/\.0$/, '')}k` : String(Math.round(v)); }
-  function fmtUsd(v) { return v > 0 && v < 0.0001 ? '<$0.0001' : `$${v >= 1 ? v.toFixed(2) : v.toFixed(4)}`; }
+  // Mirrors of src/providers/pricing.ts (formatUsd, costLabel): one way to write a cost everywhere.
+  function fmtUsd(v, short) { if (short) { return v > 0 && v < 0.005 ? '<$0.01' : `$${v.toFixed(2)}`; } return v > 0 && v < 0.0001 ? '<$0.0001' : `$${v >= 1 ? v.toFixed(2) : v.toFixed(4)}`; }
+  /** `$0.0123`, `~$0.0123` (some tokens estimated), `≥ $0.0123 · 2 unpriced` (cloud requests without a price), `price unknown`; '' for local only. */
+  function costText(u, short) { if (!u) { return ''; } const n = u.unpriced || 0; if (typeof u.costUsd !== 'number') { return n ? 'price unknown' : ''; } const v = `${u.estimated ? '~' : ''}${fmtUsd(u.costUsd, short)}`; return n ? `≥ ${v} · ${n} unpriced` : v; }
+  /** The share of the provider's quota left (rate-limit headers), 0–100, or null. */
+  function quotaPct(r) { if (!r) { return null; } const s = []; if (r.remainingRequests !== undefined && r.limitRequests) { s.push(r.remainingRequests / r.limitRequests * 100); } if (r.remainingTokens !== undefined && r.limitTokens) { s.push(r.remainingTokens / r.limitTokens * 100); } return s.length ? Math.max(0, Math.min(100, Math.round(Math.min(...s)))) : null; }
+  /** The team total of the worker chats a chat started (their usage, summed). */
+  function teamUsage(s) { const t = s && s.teamUsage; if (!t) { return null; } const all = Object.values(t).filter((u) => u && u.requests); if (!all.length) { return null; } const sum = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, requests: 0, unpriced: 0, estimated: 0, workers: all.length }; for (const u of all) { for (const k of ['promptTokens', 'completionTokens', 'cacheReadTokens', 'cacheWriteTokens', 'requests', 'unpriced', 'estimated']) { sum[k] += u[k] || 0; } if (typeof u.costUsd === 'number') { sum.costUsd = (sum.costUsd || 0) + u.costUsd; } } return sum; }
   function fmtBytes(b) { const v = Number(b) || 0; return v >= 1048576 ? `${(v / 1048576).toFixed(1)} MB` : v >= 1024 ? `${Math.round(v / 1024)} KB` : `${v} B`; }
   /** Tokens and cost of the open chat: its list row is refreshed while it runs, the loaded session only when it opens. */
   function chatUsage() { const s = state.session; if (!s) { return null; } const row = state.sessions.find((x) => x.id === s.id); return (row && row.usage) || s.usage || null; }
   /** Input counts cached tokens too (what the model read); the cost only exists for priced cloud models. */
-  function usageParts(u) { if (!u || !u.requests) { return null; } const input = (u.promptTokens || 0) + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0); return { input, output: u.completionTokens || 0, cost: typeof u.costUsd === 'number' ? u.costUsd : undefined }; }
+  function usageParts(u) { if (!u || !u.requests) { return null; } const input = (u.promptTokens || 0) + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0); return { input, output: u.completionTokens || 0, cost: typeof u.costUsd === 'number' ? u.costUsd : undefined, costLabel: costText(u), approx: u.estimated ? '~' : '' }; }
   function usageModelIsLocal(u) { const m = u && u.provider && u.model ? state.models.find((x) => x.id === `${u.provider}/${u.model}`) : currentModel(); return !!m && !m.remote; }
   function usageText(u) {
     const p = usageParts(u); if (!p) { return ''; }
     const cache = u.cacheReadTokens || u.cacheWriteTokens ? ` (cache read ${fmtTok(u.cacheReadTokens)} · write ${fmtTok(u.cacheWriteTokens)})` : '';
-    const sub = u.subagentTokens && u.subagentTokens.requests ? `\nSubagents: ↑${fmtTok(u.subagentTokens.promptTokens)} ↓${fmtTok(u.subagentTokens.completionTokens)} in ${u.subagentTokens.requests} request${u.subagentTokens.requests === 1 ? '' : 's'}` : '';
-    const cost = p.cost !== undefined ? ` · ${fmtUsd(p.cost)}` : usageModelIsLocal(u) ? ' · local · free' : '';
-    return `This chat: ↑${fmtTok(p.input)} in${cache} ↓${fmtTok(p.output)} out · ${u.requests} request${u.requests === 1 ? '' : 's'}${cost}${sub}`;
+    // Subagent ↑ counts their cached input too, like the chat's ↑ above it.
+    const st = u.subagentTokens; const stIn = st ? (st.promptTokens || 0) + (st.cacheReadTokens || 0) + (st.cacheWriteTokens || 0) : 0;
+    const sub = st && st.requests ? `\nSubagents (included): ↑${fmtTok(stIn)} ↓${fmtTok(st.completionTokens)} in ${st.requests} request${st.requests === 1 ? '' : 's'}${costText(st) ? ` · ${costText(st)}` : ''}` : '';
+    const c = costText(u);
+    const cost = c ? ` · ${c}` : usageModelIsLocal(u) ? ' · local · free' : '';
+    const src = typeof u.costUsd === 'number' ? `\nCost ${u.providerCosted && u.providerCosted >= u.requests - (u.unpriced || 0) ? 'reported by the provider' : u.providerCosted ? 'reported by the provider or estimated from list prices' : 'estimated from list prices'}${u.unpriced ? `; ${u.unpriced} cloud request${u.unpriced === 1 ? '' : 's'} without a known price not included` : ''}` : u.unpriced ? '\nPrice unknown: this cloud model has no price in LocalPilot (set inputPrice/outputPrice in the provider\'s modelOverrides)' : '';
+    const est = u.estimated ? `\n~ ${u.estimated} request${u.estimated === 1 ? '' : 's'} reported no usage: tokens estimated` : '';
+    const q = quotaPct(u.rateLimit); const quota = q !== null ? `\n${q}% of quota left${u.rateLimit.provider ? ` at ${u.rateLimit.provider}` : ''}` : '';
+    const own = state.session && chatUsage() === u ? state.session : null;
+    const team = own ? teamUsage(state.sessions.find((x) => x.id === own.id) || own) : null;
+    const tm = team ? `\nTeam (${team.workers} worker chat${team.workers === 1 ? '' : 's'}, not included): ↑${fmtTok(team.promptTokens + team.cacheReadTokens + team.cacheWriteTokens)} ↓${fmtTok(team.completionTokens)}${costText(team) ? ` · ${costText(team)}` : ''}` : '';
+    return `This chat: ${p.approx}↑${fmtTok(p.input)} in${cache} ↓${fmtTok(p.output)} out · ${u.requests} request${u.requests === 1 ? '' : 's'}${cost}${src}${est}${sub}${quota}${tm}\n/cost shows the breakdown by model`;
   }
   function updateUsage() {
     const u = chatUsage(); const p = usageParts(u);
     els.usage.classList.toggle('hidden', !p); if (!p) { return; }
-    els.usage.querySelector('.tok').textContent = `↑${fmtTok(p.input)} ↓${fmtTok(p.output)}`;
-    const cost = els.usage.querySelector('.cost'); cost.textContent = p.cost !== undefined ? fmtUsd(p.cost) : ''; cost.classList.toggle('hidden', p.cost === undefined);
+    els.usage.querySelector('.tok').textContent = `${p.approx}↑${fmtTok(p.input)} ↓${fmtTok(p.output)}`;
+    const cost = els.usage.querySelector('.cost'); cost.textContent = p.costLabel; cost.classList.toggle('hidden', !p.costLabel);
     els.usage.title = usageText(u);
   }
   // The window a model is actually given: the Context window setting capped by the model (0 = the model's maximum).
@@ -4266,7 +4290,7 @@
     function go() {
       const v = values();
       if (kind === 'bestof') { const models = pickedModels(); if (models.length < 2 || !v.length) { return; } post({ type: 'runBestOfN', prompt: v[0], models, mode }); closeMenu(); if (seeded.length) { els.input.value = ''; autoGrow(); updateSendEnabled(); } toast(`Started ${models.length} agents on the same task`); return; }
-      if (!v.length) { return; } post({ type: 'runParallel', tasks: v, mode }); closeMenu(); if (seeded.length) { els.input.value = ''; autoGrow(); updateSendEnabled(); } toast(`Started ${v.length} agent${v.length === 1 ? '' : 's'}`);
+      if (!v.length) { return; } post({ type: 'runParallel', tasks: v, mode, parentId: state.session ? state.session.id : undefined }); closeMenu(); if (seeded.length) { els.input.value = ''; autoGrow(); updateSendEnabled(); } toast(`Started ${v.length} agent${v.length === 1 ? '' : 's'}`);
     }
     function setKind(k) {
       kind = k;
@@ -6040,17 +6064,19 @@
     const wt = s.worktree; const cwd = taskCwd.get(s.id) || '';
     // While the agent works the head says where it is (Running / Waiting for you / Paused), in the strip's words.
     const kind = state.running.has(s.id) ? agentKind(s.id) : '';
-    const sig = JSON.stringify([s.id, prompt, collapsed, open, p, local, wt && wt.path, cwd, bytes, s.title, kind]);
+    const sig = JSON.stringify([s.id, prompt, collapsed, open, p, local, wt && wt.path, cwd, bytes, s.title, kind, row && row.teamUsage]);
     if (sig === taskHead.__sig) { return; }
     taskHead.__sig = sig;
     const where = wt
       ? `<span class="badge iso" title="Isolated worktree: ${esc(wt.path)}${wt.base ? `\nStarted from ${esc(String(wt.base).slice(0, 10))}` : ''}">${I.git}<span>isolated: ${esc(leaf(wt.path))}</span></span>`
       : cwd ? `<span class="badge" title="Working folder: ${esc(cwd)}">${I.folder}<span>${esc(leaf(cwd))}</span></span>` : '';
-    const tok = p ? `<span class="pill" title="${esc(usageText(u))}">↑${fmtTok(p.input)} ↓${fmtTok(p.output)}</span>` : '';
-    const cost = p && p.cost !== undefined && !local ? `<span class="pill cost" title="Cost reported by the provider">${fmtUsd(p.cost)}</span>` : '';
+    const tok = p ? `<span class="pill" title="${esc(usageText(u))}">${p.approx}↑${fmtTok(p.input)} ↓${fmtTok(p.output)}</span>` : '';
+    const cost = p && p.costLabel && !(local && p.cost === undefined) ? `<span class="pill cost" title="${esc(typeof u.costUsd === 'number' ? (u.providerCosted ? 'Cost reported by the provider' : 'Cost estimated from list prices') + (u.unpriced ? ` — ${u.unpriced} request${u.unpriced === 1 ? '' : 's'} without a known price not included` : '') : 'This cloud model has no known price')}">${esc(p.costLabel)}</span>` : '';
+    const team = teamUsage(row || s);
+    const teamPill = team ? `<span class="pill" title="${esc(`Team total of ${team.workers} worker chat${team.workers === 1 ? '' : 's'} started from this chat (not in this chat's own total): ${team.requests} requests`)}">team ↑${fmtTok(team.promptTokens + team.cacheReadTokens + team.cacheWriteTokens)} ↓${fmtTok(team.completionTokens)}${costText(team, true) ? ` · ${esc(costText(team, true))}` : ''}</span>` : '';
     taskHead.className = `taskhead${collapsed ? ' collapsed' : ''}${taskHead.classList.contains('away') ? ' away' : ''}`;
     taskHead.innerHTML = `<div class="th-row"><button class="th-toggle" aria-expanded="${!collapsed}" title="${collapsed ? 'Show the task' : 'Fold the task away'}"><span class="chev">${I.chev}</span><span class="th-k">Task</span></button>${kind ? agentSt(kind) : ''}`
-      + `<span class="th-line"${collapsed ? ` title="${esc(prompt.slice(0, 400))}"` : ''}>${collapsed ? esc(prompt.split('\n')[0]) : ''}</span>${collapsed && !wt ? '' : where}${tok}${cost}`
+      + `<span class="th-line"${collapsed ? ` title="${esc(prompt.slice(0, 400))}"` : ''}>${collapsed ? esc(prompt.split('\n')[0]) : ''}</span>${collapsed && !wt ? '' : where}${tok}${cost}${teamPill}`
       + `<button class="ib" data-th="copy" title="Copy the task" aria-label="Copy the task">${I.copy}</button>`
       + `<button class="ib" data-th="delete" title="Delete this chat${bytes ? ` (${fmtBytes(bytes)} on disk)` : ''}" aria-label="Delete this chat${bytes ? `, ${fmtBytes(bytes)} on disk` : ''}">${I.trash}</button></div>`
       + (collapsed ? '' : `<div class="th-text${open ? ' open' : ''}" tabindex="0" role="button" aria-expanded="${open}">${inline(prompt).replace(/\n/g, '<br>')}</div>`);

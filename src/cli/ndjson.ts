@@ -4,7 +4,7 @@ import { CompletionContract } from '../agent/healing/types';
 /** Agent events written by `--json` one-shot runs; the rest (approval plumbing, UI refreshes) stay internal. */
 export const NDJSON_EVENTS = new Set(['assistant_delta', 'thinking_delta', 'tool_start', 'tool_end', 'tool_progress', 'status', 'compaction', 'subagent_start', 'subagent_end', 'hook', 'nudge', 'recovery', 'error']);
 
-export type FinishReason = 'completed' | 'max_steps' | 'mistake_limit' | 'error' | 'aborted' | 'timeout' | 'incomplete' | 'blocked';
+export type FinishReason = 'completed' | 'max_steps' | 'mistake_limit' | 'error' | 'aborted' | 'timeout' | 'incomplete' | 'blocked' | 'budget';
 
 export interface RunResult {
   finishReason: FinishReason;

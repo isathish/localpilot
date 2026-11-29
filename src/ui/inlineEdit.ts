@@ -6,19 +6,21 @@ import { getConfig } from '../config';
 import { effectiveContextWindow } from '../context/contextManager';
 import { WorkspaceContext } from '../context/workspaceContext';
 import { ProviderRegistry } from '../providers/registry';
-import { ChatMessage } from '../types';
+import { ChatMessage, UsagePurpose } from '../types';
+import { meteredChat, UsageOwner } from '../providers/metered';
 import { expandAroundLine } from './addToChat';
 
 /** One-shot model call without tools; streams text into `onDelta`. */
 export async function quickPrompt(
   providers: ProviderRegistry,
   messages: ChatMessage[],
-  opts: { modelRef?: string; signal?: AbortSignal; onDelta?: (t: string) => void; onFinish?: (reason?: string) => void; maxTokens?: number; temperature?: number } = {}
+  opts: { modelRef?: string; signal?: AbortSignal; onDelta?: (t: string) => void; onFinish?: (reason?: string) => void; maxTokens?: number; temperature?: number; purpose?: UsagePurpose; owner?: UsageOwner } = {}
 ): Promise<string> {
   const { provider, model } = await providers.resolve(opts.modelRef);
   const cfg = getConfig();
   let out = '';
-  for await (const ev of provider.chat({
+  // Metered: booked to the chat in scope (or `owner`) and recorded as an `inline-edit` (or `purpose`) model call.
+  for await (const ev of meteredChat(provider, {
     model: model.modelId,
     messages,
     temperature: opts.temperature ?? 0.1,
@@ -28,7 +30,7 @@ export async function quickPrompt(
     contextWindow: effectiveContextWindow(model, cfg.contextWindow),
     keepAlive: cfg.keepAlive || undefined,
     signal: opts.signal,
-  })) {
+  }, { purpose: opts.purpose ?? 'inline-edit', model, owner: opts.owner })) {
     if (ev.type === 'text') {
       out += ev.text;
       opts.onDelta?.(ev.text);

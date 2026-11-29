@@ -2,6 +2,7 @@ import { ChatMessage, CompactionDetails, LLMProvider, ModelInfo, ToolDefinition 
 import { BASIC_KEEP_ASSISTANT, basicSummary } from './basicCompaction';
 import { estimateMessagesTokens, estimateMessageTokens, estimateTokens, estimateToolsTokens } from './tokenizer';
 import { toolResultCache, ToolResultCache } from './toolResultCache';
+import { meteredChat, setPromptScale } from '../providers/metered';
 
 export interface ContextBudget {
   contextWindow: number;
@@ -119,6 +120,8 @@ export class TokenCalibration {
 
 /** Shared by every run, so what one chat learns about a model's tokenizer applies to the next. */
 export const tokenCalibration = new TokenCalibration();
+// Side calls without a server count are estimated with the same per-model calibration.
+setPromptScale((id) => tokenCalibration.scale(id));
 
 /** Below this a local model cannot hold the system prompt and tool schemas, so a smaller request is never useful. */
 export const MIN_CONTEXT_WINDOW = 4096;
@@ -449,7 +452,8 @@ Preserve exact file paths, identifiers, commands, error messages and numbers. Do
     // A server that accepts the request and then hangs must not leave the run on "Compacting…": after 4 minutes the
     // summary is abandoned and compact() falls back to truncation (or, when asked by the user, reports the failure).
     const limited = signal ? AbortSignal.any([signal, AbortSignal.timeout(240_000)]) : AbortSignal.timeout(240_000);
-    for await (const ev of provider.chat({ model: model.modelId, messages, temperature: 0, think: false, maxTokens: 1500, contextWindow: model.contextWindow, keepAlive: this.opts.keepAlive, signal: limited })) {
+    // Metered: the summary request is booked to the chat it compacts (the run's usage owner) as `compaction`.
+    for await (const ev of meteredChat(provider, { model: model.modelId, messages, temperature: 0, think: false, maxTokens: 1500, contextWindow: model.contextWindow, keepAlive: this.opts.keepAlive, signal: limited }, { purpose: 'compaction', model })) {
       if (ev.type === 'text') {
         out += ev.text;
       }

@@ -217,6 +217,8 @@ In the chat, `/scan` runs the same scan and fixes what is safe to fix: it upgrad
 | `--trust-workspace` | Use providers, MCP servers, approvals, hooks and `.localpilot/checks.json` from the workspace |
 | `--timeout <s>` | Stop the run after this long (`90`, `90s`, `5m`). One-shot runs only |
 | `--retries <n>` | Stop after `n` failed steps in a row (overrides `localpilot.maxConsecutiveMistakes`) |
+| `--max-budget-usd <n>` | Stop the run once its model requests cost `$n` (subagents and side requests included; only priced requests count). A warning goes to stderr at 80%; the run ends with exit code `6`. Overrides `localpilot.budget.maxCostUsdPerRun` |
+| `--max-tokens <n>` | Stop the run once it used `n` tokens (input, cached input and output). Warns at 80%, exits with `6`. Overrides `localpilot.budget.maxTokensPerRun` |
 | `--yolo` | For CI: `--yes`, only `read_file`, `edit_file`, `apply_patch`, `write_file`, `run_command`, `grep_search`, `file_search` and `list_dir`, `--retries 3` unless given, and no MCP servers unless `--mcp`. One-shot runs only: without a task it exits with a usage error |
 | `-s`, `--system <text\|@file>` | Add text (or a file's contents) to the system prompt. With `--system-replace` (one-shot runs only) it replaces LocalPilot's persona |
 | `-P`, `--provider <id>` | Use this provider for the run: a configured one, or a preset (`openai`, `groq`…) added for this run only. Without `-m`, its default model or first model |
@@ -229,7 +231,7 @@ In the chat, `/scan` runs the same scan and fixes what is safe to fix: it upgrad
 | `--settings`, `--setup` | Open LocalPilot Settings or the setup wizard in VS Code |
 | `-h`, `--help`; `-V`, `--version` | Help, version |
 
-One-shot runs exit with `0` when the run finished (verified or not), `1` when it ended with an error (no model reachable, the server failed), `3` when it stopped at the consecutive-mistake limit, `4` when the task is incomplete (checks still failing after the self-healing budget, or not verified with `--require-verified`), `5` when it is blocked and needs you (an approval, credentials, a git conflict or a security decision), `124` on `--timeout` and `130` when stopped with Ctrl+C. Usage errors exit with `2`. With `--json`, `finishReason` is `incomplete` or `blocked` in those cases.
+One-shot runs exit with `0` when the run finished (verified or not), `1` when it ended with an error (no model reachable, the server failed), `3` when it stopped at the consecutive-mistake limit, `4` when the task is incomplete (checks still failing after the self-healing budget, or not verified with `--require-verified`), `5` when it is blocked and needs you (an approval, credentials, a git conflict or a security decision), `6` when it reached a spending limit (`--max-budget-usd`, `--max-tokens` or `localpilot.budget.*`), `124` on `--timeout` and `130` when stopped with Ctrl+C. Usage errors exit with `2`. With `--json`, `finishReason` is `incomplete`, `blocked` or `budget` in those cases.
 
 ### Self-healing in the CLI
 
@@ -298,6 +300,7 @@ Run `localpilot` with no task to start a session. These commands are available:
 | `/recovery [status\|history\|resume\|rollback]` | This session's self-healing state: the current phase, attempt N/M and failures (`status`, the default), past attempts with root causes (`history`), continue an interrupted or unfinished recovery (`resume`), or undo the fix attempts (`rollback`) |
 | `/compact` (`/smol`) | Summarise older messages to free context, as in the chat |
 | `/context`, `/memory` | Context use; the instruction files in force and the saved memory notes (the same text as in the chat) |
+| `/cost` (`/usage`) | Tokens and cost of this session: the total with cache reads and writes, the cost (a lower bound with the number of unpriced cloud requests when some had no price) and whether it is reported by the provider or estimated from list prices, a breakdown per model, subagents, side requests (compaction, reviews, memory), the team total of worker chats, the provider's quota left, and API time against the turns' wall time. The same report as `/cost` in the chat |
 | `/skills`, `/agents`, `/plugins` | List skills (with their files), subagents and plugins |
 | `/mcp [list]` | MCP servers with their state, tools, prompts and errors |
 | `/mcp enable\|disable\|restart <name> [--save]` | Switch a server on or off for this session, even one switched off in its configuration (`--save` writes it to its configuration), or restart it |
@@ -308,7 +311,7 @@ Run `localpilot` with no task to start a session. These commands are available:
 | `/<skill-name> <task>` | Run a task with that skill, like `/skill <name> <task>` |
 | `/deep-planning <task>` | Plan in Plan mode for one turn; the plan is saved as `implementation_plan.md` |
 
-A dim status line above each prompt shows the model, mode, context use, git branch with uncommitted lines (`main +3 −1`), auto-approve and the session's cost: `ollama/qwen3:8b · agent · ctx 34% · main +3 −1 · auto:off`. **Tab** completes `/commands` (built-ins, custom commands, skills, MCP prompts) and `@paths` in the workspace (fuzzy, like the chat's @ menu); an `@path` in a message attaches that file, or sends that image. **Shift+Tab** switches to the next mode. On exit the CLI prints the session id, message count, tokens, cost and the command to resume it.
+A dim status line above each prompt shows the model, mode, context use, git branch with uncommitted lines (`main +3 −1`), auto-approve and the session's cost: `ollama/qwen3:8b · agent · ctx 34% · main +3 −1 · auto:off` (with a cloud model, `… · $0.02`; `≥ $0.02 · 2 unpriced` when some requests were to a cloud model without a known price, `~$0.02` when some counts were estimated). **Tab** completes `/commands` (built-ins, custom commands, skills, MCP prompts) and `@paths` in the workspace (fuzzy, like the chat's @ menu); an `@path` in a message attaches that file, or sends that image. **Shift+Tab** switches to the next mode. On exit the CLI prints the session id, message count, tokens, cost and the command to resume it.
 
 Run control:
 

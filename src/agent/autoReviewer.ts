@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { getConfig } from '../config';
 import { effectiveContextWindow } from '../context/contextManager';
 import type { ProviderRegistry } from '../providers/registry';
+import { meteredChat } from '../providers/metered';
 
 export type ApprovalKind = 'terminal' | 'write' | 'delete' | 'network' | 'mcp';
 
@@ -119,7 +120,7 @@ export class AutoReviewer {
       const { provider, model } = await this.providers.route({ role: 'fast', modelRef: modelRef || undefined });
       const user = `User's request:\n${req.request.length > 2000 ? `…${req.request.slice(-2000)}` : req.request}\n\nAction (${req.kind}): ${req.title}\n${req.detail.slice(0, 3000)}`;
       let out = '';
-      for await (const ev of provider.chat({ model: model.modelId, messages: [{ role: 'system', content: REVIEW_PROMPT }, { role: 'user', content: user }], temperature: 0, think: false, maxTokens: 200, contextWindow: effectiveContextWindow(model, getConfig().contextWindow), keepAlive: getConfig().keepAlive || undefined, signal: abort.signal })) {
+      for await (const ev of meteredChat(provider, { model: model.modelId, messages: [{ role: 'system', content: REVIEW_PROMPT }, { role: 'user', content: user }], temperature: 0, think: false, maxTokens: 200, contextWindow: effectiveContextWindow(model, getConfig().contextWindow), keepAlive: getConfig().keepAlive || undefined, signal: abort.signal }, { purpose: 'reviewer', model })) {
         if (ev.type === 'text') {
           out += ev.text;
         }

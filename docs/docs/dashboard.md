@@ -17,7 +17,9 @@ Pick a range: **Today**, **7 days**, **30 days**, **90 days** or **All**. While 
 | Card | What it tells you |
 |------|-------------------|
 | **Agent runs** | Turns finished, stopped and failed, how many were subagents, and a per-day bar chart. |
-| **Tokens** | Prompt and completion tokens as reported by the server, the cost of priced cloud calls when there were any, plus the fastest model's **tok/s**. |
+| **Tokens** | Prompt and completion tokens of every model request (retried, stopped and failed requests included, as the chat counts them), plus the fastest model's **tok/s**. Requests the server reported no usage for are estimated. Side requests count too: compaction summaries, auto-mode reviews, memory notes, inline edits, inline completions and other extensions using LocalPilot's models. |
+| **Cost** | What priced cloud calls cost, estimated from list prices or reported by the provider. **Free** only when every call ran on a local model; cloud calls without a known price show **Price unknown**, or a lower bound (**≥ $x**, with the number of unpriced calls) when other calls were priced. |
+| **Prompt cache** | Share of the input read from the providers' prompt caches, with the tokens read and written, per day. |
 | **Model calls** | Requests made, retries (stalls, connection drops, empty replies) and hard errors. |
 | **Tool calls** | Tool executions and their failure rate. |
 | **Completions** | Inline-completion acceptance rate (accepted ÷ shown), requests and median latency. |
@@ -39,7 +41,7 @@ Charts follow the cards. They are hidden for a single-day range, where the count
 
 Tables follow the charts:
 
-- **Models:** calls, tokens in and out, cost (the provider's reported cost, or the bundled prices; a dash for local models, which are free), generation speed (**tok/s**), time to first token and whole-request time (median and 95th percentile), and errors.
+- **Models:** calls, tokens in and out, cost (the provider's reported cost, or the bundled list prices; a dash for local models, which are free; **unknown** for a cloud model without a price, **≥** when some of its calls had none), prompt-cache hit rate (hover for reads and writes), generation speed (**tok/s**, from the server's own generation time when it reports one, as Ollama does), time to first token and whole-request time (median and 95th percentile), and errors.
 - **Runs by mode:** Agent, Multitask, Debug, Ask and Plan, with outcomes, steps per run, duration and tool calls.
 - **Tools:** per tool, calls, failures, cached hits, duration and share of all calls.
 - **Provider health:** up or down, last error, uptime % and probe latency. LocalPilot checks providers whenever it discovers models: at start-up, on refresh, and every 30 s while the model picker is open.

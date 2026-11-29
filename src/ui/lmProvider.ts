@@ -4,6 +4,7 @@ import { effectiveContextWindow } from '../context/contextManager';
 import { estimateTokens } from '../context/tokenizer';
 import { ProviderRegistry } from '../providers/registry';
 import { ChatMessage, ModelInfo, ToolDefinition } from '../types';
+import { meteredChat } from '../providers/metered';
 
 /**
  * Exposes every discovered model (local, and cloud ones labelled as such) to VS Code's Language Model API, so they show up in the
@@ -71,7 +72,8 @@ export class LocalModelChatProvider implements vscode.LanguageModelChatProvider,
     const { out } = tokenBudget(info);
     const requested = options.modelOptions?.max_tokens as number | undefined;
     try {
-      const stream = provider.chat({
+      // Metered as `lm-api`: another extension's request through LocalPilot's models (no chat to book it to).
+      const stream = meteredChat(provider, {
         model: info.modelId,
         messages: messages.flatMap(convertMessage),
         tools: info.supportsTools ? tools : undefined,
@@ -81,7 +83,7 @@ export class LocalModelChatProvider implements vscode.LanguageModelChatProvider,
         temperature: options.modelOptions?.temperature as number | undefined,
         maxTokens: Math.min(requested ?? out, out),
         signal: abort.signal,
-      });
+      }, { purpose: 'lm-api', model: info, owner: null });
       for await (const ev of stream) {
         if (ev.type === 'text') {
           progress.report(new vscode.LanguageModelTextPart(ev.text));

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { Telemetry } from '../telemetry/telemetry';
 import { getConfig } from '../config';
 import { ProviderRegistry } from '../providers/registry';
+import { meteredComplete } from '../providers/metered';
 import { effectiveContextWindow } from '../context/contextManager';
 
 const CACHE_TTL_MS = 5 * 60_000;
@@ -115,7 +116,8 @@ export class InlineCompletionProvider implements vscode.InlineCompletionItemProv
           return;
         }
         const header = `// File: ${vscode.workspace.asRelativePath(document.uri)} (${document.languageId})\n`;
-        const raw = await provider.complete({
+        // Metered as `completion` (ghost text belongs to no chat).
+        const raw = await meteredComplete(provider, {
           model: model.modelId,
           prompt: header + prefix,
           suffix,
@@ -127,7 +129,7 @@ export class InlineCompletionProvider implements vscode.InlineCompletionItemProv
           // Same window (num_ctx) as chat and prewarm, so switching between chat and completions never reloads the model.
           contextWindow: effectiveContextWindow(model, getConfig().contextWindow),
           signal: abort.signal,
-        });
+        }, { purpose: 'completion', model, owner: null });
         completion = postProcess(raw, lineSuffix);
         this.remember(key, completion);
       } catch (e) {

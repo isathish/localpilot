@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { ChatController, LastRun } from './chatController';
 import { SessionSummary, SessionUsage } from '../types';
+import { costLabel } from '../providers/pricing';
 import { QueueTask, TaskQueue } from '../agent/taskQueue';
 
 /** Registered by the extension; opens a task's recovery report (`sessionId`, `interventionId?`). */
@@ -81,13 +82,16 @@ export function fmtAgo(ts: number, now = Date.now()): string {
   return `${Math.floor(d / 86400e3)}d ago`;
 }
 
-/** What the chat cost: dollars when the provider reported a price, else the tokens (local models are free). */
+/**
+ * What the chat cost: dollars when priced (`≥ $0.02 · 2 unpriced` when some cloud requests had no price, `price
+ * unknown` when none had), else the tokens (local models are free).
+ */
 export function fmtCost(u: SessionUsage | undefined): string {
   if (!u) {
     return '';
   }
-  if (u.costUsd && u.costUsd > 0) {
-    return u.costUsd < 0.01 ? '<$0.01' : `$${u.costUsd.toFixed(2)}`;
+  if ((u.costUsd && u.costUsd > 0) || u.unpriced) {
+    return costLabel({ costUsd: u.costUsd && u.costUsd > 0 ? u.costUsd : undefined, unpriced: u.unpriced, estimated: u.estimated }, true);
   }
   const t = (u.promptTokens || 0) + (u.completionTokens || 0) + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0);
   if (!t) {

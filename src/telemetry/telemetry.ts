@@ -28,7 +28,7 @@ export type TelemetryEvent =
   /** The user's own star rating from the rating card (kept on this machine like all telemetry). */
   | (Base & { type: 'rating'; stars: number })
   /** One model request (an attempt; retries record their own event). */
-  | (Base & { type: 'model'; sid: string; model: string; provider: string; mode: string; depth: number; promptTokens?: number; completionTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; /** Priced from the bundled model facts or reported by the provider; absent for local models. */ costUsd?: number; ttftMs?: number; durationMs: number; outcome: ModelOutcome; reason?: string })
+  | (Base & { type: 'model'; sid: string; model: string; provider: string; mode: string; depth: number; promptTokens?: number; completionTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; /** Priced from the bundled model facts or reported by the provider; absent for local models. */ costUsd?: number; ttftMs?: number; durationMs: number; outcome: ModelOutcome; reason?: string; /** Side calls: what the request was for (compaction, reviewer, memory, inline-edit, completion, lm-api). */ purpose?: string; /** A cloud model: without a cost the call's price is unknown (not free). */ remote?: boolean; /** The server reported no usage: the counts are estimates. */ estimated?: boolean; reasoningTokens?: number; /** Server-reported generation time (Ollama). */ genMs?: number })
   /** One tool execution. */
   | (Base & { type: 'tool'; sid: string; name: string; mode: string; durationMs: number; error: boolean; cached?: boolean })
   /** One agent turn (depth > 0 is a subagent). */
@@ -57,7 +57,7 @@ export type TelemetryEvent =
   /** A self-healing step. Only the category and the 16-hex signature hash are kept, never code, messages, paths or human keys. */
   | (Base & { type: 'recovery'; sid: string; action: RecoveryAction; category: RecoveryCategory; severity?: RecoverySeverity; signature?: string; attempt?: number; max?: number; durationMs?: number; outcome?: string; delegated?: boolean; depth?: number; /** Resource adjustments made before a retry (`context`, `timeout`, `model`…). */ adjust?: string[] });
 
-export type TaskAction = 'created' | 'completed' | 'aborted' | 'failed' | 'mistake_limit' | 'incomplete' | 'blocked' | 'completed_unverified';
+export type TaskAction = 'created' | 'completed' | 'aborted' | 'failed' | 'mistake_limit' | 'incomplete' | 'blocked' | 'completed_unverified' | 'budget';
 export type RecoveryAction = 'detected' | 'retry' | 'fix_attempt' | 'validated' | 'rolled_back' | 'recovered' | 'duplicate' | 'escalated' | 'blocked' | 'exhausted' | 'resumed' | 'memory_hit' | 'accept_risk';
 export type RecoveryCategory =
   | 'model_timeout' | 'model_unavailable' | 'model_overload' | 'model_output'
@@ -111,10 +111,13 @@ export interface DayPoint {
   costUsd: number;
   /** The day's spend split by provider id; only providers with priced calls appear. */
   costByProvider: Record<string, number>;
+  /** Input tokens served from / written to the providers' prompt caches that day (part of `promptTokens`). */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 export interface ActivitySummary {
-  tasks: { created: number; completed: number; aborted: number; failed: number; mistakeLimit: number; incomplete: number; blocked: number; /** `completed_unverified`: done, but a required check could not run. */ unverified: number };
+  tasks: { created: number; completed: number; aborted: number; failed: number; mistakeLimit: number; incomplete: number; blocked: number; /** `completed_unverified`: done, but a required check could not run. */ unverified: number; /** Stopped at a spending limit. */ budget?: number };
   edits: { accepted: number; rejected: number; acceptedAdded: number; acceptedRemoved: number; rejectedAdded: number; rejectedRemoved: number; acceptedFiles: number; rejectedFiles: number };
   hooks: { runs: number; ok: number; blocked: number; failed: number; timeout: number; duration: Percentiles; byEvent: { event: string; runs: number; failures: number }[] };
   mcp: { calls: number; errors: number; servers: { server: string; calls: number; errors: number; duration: Percentiles }[] };
@@ -160,6 +163,11 @@ export interface TelemetrySummary {
     completionTokens: number;
     /** US dollars spent on priced (cloud) model calls; 0 when every call ran locally. */
     costUsd: number;
+    /** Cloud model calls without a known price: `costUsd` is then a lower bound, and the period is not "free". */
+    unpricedCalls?: number;
+    /** Input tokens served from / written to prompt caches (part of `promptTokens`). */
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
     toolCalls: number;
     toolErrors: number;
     /** Read-only tool calls served from the per-turn cache. */
@@ -180,7 +188,7 @@ export interface TelemetrySummary {
   agents: { agent: string; runs: number; done: number; stopped: number; failed: number; duration: Percentiles; toolCalls: number }[];
   /** Model calls and spend per provider, most expensive first. `pricedCalls` counts calls that carried a price. */
   providers: { provider: string; calls: number; pricedCalls: number; costUsd: number }[];
-  models: { model: string; provider: string; calls: number; promptTokens: number; completionTokens: number; /** Absent when no call of this model had a price. */ costUsd?: number; tokPerSec: number; ttft: Percentiles; duration: Percentiles; errors: number; last: number }[];
+  models: { model: string; provider: string; calls: number; promptTokens: number; completionTokens: number; /** Absent when no call of this model had a price. */ costUsd?: number; /** A cloud model (its calls are not free even without a price). */ remote?: boolean; /** Calls of a cloud model without a price. */ unpricedCalls?: number; cacheReadTokens?: number; cacheWriteTokens?: number; /** Share of the input served from the prompt cache, 0–100. */ cacheHitRate?: number; tokPerSec: number; ttft: Percentiles; duration: Percentiles; errors: number; last: number }[];
   tools: { name: string; calls: number; errors: number; cached: number; duration: Percentiles; last: number }[];
   modes: { mode: string; runs: number; done: number; stopped: number; failed: number; duration: Percentiles; steps: Percentiles; toolCalls: number }[];
   completions: { requested: number; shown: number; accepted: number; cached: number; empty: number; error: number; acceptanceRate: number; latency: Percentiles; byLanguage: { language: string; shown: number; accepted: number }[] };
@@ -912,7 +920,7 @@ export function aggregator(range: { days: number; from: number; to: number }, fi
     }
   }
 
-  type ModelAgg = { model: string; provider: string; calls: number; promptTokens: number; completionTokens: number; costUsd?: number; genMs: number; ttft: Samples; dur: Samples; errors: number; last: number };
+  type ModelAgg = { model: string; provider: string; calls: number; promptTokens: number; completionTokens: number; costUsd?: number; remote?: boolean; unpricedCalls: number; cacheReadTokens: number; cacheWriteTokens: number; genMs: number; genTokens: number; ttft: Samples; dur: Samples; errors: number; last: number };
   const models = new Map<string, ModelAgg>();
   type ToolAgg = { name: string; calls: number; errors: number; cached: number; dur: Samples; last: number };
   const tools = new Map<string, ToolAgg>();
@@ -932,15 +940,17 @@ export function aggregator(range: { days: number; from: number; to: number }, fi
       errors.sort((a, b) => b.t - a.t).length = 25;
     }
   };
-  const totals = { runs: 0, done: 0, stopped: 0, failed: 0, subagentRuns: 0, modelCalls: 0, modelErrors: 0, retries: 0, promptTokens: 0, completionTokens: 0, costUsd: 0, toolCalls: 0, toolErrors: 0, cachedTools: 0, isolatedRuns: 0 };
+  const totals = { runs: 0, done: 0, stopped: 0, failed: 0, subagentRuns: 0, modelCalls: 0, modelErrors: 0, retries: 0, promptTokens: 0, completionTokens: 0, costUsd: 0, unpricedCalls: 0, cacheReadTokens: 0, cacheWriteTokens: 0, toolCalls: 0, toolErrors: 0, cachedTools: 0, isolatedRuns: 0 };
   const runTimes = new Samples();
   const runSteps = new Samples();
   const hourly = new Array<number>(24).fill(0);
   const dayGenMs = new Map<string, number>();
   let genMsTotal = 0;
+  let genTokensTotal = 0;
+  const dayGenTokens = new Map<string, number>();
   type AgentAgg = { agent: string; runs: number; done: number; stopped: number; failed: number; dur: Samples; toolCalls: number };
   const agents = new Map<string, AgentAgg>();
-  const tasks = { created: 0, completed: 0, aborted: 0, failed: 0, mistakeLimit: 0, incomplete: 0, blocked: 0, unverified: 0 };
+  const tasks = { created: 0, completed: 0, aborted: 0, failed: 0, mistakeLimit: 0, incomplete: 0, blocked: 0, unverified: 0, budget: 0 };
   const recovery = { detected: 0, recovered: 0, escalated: 0, blocked: 0, exhausted: 0, acceptedRisks: 0, suggested: 0, succeeded: 0, mttr: new Samples() };
   const recoveryCategories = new Map<string, { category: string; detected: number; recovered: number; attempts: Samples }>();
   const signatures = new Map<string, { signature: string; count: number; recovered: number }>();
@@ -970,7 +980,7 @@ export function aggregator(range: { days: number; from: number; to: number }, fi
         const key = `${e.provider}/${e.model}`;
         let m = models.get(key);
         if (!m) {
-          m = { model: e.model, provider: e.provider, calls: 0, promptTokens: 0, completionTokens: 0, genMs: 0, ttft: new Samples(), dur: new Samples(), errors: 0, last: 0 };
+          m = { model: e.model, provider: e.provider, calls: 0, promptTokens: 0, completionTokens: 0, unpricedCalls: 0, cacheReadTokens: 0, cacheWriteTokens: 0, genMs: 0, genTokens: 0, ttft: new Samples(), dur: new Samples(), errors: 0, last: 0 };
           models.set(key, m);
         }
         m.calls++;
@@ -984,26 +994,45 @@ export function aggregator(range: { days: number; from: number; to: number }, fi
         day.modelCalls++;
         totals.modelCalls++;
         hourly[new Date(e.t).getHours()]++;
+        if (e.remote) {
+          m.remote = true;
+        }
+        // Tokens and cost are booked for every outcome that reported (or estimated) usage: a retried, stopped or
+        // failed request was billed too, and the chat counts it the same way.
+        m.promptTokens += e.promptTokens ?? 0;
+        m.completionTokens += e.completionTokens ?? 0;
+        totals.promptTokens += e.promptTokens ?? 0;
+        totals.completionTokens += e.completionTokens ?? 0;
+        m.cacheReadTokens += e.cacheReadTokens ?? 0;
+        m.cacheWriteTokens += e.cacheWriteTokens ?? 0;
+        totals.cacheReadTokens += e.cacheReadTokens ?? 0;
+        totals.cacheWriteTokens += e.cacheWriteTokens ?? 0;
+        day.cacheReadTokens = (day.cacheReadTokens ?? 0) + (e.cacheReadTokens ?? 0);
+        day.cacheWriteTokens = (day.cacheWriteTokens ?? 0) + (e.cacheWriteTokens ?? 0);
+        if (typeof e.costUsd === 'number' && Number.isFinite(e.costUsd)) {
+          m.costUsd = (m.costUsd ?? 0) + e.costUsd;
+          totals.costUsd += e.costUsd;
+          day.costUsd += e.costUsd;
+          day.costByProvider[e.provider] = (day.costByProvider[e.provider] ?? 0) + e.costUsd;
+          pv.pricedCalls++;
+          pv.costUsd += e.costUsd;
+        } else if (e.remote && (e.promptTokens || e.completionTokens)) {
+          m.unpricedCalls++;
+          totals.unpricedCalls++;
+        }
+        day.tokens += (e.promptTokens ?? 0) + (e.completionTokens ?? 0);
+        day.promptTokens += e.promptTokens ?? 0;
+        day.completionTokens += e.completionTokens ?? 0;
         if (e.outcome === 'ok') {
-          m.promptTokens += e.promptTokens ?? 0;
-          m.completionTokens += e.completionTokens ?? 0;
-          totals.promptTokens += e.promptTokens ?? 0;
-          totals.completionTokens += e.completionTokens ?? 0;
-          if (typeof e.costUsd === 'number' && Number.isFinite(e.costUsd)) {
-            m.costUsd = (m.costUsd ?? 0) + e.costUsd;
-            totals.costUsd += e.costUsd;
-            day.costUsd += e.costUsd;
-            day.costByProvider[e.provider] = (day.costByProvider[e.provider] ?? 0) + e.costUsd;
-            pv.pricedCalls++;
-            pv.costUsd += e.costUsd;
-          }
-          day.tokens += (e.promptTokens ?? 0) + (e.completionTokens ?? 0);
-          day.promptTokens += e.promptTokens ?? 0;
-          day.completionTokens += e.completionTokens ?? 0;
           m.dur.add(e.durationMs);
           let gen = 0;
           if (e.ttftMs !== undefined) {
             m.ttft.add(e.ttftMs);
+          }
+          // The server's own generation time when it reports one (Ollama), else first token to the end.
+          if (e.genMs && e.completionTokens) {
+            gen = e.genMs;
+          } else if (e.ttftMs !== undefined) {
             if (e.completionTokens) {
               gen = Math.max(1, e.durationMs - e.ttftMs);
             }
@@ -1012,8 +1041,11 @@ export function aggregator(range: { days: number; from: number; to: number }, fi
           }
           if (gen) {
             m.genMs += gen;
+            m.genTokens += e.completionTokens ?? 0;
             genMsTotal += gen;
+            genTokensTotal += e.completionTokens ?? 0;
             dayGenMs.set(day.day, (dayGenMs.get(day.day) ?? 0) + gen);
+            dayGenTokens.set(day.day, (dayGenTokens.get(day.day) ?? 0) + (e.completionTokens ?? 0));
           }
         } else if (e.outcome === 'retry') {
           totals.retries++;
@@ -1294,20 +1326,20 @@ export function aggregator(range: { days: number; from: number; to: number }, fi
     const series = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
     for (const d of series) {
       const gen = dayGenMs.get(d.day);
-      d.tokPerSec = gen ? Math.round((d.completionTokens / gen) * 1000 * 10) / 10 : 0;
+      d.tokPerSec = gen ? Math.round(((dayGenTokens.get(d.day) ?? 0) / gen) * 1000 * 10) / 10 : 0;
     }
     const activeDays = series.filter((d) => d.runs || d.modelCalls || d.toolCalls || d.completionsShown).length;
     return {
       days: range.days,
       from,
       to: range.to,
-      totals: { ...totals, activeDays, tokPerSec: genMsTotal ? Math.round((totals.completionTokens / genMsTotal) * 1000 * 10) / 10 : 0, runTime: percentiles(runTimes), steps: percentiles(runSteps) },
+      totals: { ...totals, activeDays, tokPerSec: genMsTotal ? Math.round((genTokensTotal / genMsTotal) * 1000 * 10) / 10 : 0, runTime: percentiles(runTimes), steps: percentiles(runSteps) },
       series,
       hourly,
       agents: [...agents.values()].map((a) => ({ agent: a.agent, runs: a.runs, done: a.done, stopped: a.stopped, failed: a.failed, duration: percentiles(a.dur), toolCalls: a.toolCalls })).sort((a, b) => b.runs - a.runs),
       providers: [...providers.values()].sort((a, b) => b.costUsd - a.costUsd || b.calls - a.calls),
       models: [...models.values()]
-        .map((m) => ({ model: m.model, provider: m.provider, calls: m.calls, promptTokens: m.promptTokens, completionTokens: m.completionTokens, costUsd: m.costUsd, tokPerSec: m.genMs ? Math.round((m.completionTokens / m.genMs) * 1000 * 10) / 10 : 0, ttft: percentiles(m.ttft), duration: percentiles(m.dur), errors: m.errors, last: m.last }))
+        .map((m) => ({ model: m.model, provider: m.provider, calls: m.calls, promptTokens: m.promptTokens, completionTokens: m.completionTokens, costUsd: m.costUsd, ...(m.remote ? { remote: true } : {}), ...(m.unpricedCalls ? { unpricedCalls: m.unpricedCalls } : {}), ...(m.cacheReadTokens || m.cacheWriteTokens ? { cacheReadTokens: m.cacheReadTokens, cacheWriteTokens: m.cacheWriteTokens, cacheHitRate: m.promptTokens ? Math.round((m.cacheReadTokens / m.promptTokens) * 1000) / 10 : 0 } : {}), tokPerSec: m.genMs ? Math.round((m.genTokens / m.genMs) * 1000 * 10) / 10 : 0, ttft: percentiles(m.ttft), duration: percentiles(m.dur), errors: m.errors, last: m.last }))
         .sort((a, b) => b.calls - a.calls),
       tools: [...tools.values()].map((t) => ({ name: t.name, calls: t.calls, errors: t.errors, cached: t.cached, duration: percentiles(t.dur), last: t.last })).sort((a, b) => b.calls - a.calls),
       modes: [...modes.values()].map((m) => ({ mode: m.mode, runs: m.runs, done: m.done, stopped: m.stopped, failed: m.failed, duration: percentiles(m.dur), steps: percentiles(m.steps), toolCalls: m.toolCalls })).sort((a, b) => b.runs - a.runs),
@@ -1325,7 +1357,8 @@ export function aggregator(range: { days: number; from: number; to: number }, fi
       health: [...health.values()].map((h) => ({ provider: h.provider, checks: h.checks, ok: h.ok, uptime: h.checks ? Math.round((h.ok / h.checks) * 1000) / 10 : 0, up: h.up, lastAt: h.lastAt, latency: percentiles(h.dur), lastError: h.lastError, models: h.models })).sort((a, b) => a.provider.localeCompare(b.provider)),
       worktrees,
       activity: {
-        tasks: { ...tasks },
+        // `budget` only when a run stopped at a spending limit (older summaries have no such key).
+        tasks: (({ budget, ...rest }) => (budget ? { ...rest, budget } : rest))(tasks),
         edits: { ...edits },
         hooks: { runs: hooks.runs, ok: hooks.ok, blocked: hooks.blocked, failed: hooks.failed, timeout: hooks.timeout, duration: percentiles(hooks.dur), byEvent: [...hookEvents.values()].sort((a, b) => b.runs - a.runs) },
         mcp: {
@@ -1376,6 +1409,8 @@ export class RunStats {
   genTokens = 0;
   /** The run stopped at the consecutive-mistake limit; its task outcome is `mistake_limit`, not `completed`. */
   mistakeLimited = false;
+  /** The run stopped at a spending limit (`localpilot.budget.*`); its task outcome is `budget`. */
+  budgetStopped = false;
   constructor(now = Date.now()) {
     this.startedAt = now;
   }

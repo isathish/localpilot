@@ -39,6 +39,33 @@ const PROVIDERS = {
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
 
+/**
+ * Facts models.dev does not carry (yet), filling the gaps in what it says: newer model ids and long-context price tiers it has
+ * no field for. What models.dev does say wins (its `context_over_200k` prices become a tier). Keep this list short and dated in the commit.
+ */
+const EXTRA = {
+  anthropic: {
+    'claude-fable-5-2': { contextWindow: 1000000, maxOutput: 128000, input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10, vision: true, reasoning: true, promptCache: true },
+    'claude-mythos-5-1': { contextWindow: 1000000, maxOutput: 128000, input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5, vision: true, reasoning: true, promptCache: true },
+    'claude-mythos-5-2': { contextWindow: 1000000, maxOutput: 128000, input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10, vision: true, reasoning: true, promptCache: true },
+    // Prompts above 100K tokens are billed at $0.50 / $2.50 per 1M.
+    'claude-haiku-5-5': { tiers: [{ above: 100000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 }] },
+  },
+  gemini: {
+    'gemini-2.5-pro': { tiers: [{ above: 200000, input: 2.5, output: 15, cacheRead: 0.25 }] },
+  },
+};
+
+/** models.dev's `context_over_200k` prices as a tier (prompts above 200K tokens). */
+function tiersOf(cost) {
+  const o = cost?.context_over_200k;
+  if (!o || num(o.input) === undefined || num(o.output) === undefined) {
+    return undefined;
+  }
+  const t = { above: 200000, input: num(o.input), output: num(o.output), cacheRead: num(o.cache_read), cacheWrite: num(o.cache_write) };
+  return [Object.fromEntries(Object.entries(t).filter(([, v]) => v !== undefined))];
+}
+
 function facts(m) {
   const out = {
     contextWindow: num(m.limit?.context) || undefined,
@@ -47,6 +74,7 @@ function facts(m) {
     output: num(m.cost?.output),
     cacheRead: num(m.cost?.cache_read),
     cacheWrite: num(m.cost?.cache_write),
+    tiers: tiersOf(m.cost),
     vision: m.modalities?.input?.includes('image') || undefined,
     reasoning: m.reasoning === true || undefined,
     promptCache: num(m.cost?.cache_read) !== undefined || undefined,
@@ -83,7 +111,15 @@ for (const [key, source] of Object.entries(PROVIDERS)) {
       count++;
     }
   }
-  providers[key] = table;
+  for (const [id, extra] of Object.entries(EXTRA[key] ?? {})) {
+    if (!table[id]) {
+      count++;
+    }
+    // Field order as generated, so the committed diff stays readable.
+    const merged = { ...extra, ...table[id] };
+    table[id] = Object.fromEntries(['contextWindow', 'maxOutput', 'input', 'output', 'cacheRead', 'cacheWrite', 'tiers', 'vision', 'reasoning', 'promptCache'].filter((k) => merged[k] !== undefined).map((k) => [k, merged[k]]));
+  }
+  providers[key] = Object.fromEntries(Object.keys(table).sort().map((id) => [id, table[id]]));
 }
 
 // One model per line keeps the committed diff readable when prices change.

@@ -167,6 +167,8 @@ export interface LocalPilotConfig {
   mcpToolApprovals: McpToolApprovals;
   /** Seconds to wait for a model's first token before the request counts as stalled (0 = no limit). */
   firstTokenTimeoutSeconds: number;
+  /** Spending limits per run and per chat (0 = off): warn at 80%, stop the run at 100%. */
+  budget: { maxCostUsdPerRun: number; maxTokensPerRun: number; maxCostUsdPerChat: number };
   /** Extra repositories the agent can work across, name → path (besides the workspace folders and .localpilot/repos.json). */
   repos: Record<string, string>;
   skillsPaths: string[];
@@ -264,6 +266,12 @@ export function editableProviders(): { list: ProviderConfig[]; target: vscode.Co
   return providerScope(vscode.workspace.getConfiguration(SECTION).inspect<ProviderConfig[]>('providers'));
 }
 
+/** A limit setting: a finite number ≥ 0, else 0 (off). */
+function nonNegative(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 export function getConfig(): LocalPilotConfig {
   const c = vscode.workspace.getConfiguration(SECTION);
   // Organisation policy: its providers are merged in (locked), its telemetry policy overrides the user's.
@@ -358,6 +366,11 @@ export function getConfig(): LocalPilotConfig {
     mcpServers: c.get<Record<string, McpServerConfig>>('mcpServers', {}),
     mcpWatchServerFiles: c.get<boolean>('mcp.watchServerFiles', true),
     mcpToolApprovals: parseMcpToolApprovals(c.get<unknown>('mcp.toolApprovals', {})),
+    budget: {
+      maxCostUsdPerRun: nonNegative(c.get<number>('budget.maxCostUsdPerRun', 0)),
+      maxTokensPerRun: Math.floor(nonNegative(c.get<number>('budget.maxTokensPerRun', 0))),
+      maxCostUsdPerChat: nonNegative(c.get<number>('budget.maxCostUsdPerChat', 0)),
+    },
     firstTokenTimeoutSeconds: (() => { const n = Number(c.get<number>('firstTokenTimeoutSeconds', 180)); return Number.isFinite(n) ? (n <= 0 ? 0 : Math.max(15, Math.min(3600, Math.floor(n)))) : 180; })(),
     repos: Object.fromEntries(Object.entries(c.get<Record<string, unknown>>('repos', {}) ?? {}).filter(([, v]) => typeof v === 'string')) as Record<string, string>,
     skillsPaths: c.get<string[]>('skillsPaths', []),

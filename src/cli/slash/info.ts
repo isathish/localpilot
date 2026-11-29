@@ -7,6 +7,9 @@ import { SkillManager } from '../../agent/skills';
 import { PluginInfo } from '../../agent/plugins';
 import { describePlugin } from '../../agent/pluginInstaller';
 import { contextPercent, contextReport, memoryReport } from '../../agent/reports';
+import { chatCostReport } from '../../agent/usageFormat';
+import { sessionUsageOwner } from '../../agent/usage';
+import { withUsageOwner } from '../../providers/metered';
 import { McpManager } from '../../mcp/mcpManager';
 import { ProviderRegistry } from '../../providers/registry';
 import { SessionStore } from '../../sessions/sessionStore';
@@ -55,7 +58,7 @@ export async function infoSlash(cmd: string, arg: string, ctx: InfoSlashContext)
       }
       try {
         // A compaction the user asked for never drops history on failure; a stalled server gives up after 3 minutes.
-        const res = await cm.compact(session.messages, provider, model, AbortSignal.timeout(180_000), 4, false);
+        const res = await withUsageOwner(sessionUsageOwner(session), () => cm.compact(session.messages, provider, model, AbortSignal.timeout(180_000), 4, false));
         if (res.removed > 0) {
           archiveCompaction(ctx.store, session.id, session.compactions, session.messages, res.messages);
           session.messages = res.messages;
@@ -97,6 +100,10 @@ export async function infoSlash(cmd: string, arg: string, ctx: InfoSlashContext)
       say(ctx.md(`${contextReport(session, win, eff)}${pct !== undefined ? ` · ${pct}% used` : ''}`));
       return true;
     }
+    case 'cost':
+    case 'usage':
+      say(ctx.md(chatCostReport(session)));
+      return true;
     case 'yes':
     case 'auto': {
       const v = arg.toLowerCase();

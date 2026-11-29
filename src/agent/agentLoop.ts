@@ -16,9 +16,12 @@ import { invalidArgsMessage, parseArgs, parseToolArgs, ToolRegistry } from '../t
 import { approvalModeFor, deniedResultText, effectiveApproval, toDecision } from './approvalLevel';
 import type { TestSummary } from './healing/parsers/testSummary';
 import { isReadOnlyOrSafe } from './commandGuard';
-import { AgentEvent, ApprovalDecision, ApprovalOptions, TerminalApprovalMode, ChatMessage, CompactionDetails, HealingRawOutcome, ModelInfo, ProviderUsage, Session, Tool, ToolCall, ToolCallDecision, ToolContext, ToolDefinition, ToolResult, isWriteMode } from '../types';
-import { addUsage } from './usage';
+import { AgentEvent, ApprovalDecision, ApprovalOptions, TerminalApprovalMode, ChatMessage, CompactionDetails, HealingRawOutcome, ModelInfo, ProviderUsage, Session, Tool, ToolCall, ToolCallDecision, ToolContext, ToolDefinition, ToolResult, UsageExtra, isWriteMode } from '../types';
+import { addUsage, cloneUsage, turnUsage } from './usage';
 import { withCost } from '../providers/pricing';
+import { estimatedUsage, mergeUsage, withUsageOwner } from '../providers/metered';
+import { noteRateLimit, waitForQuota } from '../providers/rateLimits';
+import { budgetCheck, RunBudget } from './budget';
 import { ParallelPool } from './parallel';
 import { buildSystemPrompt, buildTurnContext } from './prompts';
 import { callKey, classifyModelError, describeModelError, isRejectedRequest, isTransient, ModelFailure, modelRetryDelayMs, sleep, withWatchdog, onAbort } from './resilience';
@@ -173,7 +176,11 @@ export interface AgentRunOptions {
   /** Permission rules allowed for this run only (a custom slash command's `allowed-tools`). */
   permissionAllow?: string[];
   /** Every model request of this run and of its subagents, for the parent to add to its own totals (subagents). */
-  onUsage?: (u: ProviderUsage | undefined, model: string, provider: string) => void;
+  onUsage?: (u: ProviderUsage | undefined, model: string, provider: string, extra?: UsageExtra) => void;
+  /** Spending limits for this run (CLI `--max-budget-usd` / `--max-tokens`); unset fields follow `localpilot.budget.*`. */
+  budget?: Partial<RunBudget>;
+  /** A multitask/team worker chat: waits for the provider's quota like subagents do. */
+  worker?: boolean;
   /** A fixer worker the self-healing engine started: the child runs its own engine in worker mode (scoped checks, one attempt). */
   healingRole?: 'fixer';
   /** Resume an interrupted recovery: rerun the checks before the first model call instead of redoing the task's edits. */
@@ -321,7 +328,22 @@ export class AgentRunner {
     }
     try {
       const tracing = this.telemetry?.tracing;
-      const text = await (tracing ? tracing.with(span, () => this.runTurn(o, stats, life)) : this.runTurn(o, stats, life));
+      // Side requests made for this run (compaction, the auto-mode reviewer, memory) are booked to its chat.
+      const owned = o;
+      const turn = () =>
+        withUsageOwner(
+          {
+            sid: owned.session.id,
+            mode: owned.mode ?? owned.session.mode,
+            depth: owned.depth ?? 0,
+            book: (u, m, p, extra) => {
+              owned.session.usage = addUsage(owned.session.usage, u, undefined, undefined, false, { ...extra, byModelKey: `${p}/${m}` });
+              owned.onUsage?.(u, m, p, extra);
+            },
+          },
+          () => this.runTurn(owned, stats, life)
+        );
+      const text = await (tracing ? tracing.with(span, turn) : turn());
       outcome = o.signal.aborted ? 'stopped' : 'done';
       const last = o.session.messages[o.session.messages.length - 1];
       error = last?.role === 'assistant' ? last.meta?.error : undefined;
@@ -367,7 +389,7 @@ export class AgentRunner {
       endRunSpan(span, { model: stats.model || o.session.model, outcome, error, steps: stats.steps, toolCalls: stats.toolCalls, promptTokens: stats.promptTokens, completionTokens: stats.completionTokens, output: reply });
       if (topLevel) {
         const healed = (stats as HealedStats).outcome;
-        const done = stats.mistakeLimited ? 'mistake_limit' : healed === 'incomplete' || healed === 'blocked' || healed === 'completed_unverified' ? healed : healed === 'cancelled' ? 'aborted' : healed === 'failed' ? 'failed' : 'completed';
+        const done = stats.budgetStopped ? 'budget' : stats.mistakeLimited ? 'mistake_limit' : healed === 'incomplete' || healed === 'blocked' || healed === 'completed_unverified' ? healed : healed === 'cancelled' ? 'aborted' : healed === 'failed' ? 'failed' : 'completed';
         this.telemetry?.record({ type: 'task', sid: o.session.id, action: outcome === 'done' ? done : outcome === 'stopped' ? 'aborted' : 'failed', mode: o.mode ?? o.session.mode });
       }
     }
@@ -865,6 +887,28 @@ export class AgentRunner {
     }
 
     const control = o.control ?? new RunControl(session.id, undefined, o.signal);
+    // --- Usage and budgets ---------------------------------------------------------------------
+    // The chat's usage when the turn started: the turn's share goes on its answer, and run budgets count from here.
+    const usageAtStart = cloneUsage(session.usage);
+    const limits: Partial<RunBudget> | undefined = depth === 0 ? { ...cfg.budget, ...Object.fromEntries(Object.entries(o.budget ?? {}).filter(([, v]) => v !== undefined)) } : undefined;
+    const budgetWarned = new Set<string>();
+    /** Set once a limit is reached: the loop stops before the next step. */
+    let budgetHit: string | undefined;
+    /** After each request (the run's own and its subagents'): warn at 80% of a limit, stop at 100%. */
+    const checkBudget = () => {
+      if (!limits || budgetHit) {
+        return;
+      }
+      const now = session.usage;
+      const tokens = (u: typeof now) => (u ? u.promptTokens + u.cacheReadTokens + u.cacheWriteTokens + u.completionTokens : 0);
+      const v = budgetCheck(limits, { tokens: tokens(now) - tokens(usageAtStart), costUsd: (now?.costUsd ?? 0) - (usageAtStart?.costUsd ?? 0) }, now?.costUsd ?? 0, budgetWarned);
+      if (v.stop) {
+        budgetHit = v.stop;
+        emit({ sessionId: session.id, type: 'budget', payload: { level: 'stop', message: v.stop, limit: v.limit } });
+      } else if (v.warn) {
+        emit({ sessionId: session.id, type: 'budget', payload: { level: 'warn', message: v.warn, limit: v.limit } });
+      }
+    };
     // The diff preview opens only beside a real prompt; an edit allowed for the session is left to afterEditWritten.
     const prompt = (title: string, detail: string, kind: NonNullable<Tool['approvalKind']>, mandatory: boolean, opts?: ApprovalOptions) => {
       const ask = () => o.requestApproval(title, detail, kind, { mandatory });
@@ -921,10 +965,11 @@ export class AgentRunner {
       approve: (title, detail, kind, opts) => this.gateApproval(kind, getConfig().approvals[kind], (mandatory) => prompt(title, detail, kind, mandatory, opts), emit, session.id, { ...opts, title, detail, root: hookRoot, request: userText(o.userMessage.content), signal: o.signal, heal: approvalHeal }),
       requestApproval: async (title, detail, kind, opts) => (await toolCtx.approve!(title, detail, kind, opts)).ok,
       askUser: depth === 0 ? o.askUser : undefined,
-      recordUsage: (u, m, p) => {
+      recordUsage: (u, m, p, extra) => {
         // The chat's own last model stays the one it answers with; the subagent's model only travels upwards.
-        session.usage = addUsage(session.usage, u, undefined, undefined, true);
-        o.onUsage?.(u, m ?? '', p ?? '');
+        session.usage = addUsage(session.usage, u, undefined, undefined, true, { ...extra, byModelKey: m && p ? `${p}/${m}` : m });
+        o.onUsage?.(u, m ?? '', p ?? '', extra);
+        checkBudget();
       },
     };
     const makePolicy = (origin?: 'healing', signal: AbortSignal = o.signal): ToolPolicy => ({
@@ -1170,6 +1215,11 @@ export class AgentRunner {
       if (o.signal.aborted || control.aborted) {
         break;
       }
+      if (budgetHit) {
+        stopError = { payload: { kind: 'budget', message: budgetHit }, note: budgetHit };
+        stats.budgetStopped = true;
+        break;
+      }
       // The recovery deadline counts only while a recovery attempt is active (no recovery, no deadline).
       if (heal?.deadlineHit()) {
         healStop = await heal.escalate('deadline');
@@ -1266,12 +1316,22 @@ export class AgentRunner {
         let usage: ProviderUsage | undefined;
         // Called exactly once per request, so it is also where the request is booked into the session's usage.
         const modelEvent = (outcome: 'ok' | 'error' | 'retry' | 'aborted', reason?: string, endedAt = Date.now()) => {
+          // Whatever usage arrived is booked, for every outcome (a retried or stopped request was billed too). A server
+          // that reported none (stream_options dropped, a bridge without counts) gets an estimate, marked as such —
+          // but only when the request got as far as producing output: a refused connection used nothing.
+          const out = text.length + thinking.length + calls.reduce((a, c) => a + c.name.length + c.arguments.length, 0);
+          const counted = usage ?? (firstAt || outcome === 'ok' ? estimatedUsage(budget.rawPromptTokens * tokenCalibration.scale(model.id), out) : undefined);
           // Priced from the bundled model facts unless the provider reported a cost; subagents pass theirs upwards.
-          const priced = withCost(usage, model);
-          const traced = recordModelSpan(this.telemetry?.tracing, { sid: session.id, model: model.modelId, provider: model.providerId, startMs: requestedAt, outcome, reason, finishReason: finish, promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, ttftMs: firstAt ? firstAt - requestedAt : undefined, maxTokens: cfg.maxOutputTokens, temperature: cfg.temperature, input: () => session.messages, output: calls.length ? `${text}\n${calls.map((c) => `[tool call] ${c.name} ${c.arguments}`).join('\n')}` : text });
-          this.telemetry?.record({ type: 'model', sid: session.id, model: model.modelId, provider: model.providerId, mode: turnMode, depth, promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, cacheReadTokens: usage?.cacheReadTokens, cacheWriteTokens: usage?.cacheWriteTokens, costUsd: priced?.costUsd, ttftMs: firstAt ? firstAt - requestedAt : undefined, durationMs: endedAt - requestedAt, outcome, reason, ...traced });
-          session.usage = addUsage(session.usage, priced, model.modelId, model.providerId);
-          o.onUsage?.(priced, model.modelId, model.providerId);
+          const priced = withCost(counted, model);
+          const traced = recordModelSpan(this.telemetry?.tracing, { sid: session.id, model: model.modelId, provider: model.providerId, startMs: requestedAt, outcome, reason, finishReason: finish, promptTokens: priced?.promptTokens, completionTokens: priced?.completionTokens, ttftMs: firstAt ? firstAt - requestedAt : undefined, maxTokens: cfg.maxOutputTokens, temperature: cfg.temperature, input: () => session.messages, output: calls.length ? `${text}\n${calls.map((c) => `[tool call] ${c.name} ${c.arguments}`).join('\n')}` : text });
+          this.telemetry?.record({ type: 'model', sid: session.id, model: model.modelId, provider: model.providerId, mode: turnMode, depth, promptTokens: priced?.promptTokens, completionTokens: priced?.completionTokens, cacheReadTokens: priced?.cacheReadTokens, cacheWriteTokens: priced?.cacheWriteTokens, reasoningTokens: priced?.reasoningTokens, costUsd: priced?.costUsd, ...(model.remote ? { remote: true } : {}), ...(priced?.estimated ? { estimated: true } : {}), genMs: priced?.genMs, ttftMs: firstAt ? firstAt - requestedAt : undefined, durationMs: endedAt - requestedAt, outcome, reason, ...traced });
+          // Added to the run's totals once per request (a server that repeats usage on every chunk is not counted twice).
+          stats.promptTokens += priced?.promptTokens ?? 0;
+          stats.completionTokens += priced?.completionTokens ?? 0;
+          const extra: UsageExtra = { remote: !!model.remote, purpose: 'chat', durationMs: endedAt - requestedAt };
+          session.usage = addUsage(session.usage, priced, model.modelId, model.providerId, false, extra);
+          o.onUsage?.(priced, model.modelId, model.providerId, extra);
+          checkBudget();
         };
         // Continuity's context policy: a cloud model never gets blocks marked local only (memory notes, context sets,
         // conversations); a conversation tagged local-only is not sent to one at all.
@@ -1293,6 +1353,11 @@ export class AgentRunner {
           outgoing = policed?.messages ?? outgoing;
         }
         lastRequest = { messages: session.messages.slice(), tokens: budget.historyTokens + budget.systemTokens + budget.toolsTokens };
+        // Parallel subagents and workers share the provider's quota: when the last response said it is nearly used up,
+        // wait for the reset rather than all failing with 429s.
+        if (depth > 0 || o.worker) {
+          await waitForQuota(model.providerId, o.signal, (ms) => status(`Rate limit nearly reached at ${model.providerId} — waiting ${Math.ceil(ms / 1000)} s for it to reset…`));
+        }
         stats.steps++;
         try {
           const stream = provider.chat({
@@ -1375,22 +1440,29 @@ export class AgentRunner {
                 finish = ev.finishReason;
                 break;
               case 'usage':
-                usage = ev;
-                if (ev.promptTokens) {
-                  // The server's count is the real size of this prompt: show it, and let it correct the estimate for
-                  // the next request. A count the calibration rejects (e.g. only the uncached part) keeps the estimate.
-                  const scaleBefore = tokenCalibration.scale(model.id);
-                  if (tokenCalibration.record(model.id, budget.rawPromptTokens, ev.promptTokens, model.contextWindow)) {
-                    if (Math.abs(tokenCalibration.scale(model.id) / scaleBefore - 1) > 0.1) {
-                      this.log.info(`context: ${model.id} prompt was ${ev.promptTokens.toLocaleString()} tokens (estimated ${budget.rawPromptTokens.toLocaleString()}); estimates for it are now scaled ×${tokenCalibration.scale(model.id).toFixed(2)}`);
-                    }
-                    session.contextTokens = ev.promptTokens + (ev.completionTokens ?? 0);
-                    emitContext(session.contextTokens);
-                  }
-                  stats.promptTokens += ev.promptTokens;
-                  stats.completionTokens += ev.completionTokens ?? 0;
+                // Keep the latest counts of this request (merged: Anthropic sends the input first and the output last).
+                usage = mergeUsage(usage, ev);
+                break;
+              case 'ratelimit': {
+                const { type: _t, ...info } = ev;
+                noteRateLimit(model.providerId, info);
+                if (session.usage) {
+                  session.usage.rateLimit = { ...info, provider: model.providerId, at: Date.now() };
                 }
                 break;
+              }
+            }
+          }
+          if (usage?.promptTokens && !usage.estimated) {
+            // The server's count is the real size of this prompt: show it, and let it correct the estimate for
+            // the next request. A count the calibration rejects (e.g. only the uncached part) keeps the estimate.
+            const scaleBefore = tokenCalibration.scale(model.id);
+            if (tokenCalibration.record(model.id, budget.rawPromptTokens, usage.promptTokens, model.contextWindow)) {
+              if (Math.abs(tokenCalibration.scale(model.id) / scaleBefore - 1) > 0.1) {
+                this.log.info(`context: ${model.id} prompt was ${usage.promptTokens.toLocaleString()} tokens (estimated ${budget.rawPromptTokens.toLocaleString()}); estimates for it are now scaled ×${tokenCalibration.scale(model.id).toFixed(2)}`);
+              }
+              session.contextTokens = usage.promptTokens + (usage.completionTokens ?? 0);
+              emitContext(session.contextTokens);
             }
           }
         } catch (e) {
@@ -1585,9 +1657,10 @@ export class AgentRunner {
           continue;
         }
         modelEvent(o.signal.aborted ? 'aborted' : 'ok');
-        // Generation speed for the answer footer: only steps that reported tokens, timed from their first token.
-        if (firstAt && usage?.completionTokens) {
-          stats.genMs += Date.now() - firstAt;
+        // Generation speed for the answer footer: only steps that reported tokens, timed by the server when it says
+        // (Ollama's eval_duration, without network and parsing), else from their first token.
+        if (firstAt && usage?.completionTokens && !usage.estimated) {
+          stats.genMs += usage.genMs && usage.genMs > 0 ? usage.genMs : Date.now() - firstAt;
           stats.genTokens += usage.completionTokens;
         }
         break;
@@ -1937,7 +2010,8 @@ export class AgentRunner {
     const last = session.messages[session.messages.length - 1];
     if (last?.role === 'assistant') {
       // Which model answered and how fast, for the footer under the answer (kept with the transcript, never sent).
-      last.meta = { ...last.meta, durationMs, model: stats.model || undefined, outputTokens: stats.genTokens || undefined, genMs: stats.genMs || undefined };
+      const spent = depth === 0 ? turnUsage(usageAtStart, session.usage) : undefined;
+      last.meta = { ...last.meta, durationMs, model: stats.model || undefined, outputTokens: stats.genTokens || undefined, genMs: stats.genMs || undefined, ...(spent ? { usage: spent } : {}) };
     }
     // A turn the user stopped is marked on its last assistant message (the transcript may end on a tool result), so the
     // chat redraws it as "Stopped by you" with Continue / Discard changes rather than as finished work.
@@ -1979,7 +2053,7 @@ export class AgentRunner {
       // At most 90 s, and cancelled by the next run: on a one-slot server it must never hold the model the user is waiting for.
       const memoryAbort = new AbortController();
       this.backgroundAborts.add(memoryAbort);
-      autoSave = saveRunMemories(this.memory, { provider, model: model.modelId, contextWindow: model.contextWindow, keepAlive: cfg.keepAlive || undefined, signal: AbortSignal.any([memoryAbort.signal, AbortSignal.timeout(90_000)]) }, runDigest(userText(o.userMessage.content), turnMsgs, finalText))
+      autoSave = saveRunMemories(this.memory, { provider, model: model.modelId, modelInfo: model, contextWindow: model.contextWindow, keepAlive: cfg.keepAlive || undefined, signal: AbortSignal.any([memoryAbort.signal, AbortSignal.timeout(90_000)]) }, runDigest(userText(o.userMessage.content), turnMsgs, finalText))
         .finally(() => this.backgroundAborts.delete(memoryAbort))
         .then((saved) => {
           if (saved.length) {
@@ -1999,7 +2073,7 @@ export class AgentRunner {
       this.track(
         autoSave
           .catch(() => undefined)
-          .then(() => afterTurn({ session, provider, model: model.modelId, contextWindow: model.contextWindow, keepAlive: cfg.keepAlive || undefined, signal: AbortSignal.any([summaryAbort.signal, AbortSignal.timeout(90_000)]), compaction: turnCompaction }))
+          .then(() => afterTurn({ session, provider, model: model.modelId, modelInfo: model, contextWindow: model.contextWindow, keepAlive: cfg.keepAlive || undefined, signal: AbortSignal.any([summaryAbort.signal, AbortSignal.timeout(90_000)]), compaction: turnCompaction }))
           .finally(() => this.backgroundAborts.delete(summaryAbort))
           .catch((e) => this.log.debug(`memory: conversation summary skipped: ${e instanceof Error ? e.message : String(e)}`))
       );

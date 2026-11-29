@@ -1,4 +1,4 @@
-import { ChatMessage, ChatRequestOptions, CompletionRequestOptions, LLMProvider, ModelInfo, ProviderConfig, StreamEvent, ToolCall } from '../types';
+import { ChatMessage, ChatRequestOptions, CompletionRequestOptions, LLMProvider, ModelInfo, ProviderConfig, RateLimitInfo, StreamEvent, ToolCall } from '../types';
 import { completeViaChat, isCloudProvider, knownContextWindow, resolveApiKey, resolveHeaders } from './cloud';
 import { getJson, HttpError, newId, streamSse, withTimeout } from './http';
 import { imageMime } from './imageMime';
@@ -6,6 +6,7 @@ import { modelFacts, pricingOf } from './modelFacts';
 import { applyModelOverrides, mergeHeaders, withExtraBody } from './providerOptions';
 import { anthropicBudget, anthropicEffort, ANSWER_ROOM } from './thinkingParams';
 import { pairToolCalls } from './toolPairing';
+import { parseRateLimit } from './rateLimits';
 
 const API_VERSION = '2023-06-01';
 
@@ -34,7 +35,7 @@ interface AnthropicEvent {
   message?: { usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } };
   content_block?: { type: string; id?: string; name?: string; text?: string; thinking?: string; signature?: string; data?: string };
   delta?: { type?: string; text?: string; thinking?: string; signature?: string; partial_json?: string; stop_reason?: string };
-  usage?: { output_tokens?: number };
+  usage?: { output_tokens?: number; input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
   error?: { type?: string; message?: string };
 }
 
@@ -169,7 +170,8 @@ export class AnthropicProvider implements LLMProvider {
     let promptTokens: number | undefined;
     let cache: { cacheReadTokens?: number; cacheWriteTokens?: number } = {};
     let wroteText = false;
-    for await (const ev of this.stream(body, messages, opts.signal)) {
+    let limits: RateLimitInfo | undefined;
+    for await (const ev of this.stream(body, messages, opts.signal, (h) => (limits = parseRateLimit(h)))) {
       switch (ev.type) {
         case 'error':
           throw new HttpError(STREAM_ERROR_STATUS[ev.error?.type ?? ''] ?? 500, JSON.stringify(ev.error ?? { message: 'provider error' }), `${this.baseUrl}/messages`);
@@ -178,6 +180,14 @@ export class AnthropicProvider implements LLMProvider {
           // promptTokens stays the whole prompt (calibration, telemetry); the cached parts are reported beside it.
           promptTokens = u ? (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : undefined;
           cache = { cacheReadTokens: u?.cache_read_input_tokens, cacheWriteTokens: u?.cache_creation_input_tokens };
+          // The input is billed even when the stream stops before message_delta: report it now (merged with the output later).
+          if (promptTokens !== undefined) {
+            yield { type: 'usage', promptTokens, ...cache };
+          }
+          if (limits) {
+            yield { type: 'ratelimit', ...limits };
+            limits = undefined;
+          }
           break;
         }
         case 'content_block_start': {
@@ -225,7 +235,13 @@ export class AnthropicProvider implements LLMProvider {
         case 'message_delta':
           finish = ev.delta?.stop_reason ?? finish;
           if (ev.usage) {
-            yield { type: 'usage', promptTokens, completionTokens: ev.usage.output_tokens, ...cache };
+            // message_delta's usage is cumulative and may restate the input counts (server tools add to them).
+            const u = ev.usage;
+            if (u.input_tokens !== undefined || u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined) {
+              cache = { cacheReadTokens: u.cache_read_input_tokens ?? cache.cacheReadTokens, cacheWriteTokens: u.cache_creation_input_tokens ?? cache.cacheWriteTokens };
+              promptTokens = (u.input_tokens ?? 0) + (cache.cacheReadTokens ?? 0) + (cache.cacheWriteTokens ?? 0);
+            }
+            yield { type: 'usage', promptTokens, completionTokens: u.output_tokens, ...cache };
           }
           break;
       }
@@ -296,9 +312,9 @@ export class AnthropicProvider implements LLMProvider {
    * streamed): thinking blocks bound to an edited history (LocalPilot prunes and compacts) are stripped and forgotten,
    * and options an endpoint does not know are not sent again.
    */
-  private async *stream(body: Record<string, unknown>, messages: Turn[], signal?: AbortSignal): AsyncGenerator<AnthropicEvent> {
+  private async *stream(body: Record<string, unknown>, messages: Turn[], signal?: AbortSignal, onHeaders?: (h: Headers) => void): AsyncGenerator<AnthropicEvent> {
     for (let attempt = 0; ; attempt++) {
-      const it = streamSse<AnthropicEvent>(`${this.baseUrl}/messages`, body, this.headers, signal)[Symbol.asyncIterator]();
+      const it = streamSse<AnthropicEvent>(`${this.baseUrl}/messages`, body, this.headers, signal, onHeaders)[Symbol.asyncIterator]();
       let first: IteratorResult<AnthropicEvent>;
       try {
         first = await it.next();
