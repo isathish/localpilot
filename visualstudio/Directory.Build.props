@@ -1,0 +1,20 @@
+<Project>
+  <!--
+    The extension's version is LocalPilot's: read from the repo's package.json at build time, so the VSIX, the
+    assemblies and the CLI it bundles always carry the same number (CI, `npm version` and the release script only
+    change package.json). Pass -p:LocalPilotVersion=x.y.z to override.
+  -->
+  <PropertyGroup>
+    <LocalPilotPackageJson>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'package.json'))</LocalPilotPackageJson>
+    <LocalPilotVersion Condition="'$(LocalPilotVersion)' == '' And Exists('$(LocalPilotPackageJson)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(LocalPilotPackageJson)')), '"version"\s*:\s*"(\d+\.\d+\.\d+)').Groups[1].Value)</LocalPilotVersion>
+    <LocalPilotVersion Condition="'$(LocalPilotVersion)' == ''">0.0.0</LocalPilotVersion>
+    <Version>$(LocalPilotVersion)</Version>
+    <AssemblyVersion>$(LocalPilotVersion).0</AssemblyVersion>
+    <FileVersion>$(LocalPilotVersion).0</FileVersion>
+    <InformationalVersion>$(LocalPilotVersion)</InformationalVersion>
+    <Authors>Sathishkumar Nagarajan</Authors>
+    <Company>LocalPilot</Company>
+    <Product>LocalPilot</Product>
+    <Copyright>Copyright (c) Sathishkumar Nagarajan. MIT License.</Copyright>
+  </PropertyGroup>
+</Project>

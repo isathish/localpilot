@@ -75,6 +75,59 @@ jobs:
           path: localpilot.vsix
           retention-days: 14
 
+  visualstudio:
+    # The Visual Studio extension (visualstudio/): the ACP client library's tests, including a full prompt round trip
+    # against the bundled CLI, then the VSIX. The extension project only builds on Windows (VSSDK's VsixUtil.exe).
+    name: Visual Studio extension
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 8.0.x
+      - run: npm ci
+      - name: Bundle the CLI
+        run: node esbuild.js
+      - name: Copy the CLI into the extension (and run the copy)
+        run: node visualstudio/build/copy-cli.mjs
+      - name: ACP client tests (real CLI round trip)
+        env:
+          LOCALPILOT_CLI_JS: ${{ github.workspace }}\visualstudio\src\LocalPilot.VisualStudio\cli\dist\cli.js
+        run: dotnet test visualstudio/tests/LocalPilot.Acp.Tests -c Release --logger "console;verbosity=normal"
+      - name: Build the VSIX
+        run: dotnet build visualstudio/src/LocalPilot.VisualStudio -c Release
+      - name: Check the VSIX
+        shell: pwsh
+        run: |
+          $vsix = Get-ChildItem visualstudio/src/LocalPilot.VisualStudio/bin/Release -Recurse -Filter *.vsix | Select-Object -First 1
+          if (-not $vsix) { Write-Error "No .vsix was produced"; exit 1 }
+          $want = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($vsix.FullName)
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName }
+            $manifest = New-Object System.IO.StreamReader(($zip.Entries | Where-Object FullName -eq 'extension.vsixmanifest').Open())
+            $xml = [xml]$manifest.ReadToEnd(); $manifest.Dispose()
+          } finally { $zip.Dispose() }
+          $version = $xml.PackageManifest.Metadata.Identity.Version
+          if (-not $version.StartsWith($want)) { Write-Error "VSIX carries $version, expected $want"; exit 1 }
+          foreach ($f in 'cli/dist/cli.js', 'cli/dist/sqljs/sql-wasm.wasm', 'cli/skills/', 'LocalPilot.VisualStudio.dll', 'LocalPilot.Acp.dll', 'Images/logo.png') {
+            if (-not ($names | Where-Object { $_.Replace('\', '/').StartsWith($f) })) { Write-Error "$f is missing from the VSIX"; exit 1 }
+          }
+          Copy-Item $vsix.FullName localpilot-visualstudio.vsix
+          "VSIX $version, $([math]::Round($vsix.Length / 1MB, 1)) MB, $($names.Count) files"
+      - name: Upload VSIX artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: localpilot-visualstudio-vsix
+          path: localpilot-visualstudio.vsix
+          retention-days: 14
+
   cli-node:
     # The CLI promises Node 18.17+ (esbuild targets node18); the build job above runs it on Node 22 only.
     name: CLI on Node ${{ matrix.node }}

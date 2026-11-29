@@ -15,6 +15,9 @@ name: Release
 # bump     (path 1 only) bumps the version on main and starts a new run
 # verify   type-checks, lints, runs smoke, CLI e2e + Extension Host tests and packages the VSIX
 # verify-os  repeats the build and tests on macOS and Windows
+# verify-visualstudio / publish-visualstudio  build the Visual Studio VSIX on Windows (visualstudio/), attach it
+#          to the same GitHub Release and publish it to the Visual Studio Marketplace with VsixPublisher.exe; never a
+#          dependency of publish, and a failed Marketplace upload is only reported.
 # publish  only then tags the commit, creates the GitHub Release with the changelog section as notes
 #          and publishes to the VS Code Marketplace and Open VSX, then redeploys the website so it
 #          shows the new version. A failed publish fails the run;
@@ -288,6 +291,123 @@ jobs:
         run: |
           node --version
           node scripts/cli-e2e.mjs
+
+  verify-visualstudio:
+    # The Visual Studio extension: not a dependency of `publish`, so a failure here never holds back the VS Code release.
+    name: Build & test Visual Studio VSIX
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 8.0.x
+      - run: npm ci
+      - name: Bundle the CLI
+        run: node esbuild.js --production
+      - name: Copy the CLI into the extension (and run the copy)
+        run: node visualstudio/build/copy-cli.mjs
+      - name: ACP client tests (real CLI round trip)
+        env:
+          LOCALPILOT_CLI_JS: ${{ github.workspace }}\visualstudio\src\LocalPilot.VisualStudio\cli\dist\cli.js
+        run: dotnet test visualstudio/tests/LocalPilot.Acp.Tests -c Release
+      - name: Build the VSIX
+        run: dotnet build visualstudio/src/LocalPilot.VisualStudio -c Release
+      - name: Name and check the VSIX
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $vsix = Get-ChildItem visualstudio/src/LocalPilot.VisualStudio/bin/Release -Recurse -Filter *.vsix | Select-Object -First 1
+          if (-not $vsix) { Write-Error "No .vsix was produced"; exit 1 }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($vsix.FullName)
+          try {
+            $reader = New-Object System.IO.StreamReader(($zip.Entries | Where-Object FullName -eq 'extension.vsixmanifest').Open())
+            $xml = [xml]$reader.ReadToEnd(); $reader.Dispose()
+          } finally { $zip.Dispose() }
+          $version = $xml.PackageManifest.Metadata.Identity.Version
+          if (-not $version.StartsWith($env:VERSION)) { Write-Error "VSIX carries $version, expected $env:VERSION"; exit 1 }
+          Copy-Item $vsix.FullName "localpilot-visualstudio-$env:VERSION.vsix"
+          $hash = (Get-FileHash "localpilot-visualstudio-$env:VERSION.vsix" -Algorithm SHA256).Hash.ToLower()
+          "$hash  localpilot-visualstudio-$env:VERSION.vsix" | Out-File -Encoding ascii SHA256SUMS-visualstudio.txt
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-visualstudio-${{ needs.prepare.outputs.version }}
+          path: |
+            localpilot-visualstudio-${{ needs.prepare.outputs.version }}.vsix
+            SHA256SUMS-visualstudio.txt
+          retention-days: 30
+          if-no-files-found: error
+
+  publish-visualstudio:
+    # After the VS Code release is out: attach the Visual Studio VSIX to the same GitHub Release and publish it to the
+    # Visual Studio Marketplace (publisher "localpilot", same Azure DevOps PAT as VS Code). A failed Marketplace publish
+    # is reported, not fatal; re-run this job for the tag to retry.
+    name: Publish Visual Studio extension
+    needs: [prepare, publish, verify-visualstudio]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    environment:
+      name: marketplace
+      url: https://marketplace.visualstudio.com/items?itemName=localpilot.localpilot-visualstudio
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-visualstudio-${{ needs.prepare.outputs.version }}
+      - name: Attach the VSIX to the GitHub Release
+        shell: bash
+        run: |
+          sha256sum -c SHA256SUMS-visualstudio.txt
+          gh release upload "$TAG" "localpilot-visualstudio-$VERSION.vsix" SHA256SUMS-visualstudio.txt --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Publish to the Visual Studio Marketplace
+        id: vsmarketplace
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          if (-not $env:VSCE_PAT) {
+            Write-Output "::warning::VSCE_PAT secret is not set; skipped the Visual Studio Marketplace. Add it and re-run 'Publish Visual Studio extension' for $env:TAG."
+            "status=skipped" >> $env:GITHUB_OUTPUT; exit 0
+          }
+          # VsixPublisher.exe ships in the Microsoft.VSSDK.BuildTools package the extension project restores.
+          dotnet restore visualstudio/src/LocalPilot.VisualStudio | Out-Null
+          $nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
+          $publisher = Get-ChildItem (Join-Path $nuget 'microsoft.vssdk.buildtools') -Recurse -Filter VsixPublisher.exe | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $publisher) { Write-Error "VsixPublisher.exe not found in Microsoft.VSSDK.BuildTools"; exit 1 }
+          & $publisher.FullName publish -payload "localpilot-visualstudio-$env:VERSION.vsix" -publishManifest visualstudio/publishManifest.json -personalAccessToken $env:VSCE_PAT -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02"
+          if ($LASTEXITCODE -ne 0) { "status=failed" >> $env:GITHUB_OUTPUT; exit $LASTEXITCODE }
+          "status=published" >> $env:GITHUB_OUTPUT
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Visual Studio extension $TAG"
+            echo ""
+            echo "| Step | Result |"
+            echo "|---|---|"
+            echo "| GitHub Release asset | localpilot-visualstudio-$VERSION.vsix |"
+            echo "| Visual Studio Marketplace | ${{ steps.vsmarketplace.outputs.status || 'failed' }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     name: Tag, release & publish

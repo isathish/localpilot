@@ -1,5 +1,6 @@
 import * as readline from 'readline';
 import { AgentEvent, ALL_MODES, ApprovalDecision, ApprovalOptions, Session, TodoItem } from '../types';
+import { useClientFiles } from './acpFs';
 
 /**
  * `localpilot --acp`: the agent behind the Agent Client Protocol (JSON-RPC 2.0, one message per line on stdio), so
@@ -7,7 +8,8 @@ import { AgentEvent, ALL_MODES, ApprovalDecision, ApprovalOptions, Session, Todo
  * `authenticate` (nothing to do), `session/new`, `session/load` (replays a saved chat), `session/prompt`,
  * `session/cancel`, `session/set_mode`, `session/set_model` and `session/set_config_option` (mode, model). Runs stream
  * back as `session/update` notifications; approvals become `session/request_permission` requests. Nothing is
- * approved without asking the client unless the user chose "always" for that kind in the session.
+ * approved without asking the client unless the user chose "always" for that kind in the session. A client that
+ * advertises `fs.readTextFile` / `fs.writeTextFile` gets text documents read and saved through it (see acpFs.ts).
  */
 
 export const ACP_PROTOCOL_VERSION = 1;
@@ -121,6 +123,17 @@ export function toolTitle(name: string, args: Json): string {
   }
 }
 
+/** Pure: the path of a `file://` URI (decoded; `file:///C:/x` is `C:/x` on Windows); other URIs as given. */
+export function uriPath(uri: string): string {
+  let p = uri.replace(/^file:\/\//, '');
+  try {
+    p = decodeURIComponent(p);
+  } catch {
+    /* keep it encoded */
+  }
+  return /^\/[A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p;
+}
+
 /** Pure: the user's prompt from ACP content blocks — text, embedded resources as file blocks, links, images. */
 export function promptFromBlocks(blocks: unknown): { text: string; images: string[] } {
   const parts: string[] = [];
@@ -135,14 +148,14 @@ export function promptFromBlocks(blocks: unknown): { text: string; images: strin
       images.push(b.data);
     } else if (b.type === 'resource' && b.resource && typeof b.resource === 'object') {
       const r = b.resource as Json;
-      const where = String(r.uri ?? '').replace(/^file:\/\//, '');
+      const where = uriPath(String(r.uri ?? ''));
       if (typeof r.text === 'string') {
         parts.push(`<file path="${where}">\n${r.text}\n</file>`);
       } else {
         parts.push(`@${where}`);
       }
     } else if (b.type === 'resource_link' && typeof b.uri === 'string') {
-      parts.push(`@${decodeURIComponent(b.uri.replace(/^file:\/\//, ''))}`);
+      parts.push(`@${uriPath(b.uri)}`);
     }
   }
   return { text: parts.join('\n\n').trim(), images };
@@ -222,13 +235,20 @@ export class AcpServer {
 
   private async dispatch(method: string, params: Json): Promise<unknown> {
     switch (method) {
-      case 'initialize':
+      case 'initialize': {
+        const fsCaps = (((params.clientCapabilities ?? {}) as Json).fs ?? {}) as Json;
+        const read = fsCaps.readTextFile === true;
+        const write = fsCaps.writeTextFile === true;
+        if (read || write) {
+          useClientFiles({ read: read ? (p) => this.readTextFile(p) : undefined, write: write ? (p, c) => this.writeTextFile(p, c) : undefined });
+        }
         return {
           protocolVersion: ACP_PROTOCOL_VERSION,
           agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, mcpCapabilities: { http: false, sse: false } },
           authMethods: [],
           agentInfo: { name: 'localpilot', title: 'LocalPilot', version: this.host.version },
         };
+      }
       case 'authenticate':
         return {};
       case 'session/new': {
@@ -329,8 +349,29 @@ export class AcpServer {
     }
   }
 
+  /** `fs/read_text_file` for the running session: the editor's text (its unsaved buffer included), undefined on failure. */
+  async readTextFile(path: string): Promise<string | undefined> {
+    const sessionId = this.activeSessionId();
+    if (!sessionId) {
+      return undefined;
+    }
+    const r = (await this.request('fs/read_text_file', { sessionId, path }).catch(() => undefined)) as Json | undefined;
+    return typeof r?.content === 'string' ? r.content : undefined;
+  }
+
+  /** `fs/write_text_file` for the running session; false when no session runs. Rejects when the editor refuses. */
+  async writeTextFile(path: string, content: string): Promise<boolean> {
+    const sessionId = this.activeSessionId();
+    if (!sessionId) {
+      return false;
+    }
+    await this.request('fs/write_text_file', { sessionId, path, content });
+    return true;
+  }
+
   /** The client went away: pending permission requests are refused and running prompts stopped. */
   close(): void {
+    useClientFiles(undefined);
     for (const [id, settle] of this.pending) {
       settle({ error: { message: 'client disconnected' } });
       this.pending.delete(id);

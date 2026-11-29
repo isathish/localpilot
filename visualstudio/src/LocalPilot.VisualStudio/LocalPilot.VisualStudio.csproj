@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The LocalPilot extension for Visual Studio 2022 (17.14+) and Visual Studio 2026: an out-of-process
+    VisualStudio.Extensibility extension that runs the bundled `localpilot` CLI as an Agent Client Protocol agent.
+
+    Windows only: producing the .vsix needs the VSSDK tools (VsixUtil.exe). On macOS/Linux the C# still compiles with
+      dotnet build -p:EnableWindowsTargeting=true -p:CreateVsixContainer=false
+    Before packaging, copy the CLI into ./cli:  node esbuild.js && node visualstudio/build/copy-cli.mjs
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <RootNamespace>LocalPilot.VisualStudio</RootNamespace>
+    <AssemblyName>LocalPilot.VisualStudio</AssemblyName>
+    <NeutralLanguage>en-US</NeutralLanguage>
+    <!-- One VSIX for x64 and Arm64 Visual Studio (the extension is managed code; Node.js is the user's). -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- NU1902/NU1903: the SDK pins assemblies that Visual Studio itself ships and services at runtime. -->
+    <NoWarn>$(NoWarn);NU1902;NU1903</NoWarn>
+    <!-- The settings and Output window APIs are marked preview in the 17.14 SDK (stable in 18.x); both work in 17.14 and 18.x. -->
+    <NoWarn>$(NoWarn);VSEXTPREVIEW_SETTINGS;VSEXTPREVIEW_OUTPUTWINDOW</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.Extensibility.Sdk" Version="17.14.40608" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.VisualStudio.Extensibility.Build" Version="17.14.40608" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LocalPilot.Acp\LocalPilot.Acp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="ToolWindows\ChatControl.xaml" LogicalName="$(RootNamespace).ToolWindows.ChatControl.xaml" />
+    <Page Remove="ToolWindows\ChatControl.xaml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Marketplace and Extension Manager assets. -->
+    <Content Include="..\..\..\media\logo.png" Link="Images\logo.png" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+    <Content Include="..\..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+    <Content Include="..\..\overview.md" Link="overview.md" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+    <!-- The bundled CLI (copied by visualstudio/build/copy-cli.mjs). -->
+    <Content Include="cli\**\*" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+  </ItemGroup>
+
+  <!-- A VSIX without the agent would install but never start: fail the Release build instead. -->
+  <Target Name="LocalPilotCheckCli" BeforeTargets="Build" Condition="'$(Configuration)' == 'Release' And '$(CreateVsixContainer)' != 'false' And !Exists('cli\dist\cli.js')">
+    <Error Text="cli\dist\cli.js is missing. Run `node esbuild.js` and `node visualstudio/build/copy-cli.mjs` in the repo first." />
+  </Target>
+</Project>

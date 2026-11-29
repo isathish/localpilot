@@ -1,0 +1,180 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace LocalPilot.Acp.Text;
+
+public enum MarkdownBlockKind
+{
+    Paragraph,
+    Heading,
+    Code,
+    ListItem,
+    Quote,
+    Rule,
+    Table,
+}
+
+/// <summary>A block of an answer: the chat renders paragraphs as wrapped text and code as a monospace box with Copy.</summary>
+public sealed record MarkdownBlock(MarkdownBlockKind Kind, string Text, int Level = 0, string? Language = null, string? Marker = null);
+
+/// <summary>
+/// Splits markdown into blocks for a native (non-HTML) rendering: fenced code (also while it is still streaming),
+/// headings, list items, quotes, rules, tables (kept as monospace text) and paragraphs. Inline emphasis and code spans
+/// are reduced to plain text, links to "text (url)".
+/// </summary>
+public static partial class MarkdownBlocks
+{
+    public static IReadOnlyList<MarkdownBlock> Parse(string? markdown)
+    {
+        var blocks = new List<MarkdownBlock>();
+        if (string.IsNullOrEmpty(markdown))
+        {
+            return blocks;
+        }
+
+        var lines = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var para = new StringBuilder();
+        void FlushPara()
+        {
+            if (para.Length > 0)
+            {
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Paragraph, Inline(para.ToString().Trim())));
+                para.Clear();
+            }
+        }
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i];
+            var fence = FencePattern().Match(line);
+            if (fence.Success)
+            {
+                FlushPara();
+                string marker = fence.Groups[1].Value;
+                string lang = fence.Groups[2].Value.Trim();
+                var code = new StringBuilder();
+                int j = i + 1;
+                for (; j < lines.Length; j++)
+                {
+                    if (lines[j].TrimStart().StartsWith(marker, StringComparison.Ordinal) && lines[j].Trim().Trim(marker[0]).Length == 0)
+                    {
+                        break;
+                    }
+
+                    code.Append(code.Length > 0 ? "\n" : string.Empty).Append(lines[j]);
+                }
+
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Code, code.ToString(), Language: lang.Length > 0 ? lang : null));
+                i = j;
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                FlushPara();
+                continue;
+            }
+
+            var heading = HeadingPattern().Match(line);
+            if (heading.Success)
+            {
+                FlushPara();
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Heading, Inline(heading.Groups[2].Value.Trim()), heading.Groups[1].Value.Length));
+                continue;
+            }
+
+            if (RulePattern().IsMatch(line))
+            {
+                FlushPara();
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Rule, string.Empty));
+                continue;
+            }
+
+            var item = ListPattern().Match(line);
+            if (item.Success)
+            {
+                FlushPara();
+                string marker = item.Groups[2].Value;
+                string text = item.Groups[3].Value;
+                var task = TaskPattern().Match(text);
+                if (task.Success)
+                {
+                    marker = task.Groups[1].Value.Trim().Length > 0 ? "☑" : "☐";
+                    text = text[task.Length..];
+                }
+                else if (!char.IsDigit(marker[0]))
+                {
+                    marker = "•";
+                }
+
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.ListItem, Inline(text.Trim()), item.Groups[1].Value.Replace("\t", "  ", StringComparison.Ordinal).Length / 2, Marker: marker));
+                continue;
+            }
+
+            if (line.TrimStart().StartsWith('>'))
+            {
+                FlushPara();
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Quote, Inline(line.TrimStart().TrimStart('>').Trim())));
+                continue;
+            }
+
+            if (line.TrimStart().StartsWith('|'))
+            {
+                FlushPara();
+                var table = new StringBuilder(line.Trim());
+                while (i + 1 < lines.Length && lines[i + 1].TrimStart().StartsWith('|'))
+                {
+                    string row = lines[++i].Trim();
+                    if (!TableRulePattern().IsMatch(row))
+                    {
+                        table.Append('\n').Append(row);
+                    }
+                }
+
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Table, table.ToString()));
+                continue;
+            }
+
+            para.Append(para.Length > 0 ? " " : string.Empty).Append(line.Trim());
+        }
+
+        FlushPara();
+        return blocks;
+    }
+
+    /// <summary>Plain text of inline markdown: **bold**, *em*, `code`, [text](url) → text (url).</summary>
+    public static string Inline(string text)
+    {
+        text = LinkPattern().Replace(text, m => m.Groups[1].Value == m.Groups[2].Value ? m.Groups[1].Value : $"{m.Groups[1].Value} ({m.Groups[2].Value})");
+        text = BoldPattern().Replace(text, "$2");
+        text = CodeSpanPattern().Replace(text, "$1");
+        return text;
+    }
+
+    [GeneratedRegex(@"^\s*(```+|~~~+)(.*)$")]
+    private static partial Regex FencePattern();
+
+    [GeneratedRegex(@"^(#{1,6})\s+(.*)$")]
+    private static partial Regex HeadingPattern();
+
+    [GeneratedRegex(@"^\s*([-*_])(\s*\1){2,}\s*$")]
+    private static partial Regex RulePattern();
+
+    [GeneratedRegex(@"^(\s*)([-*+]|\d+[.)])\s+(.*)$")]
+    private static partial Regex ListPattern();
+
+    [GeneratedRegex(@"^\[([ xX])\]\s+")]
+    private static partial Regex TaskPattern();
+
+    [GeneratedRegex(@"^\|?\s*:?-{2,}")]
+    private static partial Regex TableRulePattern();
+
+    [GeneratedRegex(@"\[([^\]]+)\]\(([^)\s]+)\)")]
+    private static partial Regex LinkPattern();
+
+    [GeneratedRegex(@"(\*\*|__)(.+?)\1")]
+    private static partial Regex BoldPattern();
+
+    [GeneratedRegex(@"`([^`]+)`")]
+    private static partial Regex CodeSpanPattern();
+}
