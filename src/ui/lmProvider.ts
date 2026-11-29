@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { getConfig } from '../config';
 import { effectiveContextWindow } from '../context/contextManager';
-import { estimateTokens } from '../context/tokenizer';
+import { estimateImageTokens, estimateTokens, ImageTokenKind } from '../context/tokenizer';
+import { imageKindFor } from '../agent/contextSupport';
 import { ProviderRegistry } from '../providers/registry';
 import { ChatMessage, ModelInfo, ToolDefinition } from '../types';
 
@@ -103,21 +104,24 @@ export class LocalModelChatProvider implements vscode.LanguageModelChatProvider,
     }
   }
 
-  async provideTokenCount(_model: vscode.LanguageModelChatInformation, text: string | vscode.LanguageModelChatRequestMessage): Promise<number> {
+  async provideTokenCount(model: vscode.LanguageModelChatInformation, text: string | vscode.LanguageModelChatRequestMessage): Promise<number> {
     if (typeof text === 'string') {
       return estimateTokens(text);
     }
-    return text.content.reduce<number>((n, p) => n + partTokens(p), 4);
+    // Images are counted the way the model's provider bills them (the same estimator the agent loop uses).
+    const info = this.providers.cachedModels().find((m) => m.id === model.id);
+    const kind = info ? imageKindFor(this.providers.get(info.providerId)?.type ?? '', info) : 'default';
+    return text.content.reduce<number>((n, p) => n + partTokens(p, kind), 4);
   }
 }
 
 /** The window the model really runs with (num_ctx for local models) and the share of it reserved for output. */
 function tokenBudget(m: ModelInfo): { win: number; out: number } {
-  const win = m.remote ? m.contextWindow : effectiveContextWindow(m, getConfig().contextWindow);
+  const win = effectiveContextWindow(m, getConfig().contextWindow);
   return { win, out: Math.max(1, Math.min(m.maxOutputTokens, Math.floor(win / 4))) };
 }
 
-function partTokens(p: unknown): number {
+function partTokens(p: unknown, kind: ImageTokenKind = 'default'): number {
   if (p instanceof vscode.LanguageModelTextPart) {
     return estimateTokens(p.value);
   }
@@ -125,10 +129,10 @@ function partTokens(p: unknown): number {
     return estimateTokens(p.name + JSON.stringify(p.input ?? {}));
   }
   if (p instanceof vscode.LanguageModelToolResultPart) {
-    return p.content.reduce<number>((n, c) => n + partTokens(c), 4);
+    return p.content.reduce<number>((n, c) => n + partTokens(c, kind), 4);
   }
   if (isDataPart(p)) {
-    return p.mimeType.startsWith('image/') ? 256 : estimateTokens(Buffer.from(p.data).toString('utf8'));
+    return p.mimeType.startsWith('image/') ? estimateImageTokens(Buffer.from(p.data).toString('base64'), kind) : estimateTokens(Buffer.from(p.data).toString('utf8'));
   }
   return 32;
 }

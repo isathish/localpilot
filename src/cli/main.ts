@@ -95,6 +95,7 @@ import { createCompleter } from './completer';
 import { exitSummary, gitState, nextMode, statusLineText } from './statusLine';
 import { contextPercent } from '../agent/reports';
 import { effectiveContextWindow } from '../context/contextManager';
+import { attachmentBudgetChars, budgetAttachments, trimmedNotice } from '../context/attachmentBudget';
 import { NdjsonWriter, runUsage } from './ndjson';
 import { atRefs, EXIT_CODES_HELP, exitCodeFor, parseDuration, readSystemArg, REQUIRE_VERIFIED_HELP, RunOutcome, runProviderList, withStdin, YOLO_TOOLS, finishReasonFor } from './headless';
 import { CliHealing, attemptBudget, createCliHealing } from './healing';
@@ -1181,7 +1182,15 @@ async function askQuestionsNow(questions: UserQuestion[], rl: readline.Interface
 async function runTurn(core: Core, session: Session, text: string, files: string[], r: Renderer, rl: readline.Interface | undefined, control: RunControl, opts: { modelRef?: string; permissionAllow?: string[]; display?: string; images?: string[]; toolFilter?: string[]; roleOverride?: string; resume?: boolean } = {}): Promise<string> {
   let content = text;
   const root = session.worktree ? path.join(session.worktree.path, session.worktree.subdir ?? '') : undefined;
-  const blocks = await Promise.all(files.map((f) => core.workspace.readAttachment(f, root, { query: text })));
+  const read = await Promise.all(files.map((f) => core.workspace.readAttachment(f, root, { query: text })));
+  // All attachments together get ~40% of the window: the largest are trimmed first, with a note to the model and here.
+  const known = core.providers.cachedModels().find((m) => m.id === (opts.modelRef || session.model || getConfig().defaultModel));
+  const window = known ? effectiveContextWindow(known, getConfig().contextWindow) : 32768;
+  const fitted = budgetAttachments(read, attachmentBudgetChars(window));
+  if (fitted.trimmed.length) {
+    r.note(trimmedNotice(fitted.trimmed, window));
+  }
+  const blocks = fitted.blocks;
   if (blocks.some(Boolean)) {
     content = `${blocks.filter(Boolean).join('\n\n')}\n\n${text}`;
   }
@@ -1279,7 +1288,7 @@ async function runTurn(core: Core, session: Session, text: string, files: string
           case 'rules_applied': r.note(`Conditional rules applied: ${((p.files as string[]) ?? []).join(', ')}`); break;
           case 'hook': if (!p.childId && p.status !== 'running') {r.note(`⚙ ${p.event} ${p.name}${p.tool ? ` (${p.tool})` : ''} → ${p.status === 'blocked' ? yellow('blocked') : p.status === 'failed' ? red('failed') : 'ok'}${typeof p.ms === 'number' ? dim(` ${p.ms} ms`) : ''}`);} break;
           case 'subagent_start': r.note(`↳ subagent ${p.agent}: ${String(p.label || p.prompt).slice(0, 80)}`); break;
-          case 'nudge': r.note(p.reason === 'length' ? `↺ the reply was cut off at the output limit — ${p.continued ? 'asking the model to continue' : 'asking for a shorter call'}` : `↺ ${p.reason === 'malformed' ? 'the tool call did not parse' : p.reason === 'shown' ? 'the tool call was written as text, not made' : p.reason === 'stale' ? 'the workers already finished; asking for their results' : 'the reply claimed an action no tool performed'} — asking the model to act`); break;
+          case 'nudge': r.note(p.reason === 'truncated' ? '↺ the server cut the prompt to fit the model\'s window — compacting and asking again' : p.reason === 'length' ? `↺ the reply was cut off at the output limit — ${p.continued ? 'asking the model to continue' : 'asking for a shorter call'}` : `↺ ${p.reason === 'malformed' ? 'the tool call did not parse' : p.reason === 'shown' ? 'the tool call was written as text, not made' : p.reason === 'stale' ? 'the workers already finished; asking for their results' : 'the reply claimed an action no tool performed'} — asking the model to act`); break;
           case 'steer': r.note(`↩ your message${Number(p.count) === 1 ? ' was' : 's were'} added to the conversation`); break;
           case 'subagent_end': r.note(`↲ subagent ${p.agent} ${p.error ? red('failed') : 'done'}`); break;
           case 'error': r.error(e.payload && typeof e.payload === 'object' ? String(p.message ?? p.latest ?? 'error') : String(e.payload)); break;
@@ -3123,7 +3132,7 @@ async function main(): Promise<void> {
         if (cmd === 'memory' && (await memorySlash(arg, { c: core.continuity, style: STYLE }))) {
           return true;
         }
-        return infoSlash(cmd, arg, { session: () => session, store, providers: core.providers, skills: core.skills, memory: core.memory, workspace: core.workspace, plugins: core.plugins, mcp: core.mcp, style: STYLE, md, status: (t) => (t ? renderer.status(t) : renderer.clearStatus()), onAutoApprove: () => rl!.setPrompt(promptText()) });
+        return infoSlash(cmd, arg, { session: () => session, store, providers: core.providers, skills: core.skills, memory: core.memory, workspace: core.workspace, plugins: core.plugins, mcp: core.mcp, style: STYLE, md, status: (t) => (t ? renderer.status(t) : renderer.clearStatus()), onAutoApprove: () => rl!.setPrompt(promptText()), hooks: core.runner.hooks });
       case 'skill': case 'agent': {
         const task = taskCommand(core, cmd, arg);
         if (!task || 'error' in task) { console.log(task ? red(task.error) : dim(`usage: /${cmd} <name> <task>`)); return true; }

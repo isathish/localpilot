@@ -25,6 +25,8 @@ import { shortcutGroups, shortcutsMarkdown } from './shortcuts';
 import { isEmptySession, SessionStore } from '../sessions/sessionStore';
 import { HistoryPage, HistoryQuery } from '../sessions/historyQuery';
 import { archiveCompaction } from '../sessions/transcriptArchive';
+import { attachmentBudgetChars, budgetAttachments, trimmedNotice } from '../context/attachmentBudget';
+import { reattachReader, runManualPreCompact } from '../agent/contextSupport';
 import { contextReport, memoryReport } from '../agent/reports';
 import { AgentEvent, ALL_MODES, ChatMessage, isSpecialistId, isWriteMode, ModelInfo, Session, SPECIALIST_IDS, UserAnswer, UserQuestion } from '../types';
 import { SPECIALISTS } from '../agent/builtinAgents';
@@ -381,7 +383,7 @@ export type FromWebview =
   | { type: 'attachRef'; ref: string }
   | { type: 'pickAttachment' }
   /** `retry`: "Compact and retry" on a turn the model rejected as too long sends the last message again afterwards. */
-  | { type: 'compactNow'; sessionId: string; retry?: boolean }
+  | { type: 'compactNow'; sessionId: string; retry?: boolean; focus?: string }
   | { type: 'clearSession'; sessionId: string }
   /** Welcome screen context strip: open a folder (chat-only window) or the queue of tasks that need the user. */
   | { type: 'workspaceAction'; action: 'openFolder' | 'interventions' | 'addFolder' | 'rebuildIndex' }
@@ -2624,14 +2626,16 @@ export class ChatController implements vscode.Disposable {
         try {
           const { provider, model: picked } = await this.providers.resolve(s.model);
           const model = { ...picked, contextWindow: effectiveContextWindow(picked, getConfig().contextWindow) };
-          const cm = new ContextManager({ compactionThreshold: 0, maxToolOutputChars: getConfig().maxToolOutputChars, keepAlive: getConfig().keepAlive || undefined, scale: () => tokenCalibration.scale(model.id), strategy: getConfig().compactionStrategy === 'basic' ? 'basic' : 'agentic' });
+          const root = this.sessionRoot(s.id);
+          const cm = new ContextManager({ compactionThreshold: 0, maxToolOutputChars: getConfig().maxToolOutputChars, keepAlive: getConfig().keepAlive || undefined, scale: () => tokenCalibration.scale(model.id), strategy: getConfig().compactionStrategy === 'basic' ? 'basic' : 'agentic', reattach: { readFile: reattachReader(root), todos: () => s.todos } });
           if (s.messages.length > 6 && cm.strategy !== 'basic') {
             this.broadcast({ type: 'toast', level: 'info', text: `Compacting with ${model.name}…` });
           }
           const snapshot = s.messages;
           const len = snapshot.length;
+          await runManualPreCompact(this.runner.hooks, s.id, msg.focus ?? '', root);
           // A server that stalls must not leave the chat stuck in "compacting": give up after 3 minutes, history unchanged.
-          const res = await cm.compact(s.messages, provider, model, AbortSignal.timeout(180_000), 4, false);
+          const res = await cm.compact(s.messages, provider, model, AbortSignal.timeout(180_000), 4, false, { focus: msg.focus });
           if (!this.store.get(s.id)) {
             return; // the chat was deleted meanwhile
           }
@@ -4589,6 +4593,14 @@ export class ChatController implements vscode.Disposable {
     if (failed.length) {
       this.broadcast({ type: 'toast', level: 'warn', text: `Could not attach ${failed.join(', ')}` });
     }
+    // All attachments together get ~40% of the window: the largest are trimmed first, with a note to the model and here.
+    const known = this.providers.cachedModels().find((m) => m.id === (session?.model || getConfig().defaultModel));
+    const window = known ? effectiveContextWindow(known, getConfig().contextWindow) : 32768;
+    const fitted = budgetAttachments(blocks, attachmentBudgetChars(window));
+    if (fitted.trimmed.length) {
+      this.broadcast({ type: 'toast', level: 'info', text: trimmedNotice(fitted.trimmed, window) });
+    }
+    blocks.splice(0, blocks.length, ...(fitted.blocks as string[]));
     // Binaries, unreadable documents and oversized PDFs are attached as a note; say so in the chat too.
     const notes = blocks.map((b) => /^<(?:attachment|url_content) [^>]*(?:kind="(?:binary|image)"|error="(?!not found)[^"]*")[^>]*>\n([^\n]*)/.exec(b ?? '')?.[1]).filter((n): n is string => !!n);
     if (notes.length) {
@@ -5063,7 +5075,8 @@ export class ChatController implements vscode.Disposable {
         return '';
       case 'compact':
       case 'smol':
-        void this.handle({ type: 'compactNow', sessionId: session.id });
+        // `/compact <instructions>`: what the summary should focus on.
+        void this.handle({ type: 'compactNow', sessionId: session.id, ...(rest.trim() ? { focus: rest.trim() } : {}) });
         return '';
       case 'newtask':
         void this.newTask(session.id, rest.trim());

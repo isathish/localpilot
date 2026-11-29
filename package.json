@@ -2007,7 +2007,7 @@
           "type": "number",
           "default": 32768,
           "minimum": 0,
-          "description": "Requested context window in tokens (num_ctx for Ollama), capped by the model's maximum. 0 = use the model's full native window (the largest it supports — needs enough RAM/VRAM). The same number drives compaction, so the conversation is summarised before the server would have to truncate it."
+          "description": "Requested context window in tokens for local models (num_ctx for Ollama), capped by the model's maximum. Cloud models always use their full window (limit one with the provider's modelOverrides.<model>.contextWindow). 0 = use the model's full native window (the largest it supports — needs enough RAM/VRAM). The same number drives compaction, so the conversation is summarised before the server would have to truncate it."
         },
         "localpilot.maxOutputTokens": {
           "type": "number",
@@ -2429,7 +2429,7 @@
         "localpilot.maxToolOutputChars": {
           "type": "number",
           "default": 24000,
-          "description": "Tool outputs longer than this are truncated (head + tail) before being sent to the model."
+          "description": "Tool outputs longer than this are truncated (head + tail) before being sent to the model. Never more than ~20% of the context window either; the outputs of one step share what is left of it."
         },
         "localpilot.maxIterations": {
           "type": "integer",

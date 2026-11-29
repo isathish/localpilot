@@ -241,7 +241,7 @@ async function headBytes(fsPath: string, n = 8192): Promise<Uint8Array> {
 }
 
 /** One file (or cached tool output) of a read_file call. Throws when the file cannot be found. */
-async function readOne(req: ReadRequest, ctx: ToolContext, maxChars: number): Promise<ToolResult> {
+async function readOne(req: ReadRequest, ctx: ToolContext, maxChars: number, files = 1): Promise<ToolResult> {
   if (isCacheRef(req.path)) {
     return readOneFile(req, ctx, maxChars);
   }
@@ -250,11 +250,11 @@ async function readOne(req: ReadRequest, ctx: ToolContext, maxChars: number): Pr
   if (refused) {
     return refused;
   }
-  const r = await readOneFile(req, ctx, maxChars);
+  const r = await readOneFile(req, ctx, maxChars, files);
   return note ? { ...r, content: `${note}\n${r.content}` } : r;
 }
 
-async function readOneFile(req: ReadRequest, ctx: ToolContext, maxChars: number): Promise<ToolResult> {
+async function readOneFile(req: ReadRequest, ctx: ToolContext, maxChars: number, files = 1): Promise<ToolResult> {
   if (isCacheRef(req.path)) {
     const text = toolResultCache.get(req.path);
     if (text === undefined) {
@@ -297,6 +297,20 @@ async function readOneFile(req: ReadRequest, ctx: ToolContext, maxChars: number)
   if (!open && uri.scheme === 'file' && looksBinary(await headBytes(uri.fsPath))) {
     return { content: `${shown}: binary file, ${stat.size.toLocaleString()} bytes. It cannot be shown as text.`, isError: true };
   }
+  // The same range of a file that has not changed since it was read (and is still in the conversation): a short note.
+  // Unsaved edits change the text without changing the file on disk: their version counts then.
+  const fingerprint = `${stat.mtime}:${stat.size}:${open?.isDirty ? open.version : ''}`;
+  const unchanged = ctx.reads?.unchanged(uri.fsPath, req.start, req.end, fingerprint, shown);
+  if (unchanged) {
+    return { content: unchanged };
+  }
+  const r = await readTextWindow(uri, open, shown, req, maxChars);
+  ctx.reads?.record(uri.fsPath, req.start, req.end, fingerprint, ctx.callId, files);
+  return r;
+}
+
+/** The numbered lines of a text file in `req`'s range, from the open editor or from disk. */
+async function readTextWindow(uri: vscode.Uri, open: vscode.TextDocument | undefined, shown: string, req: ReadRequest, maxChars: number): Promise<ToolResult> {
   let total: number;
   let line: (i: number) => string;
   try {
@@ -355,13 +369,14 @@ export const readFileTool: Tool = {
     if (typeof reqs === 'string') {
       return { content: reqs, isError: true };
     }
-    // Windows fit the tool-output limit, so the result is never truncated (and re-cached) by the agent loop.
-    const budget = windowBudget(getConfig().maxToolOutputChars, reqs.length);
+    // Windows fit the tool-output limit (this call's share of the window, set by the agent loop), so the result is
+    // never truncated (and re-cached) by the agent loop.
+    const budget = windowBudget(ctx.maxOutputChars ?? getConfig().maxToolOutputChars, reqs.length);
     if (reqs.length === 1) {
       return readOne(reqs[0], ctx, budget);
     }
     const results = await Promise.all(
-      reqs.map((r) => readOne(r, ctx, budget).catch((e: unknown): ToolResult => ({ content: `File: ${r.path}\nError: ${e instanceof Error ? e.message : String(e)}`, isError: true })))
+      reqs.map((r) => readOne(r, ctx, budget, reqs.length).catch((e: unknown): ToolResult => ({ content: `File: ${r.path}\nError: ${e instanceof Error ? e.message : String(e)}`, isError: true })))
     );
     const images = results.flatMap((r) => r.images ?? []);
     return { content: results.map((r) => r.content).join('\n\n'), isError: results.every((r) => r.isError), images: images.length ? images : undefined };

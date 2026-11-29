@@ -5,7 +5,7 @@ import { ChatMessage, Session, SessionSummary } from '../types';
 import { messageHash, SavedShape, SaveHint, SessionStoreBridge } from './sessionShape';
 import { sessionHtml, sessionMarkdown } from './sessionExport';
 import { userText } from '../agent/clarify';
-import { ArchiveRecord, parseArchive, rebuildBefore } from './transcriptArchive';
+import { ArchiveRecord, fullTranscript, parseArchive, rebuildBefore, restoreOriginals } from './transcriptArchive';
 import { HistoryPage, HistoryQuery, queryHistory } from './historyQuery';
 
 const ARCHIVE_SUFFIX = '.archive.jsonl';
@@ -762,8 +762,18 @@ export class SessionStore implements vscode.Disposable {
   async historyBefore(s: Session, messageIndex: number): Promise<ChatMessage[]> {
     const kept = s.messages.slice(0, messageIndex);
     const seq = s.messages[messageIndex]?.meta?.archived;
+    // Only prune passes ran (or the target is after the last summary): the kept messages, with the tool outputs
+    // that were pruned or stubbed brought back from the archive.
     if (seq === undefined || !kept.some((m) => m.meta?.summary)) {
-      return kept;
+      if (!kept.some((m) => m.meta?.archived !== undefined)) {
+        return kept;
+      }
+      const restored = restoreOriginals(kept, await this.loadArchive(s.id));
+      if (seq !== undefined) {
+        // The archive is the conversation in order: what it holds from the rewound message on is gone.
+        await this.truncateArchive(s.id, seq);
+      }
+      return restored;
     }
     const original = rebuildBefore(await this.loadArchive(s.id), seq);
     if (!original) {
@@ -866,7 +876,12 @@ export class SessionStore implements vscode.Disposable {
 
   async exportMarkdown(id: string): Promise<string> {
     const s = this.get(id);
-    return s ? sessionMarkdown(s) : '';
+    if (!s) {
+      return '';
+    }
+    // The full transcript: what compaction summarised and pruning cut comes back from the archive.
+    const records = await this.loadArchive(id).catch(() => []);
+    return sessionMarkdown(records.length ? { ...s, messages: fullTranscript(records, s.messages) } : s);
   }
 
   /** A self-contained HTML page of the Markdown export (no scripts, no external resources). */

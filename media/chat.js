@@ -2481,6 +2481,7 @@
       stale: 'The workers already finished — asking the model to report their results instead of re-announcing the hand-off.',
       malformed: 'The tool call could not be parsed — asking the model to resend it.',
       length: 'The reply was cut off at the output limit — asking the model for a shorter call.',
+      truncated: 'The server cut the prompt to fit the model\'s window, so this reply missed part of the conversation — compacting and asking again.',
     }[reason] || 'Nothing was executed — asking the model to act or explain.';
     return el('div', 'note nudge', `${I.warn}<span>${esc(why)}</span>`);
   }

@@ -12,6 +12,10 @@ import { ProviderRegistry } from '../../providers/registry';
 import { SessionStore } from '../../sessions/sessionStore';
 import { archiveCompaction } from '../../sessions/transcriptArchive';
 import { Session } from '../../types';
+import { formatBreakdown } from '../../context/contextBreakdown';
+import { reattachReader, runManualPreCompact } from '../../agent/contextSupport';
+import type { HookRunner } from '../../agent/hooks';
+import * as path from 'path';
 import { Style } from '../providers';
 import { parseSettingValue, settingKey, settingsRows } from '../settingsView';
 import { cliOverrides, effectiveSettings, isAutoApprove, setAutoApprove, CLI_SETTINGS_PATH } from '../vscodeShim';
@@ -33,6 +37,8 @@ export interface InfoSlashContext {
   /** Auto-approve was switched: redraw the prompt (it shows `[auto]`). */
   onAutoApprove?: () => void;
   out?: NodeJS.WritableStream;
+  /** Hooks of the session (PreCompact runs before `/compact`). */
+  hooks?: Pick<HookRunner, 'has' | 'run'>;
 }
 
 /**
@@ -49,13 +55,16 @@ export async function infoSlash(cmd: string, arg: string, ctx: InfoSlashContext)
     case 'smol': {
       const { provider, model: picked } = await ctx.providers.resolve(session.model);
       const model = { ...picked, contextWindow: effectiveContextWindow(picked, getConfig().contextWindow) };
-      const cm = new ContextManager({ compactionThreshold: 0, maxToolOutputChars: getConfig().maxToolOutputChars, keepAlive: getConfig().keepAlive || undefined, scale: () => tokenCalibration.scale(model.id), strategy: getConfig().compactionStrategy === 'basic' ? 'basic' : 'agentic' });
+      const root = session.worktree ? path.join(session.worktree.path, session.worktree.subdir ?? '') : ctx.workspace.root;
+      const cm = new ContextManager({ compactionThreshold: 0, maxToolOutputChars: getConfig().maxToolOutputChars, keepAlive: getConfig().keepAlive || undefined, scale: () => tokenCalibration.scale(model.id), strategy: getConfig().compactionStrategy === 'basic' ? 'basic' : 'agentic', reattach: { readFile: reattachReader(root), todos: () => session.todos } });
       if (session.messages.length > 6 && cm.strategy !== 'basic') {
         ctx.status(`Compacting with ${model.name}…`);
       }
       try {
+        // `/compact <instructions>`: what the summary should focus on; PreCompact hooks see it as custom_instructions.
+        await runManualPreCompact(ctx.hooks, session.id, arg.trim(), root);
         // A compaction the user asked for never drops history on failure; a stalled server gives up after 3 minutes.
-        const res = await cm.compact(session.messages, provider, model, AbortSignal.timeout(180_000), 4, false);
+        const res = await cm.compact(session.messages, provider, model, AbortSignal.timeout(180_000), 4, false, { focus: arg.trim() || undefined });
         if (res.removed > 0) {
           archiveCompaction(ctx.store, session.id, session.compactions, session.messages, res.messages);
           session.messages = res.messages;
@@ -94,7 +103,9 @@ export async function infoSlash(cmd: string, arg: string, ctx: InfoSlashContext)
       const win = ctx.providers.cachedModels().find((m) => m.id === (session.model || getConfig().defaultModel));
       const eff = win ? effectiveContextWindow(win, getConfig().contextWindow) : undefined;
       const pct = contextPercent(session.contextTokens, eff);
-      say(ctx.md(`${contextReport(session, win, eff)}${pct !== undefined ? ` · ${pct}% used` : ''}`));
+      // The same breakdown as /context in VS Code: what fills the window, by part.
+      const parts = session.contextBreakdown ? formatBreakdown(session.contextBreakdown, eff) : '';
+      say(ctx.md(`${contextReport(session, win, eff)}${pct !== undefined ? ` · ${pct}% used` : ''}${parts ? `\n\nWhat fills it (last request):\n${parts}` : '\n\nThe breakdown by part (system, rules, tools, history, files) appears after the next request.'}`));
       return true;
     }
     case 'yes':

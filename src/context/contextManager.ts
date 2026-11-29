@@ -1,6 +1,6 @@
-import { ChatMessage, CompactionDetails, LLMProvider, ModelInfo, ToolDefinition } from '../types';
+import { ChatMessage, CompactionDetails, LLMProvider, ModelInfo, TodoItem, ToolDefinition } from '../types';
 import { BASIC_KEEP_ASSISTANT, basicSummary } from './basicCompaction';
-import { estimateMessagesTokens, estimateMessageTokens, estimateTokens, estimateToolsTokens } from './tokenizer';
+import { estimateMessagesTokens, estimateMessageTokens, estimateTokens, estimateToolsTokens, ImageTokenKind } from './tokenizer';
 import { toolResultCache, ToolResultCache } from './toolResultCache';
 
 export interface ContextBudget {
@@ -98,6 +98,35 @@ export class TokenCalibration {
     return this.ratio.get(modelId) ?? 1;
   }
 
+  /**
+   * True when the server's prompt count says it truncated the prompt to the window instead of reading all of it
+   * (Ollama cuts silently to num_ctx and reports the cut size): the count fills the window (≥ 95%), or the window
+   * is full by our estimate and the count is clearly below it.
+   */
+  truncated(modelId: string, estimated: number, actual: number | undefined, window: number | undefined): boolean {
+    if (!actual || actual <= 0 || !window || window <= 0 || estimated < 256) {
+      return false;
+    }
+    if (actual >= 0.95 * window) {
+      return true;
+    }
+    const expected = estimated * this.scale(modelId);
+    return expected > window && actual < expected * 0.8;
+  }
+
+  /**
+   * After a truncation: the estimate was too low for this model, so raise its scale until the estimated prompt
+   * (`estimated`, uncalibrated) reaches the window with a 10% margin. Never lowers it.
+   */
+  raise(modelId: string, estimated: number, window: number): number {
+    if (estimated <= 0 || window <= 0) {
+      return this.scale(modelId);
+    }
+    const want = Math.min(3, Math.max(this.scale(modelId) * 1.1, (window * 1.1) / estimated));
+    this.ratio.set(modelId, Math.max(this.scale(modelId), want));
+    return this.scale(modelId);
+  }
+
   /** Records one request; returns false when the sample was rejected as implausible. */
   record(modelId: string, estimated: number, actual: number | undefined, window?: number): boolean {
     if (!actual || actual <= 0 || estimated < 256) {
@@ -128,13 +157,127 @@ export const MIN_CONTEXT_WINDOW = 4096;
  * when to compact and for the request itself (`num_ctx`), so the conversation is split before the server has to
  * truncate it silently. `requested` is the `localpilot.contextWindow` setting: `0` (or less) asks for the model's
  * full native window — the largest it supports — otherwise the setting is honoured up to that native maximum.
+ * The setting protects this machine's memory (the KV cache grows with num_ctx), so it limits local models only: a
+ * cloud model (`remote`) always gets its native window — the provider's `modelOverrides.<id>.contextWindow` when one
+ * is set, since that is applied to the listed `contextWindow`.
  */
-export function effectiveContextWindow(model: Pick<ModelInfo, 'contextWindow'>, requested: number): number {
+export function effectiveContextWindow(model: Pick<ModelInfo, 'contextWindow'> & { remote?: boolean }, requested: number): number {
   const native = Number.isFinite(model.contextWindow) && model.contextWindow > 0 ? Math.floor(model.contextWindow) : 32768;
-  if (!Number.isFinite(requested) || requested <= 0) {
+  if (model.remote || !Number.isFinite(requested) || requested <= 0) {
     return Math.max(native, MIN_CONTEXT_WINDOW);
   }
   return Math.max(MIN_CONTEXT_WINDOW, Math.min(native, Math.floor(requested)));
+}
+
+/** Characters per token used to turn a token budget into a character cap (the estimator's ~3.6, rounded up). */
+export const CHARS_PER_TOKEN = 4;
+/** One tool output may take at most this share of the window. */
+export const TOOL_OUTPUT_SHARE = 0.2;
+/** Never cut a tool output below this, however full the window: a stub that says nothing is worse than compacting. */
+export const MIN_TOOL_OUTPUT_CHARS = 2000;
+
+/** The cap for one tool output: `localpilot.maxToolOutputChars`, but never more than ~20% of the window. */
+export function toolOutputCap(setting: number, window: number): number {
+  const byWindow = Number.isFinite(window) && window > 0 ? Math.floor(window * TOOL_OUTPUT_SHARE * CHARS_PER_TOKEN) : Infinity;
+  const s = Number.isFinite(setting) && setting > 0 ? setting : 24_000;
+  return Math.min(s, Math.max(MIN_TOOL_OUTPUT_CHARS, byWindow));
+}
+
+/**
+ * The cap for each of `calls` tool outputs of one step: the single-output cap, and an even share of what is left in
+ * the window (`availableTokens`), so eight parallel reads cannot together overflow the next request.
+ */
+export function stepToolCap(cap: number, calls: number, availableTokens?: number): number {
+  if (availableTokens === undefined || !Number.isFinite(availableTokens)) {
+    return cap;
+  }
+  const share = Math.floor((Math.max(0, availableTokens) * CHARS_PER_TOKEN) / Math.max(1, calls));
+  return Math.max(Math.min(MIN_TOOL_OUTPUT_CHARS, cap), Math.min(cap, share));
+}
+
+/**
+ * Tokens the tool definitions take in the prompt (schemas sent with every request), in the model's tokens when a
+ * calibration `scale` is given. Exposed for deferred tool loading: a caller can measure a candidate tool list before
+ * offering it.
+ */
+export function toolSchemaTokens(tools: readonly ToolDefinition[], scale = 1): number {
+  return Math.ceil(estimateToolsTokens(tools) * scale);
+}
+
+/**
+ * The output tokens a request asks for (`max_tokens` / `num_predict`), computed once and used both for the request
+ * and for the budget's output reservation, so the two never disagree: the setting, at most a quarter of the window;
+ * an Anthropic request with thinking on is raised the way that provider raises it (adaptive: 16k; budget: budget +
+ * answer room), up to the model's output limit and half the window.
+ */
+export function requestOutputTokens(o: { configured: number; window: number; providerType?: string; think?: boolean | string; modelMax?: number; style?: string; thinkingTokens?: number }): number {
+  const quarter = Math.max(256, Math.floor(o.window * 0.25));
+  let n = Math.max(1, Math.min(Number.isFinite(o.configured) && o.configured > 0 ? o.configured : 4096, quarter));
+  if (o.providerType === 'anthropic' && o.think !== undefined && o.think !== false) {
+    if (o.style === 'always' || o.style === 'adaptive') {
+      n = Math.max(n, 16000);
+    } else if (o.style === 'budget' && o.thinkingTokens) {
+      n = Math.max(n, o.thinkingTokens);
+    }
+    if (o.modelMax && o.modelMax > 0) {
+      n = Math.min(n, o.modelMax);
+    }
+    n = Math.min(n, Math.max(quarter, Math.floor(o.window * 0.5)));
+  }
+  return n;
+}
+
+/** How much of each message the summariser sees, and how long its summary may be, for a window. */
+export function summaryLimits(window: number): { messageChars: number; argChars: number; maxTokens: number } {
+  const w = Number.isFinite(window) && window > 0 ? window : 32768;
+  return {
+    messageChars: Math.max(4000, Math.min(40_000, Math.floor((w * CHARS_PER_TOKEN) / 100))),
+    argChars: Math.max(300, Math.min(4000, Math.floor((w * CHARS_PER_TOKEN) / 400))),
+    maxTokens: Math.max(1500, Math.min(8000, Math.floor(w * 0.03))),
+  };
+}
+
+/** What compaction re-attaches after the summary: the current text of recently read files, and the checklist. */
+export interface ReattachSource {
+  /** Current text of a file as a tool call named it; undefined when it cannot be read. */
+  readFile(path: string): Promise<string | undefined>;
+  todos?: () => TodoItem[] | undefined;
+}
+
+/** Share of the window the re-attached files may take after a compaction. */
+export const REATTACH_SHARE = 0.15;
+
+/** Paths of read/edit tool calls, most recent first. */
+export function recentlyReadFiles(messages: readonly ChatMessage[]): string[] {
+  const out: string[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    // Files an earlier compaction re-attached are still the ones the work is on.
+    if (messages[i].meta?.reattached) {
+      for (const x of messages[i].content.matchAll(/<file path="([^"]+)">/g)) {
+        const p = x[1].replace(/&quot;/g, '"');
+        if (!out.includes(p)) {
+          out.push(p);
+        }
+      }
+    }
+    for (const c of [...(messages[i].toolCalls ?? [])].reverse()) {
+      if (!/^(read_file|edit_file|write_file)$/.test(c.name)) {
+        continue;
+      }
+      let a: { path?: unknown; files?: { path?: unknown }[] } | undefined;
+      try {
+        a = JSON.parse(c.arguments) as typeof a;
+      } catch {
+        continue;
+      }
+      for (const p of [a?.path, ...(Array.isArray(a?.files) ? a.files.map((f) => f?.path) : [])]) {
+        if (typeof p === 'string' && p && p.length < 300 && !p.startsWith('lp-cache://') && !out.includes(p)) {
+          out.push(p);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -163,8 +306,19 @@ export class ContextManager {
       cache?: ToolResultCache;
       /** `localpilot.compaction.strategy`; default agentic. */
       strategy?: 'agentic' | 'basic' | 'off';
+      /** The window of the model in use (it may change mid-run): tool outputs are capped at ~20% of it. */
+      window?: () => number;
+      /** How the provider counts image tokens (see estimateImageTokens). */
+      imageKind?: () => ImageTokenKind;
+      /** After a compaction, the recently read files (current text) and the checklist are re-attached from here. */
+      reattach?: ReattachSource;
     }
   ) {}
+
+  /** The cap for one tool output: the setting, at most ~20% of the current window. */
+  get toolOutputCap(): number {
+    return toolOutputCap(this.opts.maxToolOutputChars, this.opts.window?.() ?? 0);
+  }
 
   get strategy(): 'agentic' | 'basic' | 'off' {
     return this.opts.strategy ?? 'agentic';
@@ -185,7 +339,7 @@ export class ContextManager {
   }
 
   budget(model: ModelInfo, system: string, tools: ToolDefinition[], history: ChatMessage[], maxOutput: number): ContextBudget {
-    const raw = { system: estimateTokens(system), tools: estimateToolsTokens(tools), history: estimateMessagesTokens(history) };
+    const raw = { system: estimateTokens(system), tools: estimateToolsTokens(tools), history: estimateMessagesTokens(history, this.opts.imageKind?.()) };
     const systemTokens = this.tokens(raw.system);
     const toolsTokens = this.tokens(raw.tools);
     const historyTokens = this.tokens(raw.history);
@@ -264,9 +418,8 @@ export class ContextManager {
     return { messages, budget, compactions };
   }
 
-  /** Truncate a single tool output to the configured size, keeping head and tail. */
-  clampToolOutput(text: string): string {
-    const max = this.opts.maxToolOutputChars;
+  /** Truncate a single tool output to `max` (default: the cap for one output), keeping head and tail. */
+  clampToolOutput(text: string, max = this.toolOutputCap): string {
     if (text.length <= max) {
       return text;
     }
@@ -332,6 +485,39 @@ export class ContextManager {
     return { messages, saved };
   }
 
+  /**
+   * The server refused the prompt as too long: prune every tool output except the results of the latest assistant
+   * message with tool calls — the model has not seen those yet, so a stub would only make it call the tools again.
+   * Those are clamped instead, together at most ~a third of the window.
+   */
+  pruneForOverflow(history: ChatMessage[]): { messages: ChatMessage[]; saved: number } {
+    let last = -1;
+    for (let i = history.length - 1; i >= 0; i--) {
+      if (history[i].role === 'assistant' && history[i].toolCalls?.length) {
+        last = i;
+        break;
+      }
+    }
+    if (last < 0) {
+      return this.pruneToolOutputs(history, 0);
+    }
+    const pruned = this.pruneToolOutputs(history, history.length - last);
+    const fresh = pruned.messages.slice(last + 1).filter((m) => m.role === 'tool' || m.meta?.toolResults);
+    const window = this.opts.window?.() ?? 0;
+    const total = window > 0 ? Math.floor(window * 0.33 * CHARS_PER_TOKEN) : this.toolOutputCap * 2;
+    const each = Math.max(MIN_TOOL_OUTPUT_CHARS, Math.min(this.toolOutputCap, Math.floor(total / Math.max(1, fresh.length))));
+    let saved = pruned.saved;
+    const messages = pruned.messages.map((m, i) => {
+      if (i <= last || !(m.role === 'tool' || m.meta?.toolResults) || m.content.length <= each) {
+        return m;
+      }
+      const clamped: ChatMessage = { ...m, content: this.clampToolOutput(m.content, each) };
+      saved += estimateMessageTokens(m) - estimateMessageTokens(clamped);
+      return clamped;
+    });
+    return { messages, saved };
+  }
+
   /** Strategy 2: summarise older messages with the model. */
   async compact(
     history: ChatMessage[],
@@ -341,7 +527,9 @@ export class ContextManager {
     keepRecent = this.opts.keepRecent ?? 8,
     /** Mid-run, a failed summary falls back to dropping the older messages so the run can go on; a compaction the
      *  user asked for throws instead, so a server that is down never costs them their history. */
-    truncateOnFailure = true
+    truncateOnFailure = true,
+    /** `focus`: what the user asked the summary to concentrate on (`/compact <instructions>`). */
+    extra: { focus?: string } = {}
   ): Promise<CompactionResult> {
     const before = this.tokens(estimateMessagesTokens(history));
     if (history.length <= keepRecent + 2) {
@@ -370,11 +558,14 @@ export class ContextManager {
       return { messages: history, summary: '', removed: 0, before, after: before };
     }
     const priorSummaries = older.filter((m) => m.meta?.summary).map((m) => m.content);
+    // A larger window gets a fuller view of each message (and a longer summary): see summaryLimits.
+    const limits = summaryLimits(model.contextWindow);
     const transcript = older
-      .filter((m) => !m.meta?.summary && m !== request)
+      // Files re-attached after an earlier compaction are re-read from disk when needed, not summarised.
+      .filter((m) => !m.meta?.summary && !m.meta?.reattached && m !== request)
       .map((m) => {
-        const tc = m.toolCalls?.map((t) => `${t.name}(${t.arguments.slice(0, 300)})`).join(', ');
-        return `${m.role.toUpperCase()}: ${m.content.slice(0, 4000)}${tc ? `\n[tool calls: ${tc}]` : ''}`;
+        const tc = m.toolCalls?.map((t) => `${t.name}(${t.arguments.slice(0, limits.argChars)})`).join(', ');
+        return `${m.role.toUpperCase()}: ${m.content.slice(0, limits.messageChars)}${tc ? `\n[tool calls: ${tc}]` : ''}`;
       })
       .join('\n\n');
 
@@ -398,7 +589,7 @@ export class ContextManager {
       method = 'digest';
     } else {
       try {
-        summary = await this.summarise(provider, model, priorSummaries, transcript, signal);
+        summary = await this.summarise(provider, model, priorSummaries, transcript, signal, extra.focus, limits.maxTokens);
       } catch (e) {
         if (!truncateOnFailure || signal?.aborted) {
           throw e;
@@ -413,11 +604,53 @@ export class ContextManager {
       content: `<conversation_summary>\n${summary}\n</conversation_summary>\nContinue from here; the summary above replaces earlier messages.`,
       meta: { summary: true, timestamp: Date.now() },
     };
-    const messages = request ? [summaryMsg, request, ...recent] : [summaryMsg, ...recent];
+    // Like Claude Code: the files the work was on (current text) and the checklist come back right after the summary.
+    const reattached = await this.reattachFiles(older.filter((m) => m !== request), recent, model.contextWindow);
+    const head = reattached ? [summaryMsg, reattached] : [summaryMsg];
+    const messages = request ? [...head, request, ...recent] : [...head, ...recent];
     const after = this.tokens(estimateMessagesTokens(messages));
-    const details = compactionDetails(older, request, recent, before, after, method);
+    const details = compactionDetails(older.filter((m) => !m.meta?.reattached), request, recent, before, after, method);
     summaryMsg.meta = { ...summaryMsg.meta, compaction: details };
     return { messages, summary, removed: older.length - (request ? 1 : 0), before, after, details };
+  }
+
+  /**
+   * A hidden message with the current text of the files most recently read or edited in the summarised part (those
+   * the recent window does not already show), up to ~15% of the window, and the checklist. Undefined when there is
+   * nothing to re-attach or no source is configured.
+   */
+  private async reattachFiles(older: ChatMessage[], recent: ChatMessage[], window: number): Promise<ChatMessage | undefined> {
+    const src = this.opts.reattach;
+    if (!src) {
+      return undefined;
+    }
+    const shown = new Set(recentlyReadFiles(recent));
+    let room = Math.floor(window * REATTACH_SHARE * CHARS_PER_TOKEN);
+    const parts: string[] = [];
+    for (const p of recentlyReadFiles(older).filter((f) => !shown.has(f)).slice(0, 12)) {
+      const text = await src.readFile(p).catch(() => undefined);
+      if (text === undefined) {
+        continue;
+      }
+      const block = `<file path="${p.replace(/"/g, '&quot;')}">\n${text}\n</file>`;
+      if (block.length > room) {
+        continue;
+      }
+      parts.push(block);
+      room -= block.length;
+    }
+    const todos = src.todos?.() ?? [];
+    if (todos.length) {
+      parts.push(`<checklist>\n${todos.map((t) => `- [${t.status === 'done' ? 'x' : t.status === 'in_progress' ? '>' : t.status === 'skipped' ? '-' : ' '}] ${t.id}. ${t.title}`).join('\n')}\n</checklist>`);
+    }
+    if (!parts.length) {
+      return undefined;
+    }
+    return {
+      role: 'user',
+      content: `<reattached_after_compaction>\nCurrent content of files you worked on before the summary (re-read from disk), and the checklist:\n\n${parts.join('\n\n')}\n</reattached_after_compaction>`,
+      meta: { hidden: true, reattached: true, timestamp: Date.now() },
+    };
   }
 
   private async summarise(
@@ -425,7 +658,9 @@ export class ContextManager {
     model: ModelInfo,
     priorSummaries: string[],
     transcript: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    focus?: string,
+    maxTokens = 1500
   ): Promise<string> {
     const prompt = `You are compressing an AI coding assistant's conversation so work can continue in a smaller context window.
 Write a dense, factual summary in this exact structure (markdown headings, terse bullets, no filler):
@@ -437,7 +672,7 @@ Write a dense, factual summary in this exact structure (markdown headings, terse
 ## Current state & next steps
 ## Open questions
 
-Preserve exact file paths, identifiers, commands, error messages and numbers. Do not invent anything.`;
+Preserve exact file paths, identifiers, commands, error messages and numbers. Do not invent anything.${focus?.trim() ? `\n\nThe user asked this summary to focus on: ${focus.trim()}\nKeep everything about that in full detail; other topics may be shortened.` : ''}`;
     const messages: ChatMessage[] = [
       { role: 'system', content: prompt },
       {
@@ -449,7 +684,7 @@ Preserve exact file paths, identifiers, commands, error messages and numbers. Do
     // A server that accepts the request and then hangs must not leave the run on "Compacting…": after 4 minutes the
     // summary is abandoned and compact() falls back to truncation (or, when asked by the user, reports the failure).
     const limited = signal ? AbortSignal.any([signal, AbortSignal.timeout(240_000)]) : AbortSignal.timeout(240_000);
-    for await (const ev of provider.chat({ model: model.modelId, messages, temperature: 0, think: false, maxTokens: 1500, contextWindow: model.contextWindow, keepAlive: this.opts.keepAlive, signal: limited })) {
+    for await (const ev of provider.chat({ model: model.modelId, messages, temperature: 0, think: false, maxTokens: Math.min(maxTokens, Math.floor(model.contextWindow / 4)), contextWindow: model.contextWindow, keepAlive: this.opts.keepAlive, signal: limited })) {
       if (ev.type === 'text') {
         out += ev.text;
       }
