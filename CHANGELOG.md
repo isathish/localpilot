@@ -14,7 +14,18 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 - **Visual Studio: Rename and Delete in Chats.** The list now comes from the same chat store as the CLI and VS Code. Deleting a chat asks for confirmation first.
 - **Visual Studio: Apply on code blocks.** A code block that names a file (in the fence, on the line before it, or in a first-line comment) gets **Apply to *file***. A block that names no file gets **Apply…**, which asks for the active file or one you pick. As in VS Code, a fragment replaces the part of the file it matches, and a whole file replaces the file. The change opens in Visual Studio's diff viewer first and is written only after you confirm. It then waits in Changes to review with Diff, Keep and Undo.
 - **Visual Studio: the chat follows the answer.** The message list follows new text while an answer streams. When you scroll up, it stays where you are and shows **Jump to latest**.
-- **Agent Client Protocol: commands and extensions.** `localpilot --acp` now advertises its slash commands to the editor with `available_commands_update` and runs them when a prompt starts with `/name`. It also serves four `_localpilot/…` extension methods, listed in `agentCapabilities._meta`: `session/list`, `session/rename`, `session/delete` and `code/plan`. See [Agent Client Protocol](https://isathish.github.io/localpilot/docs/acp/).
+- **Visual Studio: LocalPilot Settings.** **View > LocalPilot Settings** (also the chat toolbar gear and the setup bar's **Open settings**) opens a document tab with the sections of VS Code's Settings page:
+  - **Dashboard**: usage and cost.
+  - **Providers**: status, Test, Enable and Disable, Add from presets or a URL, masked API keys kept in the encrypted store, Remove.
+  - **Models**: Set as default, Ollama downloads with progress and Cancel, Start Ollama.
+  - **Agent & approvals**: the Careful, Balanced and Autonomous presets and a level for each kind of action.
+  - **MCP servers**: Add, Enable and Disable, Remove.
+  - **Secrets**: Replace and Delete. Values are never shown.
+  - **Memory & history** and **Advanced**.
+
+  Everything runs the CLI's own commands and saves to the same settings files the CLI and VS Code use.
+- **CLI: `localpilot providers enable|disable <id>`.**
+- **Agent Client Protocol: commands and extensions.** `localpilot --acp` now advertises its slash commands to the editor with `available_commands_update` and runs them when a prompt starts with `/name`. It also serves `_localpilot/…` extension methods, listed in `agentCapabilities._meta`. They list, rename and delete chats, plan how a code block is applied, and manage providers, models, settings, MCP servers, secrets and memory. Secret values are write-only. See [Agent Client Protocol](https://isathish.github.io/localpilot/docs/acp/).
 
 ### Changed
 - **Visual Studio: a cleaner chat window.** An empty chat shows a welcome with four suggestions that send a prompt. <kbd>Enter</kbd> sends and <kbd>Shift+Enter</kbd> adds a line. **Send** becomes **Stop** while the agent works (<kbd>Esc</kbd> stops too). Your messages and LocalPilot's answers look different, answers show a progress line while they stream, and steps show status icons. Approval cards read **Allow once**, **Allow for this chat** and **Deny**. Error rows have **Retry**. The window uses Visual Studio's theme colours, environment font and KnownMonikers icons, with access keys and screen-reader names on every button.

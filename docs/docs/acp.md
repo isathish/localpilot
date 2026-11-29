@@ -80,4 +80,16 @@ The agent also serves a few extension methods (ACP reserves names starting with 
 | `_localpilot/session/delete` | `sessionId`, `cwd` | `{}` (a chat that is running a prompt is refused) |
 | `_localpilot/code/plan` | `code`, `current` (the file's text, absent for a new file) | `kind`: `create`, `replace`, `merge` (with `text`, `from`, `to`), `partial` or `same`; the same rules as **Apply** on a code block in VS Code |
 
+Settings and management (used by the Visual Studio extension's **LocalPilot Settings** page). Each one runs the CLI's own command, the same code as `localpilot providers`, `secrets`, `mcp` and `/settings`, and the action methods answer `{ ok, message }` with what the command printed. Secret values are write-only: no method returns one.
+
+| Methods | What they do |
+|---|---|
+| `_localpilot/manage/info`, `_localpilot/manage/dashboard` (`days`) | Version, Node.js, config, log and secret-store paths; usage totals from the local telemetry store (runs, tokens, cost, tool calls, top models) |
+| `_localpilot/providers/list` (`probe`), `/presets`, `/add` (`target`, `id`, `key`), `/test` (`id`), `/setKey` (`id`, `key` or `remove`), `/setEnabled` (`id`, `enabled`), `/remove` (`id`) | Providers with key state and reachability, and `localpilot providers …` |
+| `_localpilot/models/list`, `/setDefault` (`id`), `/pull` (`model`, `target`), `/jobs`, `/cancel` (`jobId`), `/startOllama` | Models of every provider, the default model, and downloads with progress through the model manager |
+| `_localpilot/settings/get`, `/set` (`key`, `value`) | `defaultModel`, `approvals.*`, `approvals.dangerousAlwaysAsk`, `maxIterations`, `memoryEnabled`, `telemetry.enabled`, saved to `~/.localpilot/config.json` |
+| `_localpilot/mcp/list`, `/add` (`name`, `target`, `scope`), `/setEnabled`, `/remove` | `localpilot mcp …` |
+| `_localpilot/secrets/list`, `/set` (`name`, `value`), `/delete` (`name`) | The encrypted secret store: names, what uses each, dates |
+| `_localpilot/memory/list`, `/delete` (`name`, `scope`) | Instruction files in force and memory notes |
+
 The usual CLI options apply: `-C <dir>` for the default folder, `-m <provider/model>`, `--no-mcp`, `--trust-workspace`, `--data-dir`. Logs go to stderr and to the CLI log file (`localpilot doctor log`); stdout carries protocol messages only.
