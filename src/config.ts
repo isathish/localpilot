@@ -113,6 +113,8 @@ export interface LocalPilotConfig {
   /** Requested context window in tokens, capped by the model; 0 = the model's full native window. */
   contextWindow: number;
   maxOutputTokens: number;
+  /** The user set `localpilot.maxOutputTokens` themselves: it then caps cloud models too (see requestMaxTokens). */
+  maxOutputTokensSet: boolean;
   /** Sampling temperature for agent turns; undefined = the model's own default (its Modelfile / server setting). */
   temperature?: number;
   compactionThreshold: number; // 0..1 fraction of context before compaction
@@ -132,7 +134,11 @@ export interface LocalPilotConfig {
   /** Model steps (answers, each possibly calling tools) a top-level run may take before it stops; subagents keep a lower cap. */
   maxIterations: number;
   /** The agent loop's model requests: transient failures (dropped connection, 5xx, 429, stall) retried this often, 0-8. */
-  agent: { modelRetries: number };
+  agent: {
+    modelRetries: number;
+    /** `localpilot.agent.promptTier`: how much the system prompt carries (`auto` = compact for small models). */
+    promptTier: 'auto' | 'full' | 'compact';
+  };
   /** Self-healing: detect, classify, fix and re-check failures within budgets. */
   healing: HealingConfig;
   /** Tools never offered to the model: our names, Claude Code / Cline names, or globs (`mcp_*`, `browser_*`). */
@@ -278,6 +284,10 @@ export function getConfig(): LocalPilotConfig {
     defaultModel: c.get<string>('defaultModel', ''),
     contextWindow: Math.max(0, Math.floor(c.get<number>('contextWindow', 32768))),
     maxOutputTokens: c.get<number>('maxOutputTokens', 4096),
+    maxOutputTokensSet: (() => {
+      const i = typeof c.inspect === 'function' ? c.inspect<number>('maxOutputTokens') : undefined;
+      return [i?.globalValue, i?.workspaceValue, i?.workspaceFolderValue].some((v) => typeof v === 'number') || c.get<number>('maxOutputTokens', 4096) !== 4096;
+    })(),
     // Negative (the default, -1) means: send none, so each model samples as its makers tuned it.
     temperature: (() => { const t = c.get<number>('temperature', -1); return typeof t === 'number' && t >= 0 ? Math.min(2, t) : undefined; })(),
     compactionThreshold: c.get<number>('compactionThreshold', 0.75),
@@ -292,7 +302,10 @@ export function getConfig(): LocalPilotConfig {
     preferredLanguage: (c.get<string>('preferredLanguage', 'auto') ?? 'auto').trim() || 'auto',
     maxToolOutputChars: c.get<number>('maxToolOutputChars', 24000),
     maxIterations: (() => { const n = Number(c.get<number>('maxIterations', 40)); return Number.isFinite(n) ? Math.max(5, Math.min(500, Math.floor(n))) : 40; })(),
-    agent: { modelRetries: (() => { const n = Number(c.get<number>('agent.modelRetries', 3)); return Number.isFinite(n) ? Math.max(0, Math.min(8, Math.floor(n))) : 3; })() },
+    agent: {
+      modelRetries: (() => { const n = Number(c.get<number>('agent.modelRetries', 3)); return Number.isFinite(n) ? Math.max(0, Math.min(8, Math.floor(n))) : 3; })(),
+      promptTier: (['auto', 'full', 'compact'] as const).find((t) => t === c.get<string>('agent.promptTier', 'auto')) ?? 'auto',
+    },
     maxConsecutiveMistakes: (() => { const n = Number(c.get<number>('maxConsecutiveMistakes', 6)); return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 6; })(),
     healing: parseHealingConfig(<T>(key: string, def: T) => c.get<T>(key, def) as T),
     disabledTools: (c.get<string[]>('disabledTools', []) ?? []).filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim()),

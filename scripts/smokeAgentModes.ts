@@ -108,7 +108,8 @@ export async function agentModes(check: Check): Promise<void> {
     const session: Session = { id: 'am-plan', title: '', createdAt: 0, updatedAt: 0, model: 'mock/planner', messageCount: 0, messages: [], contextTokens: 0, compactions: 0, mode: 'plan', attachments: [] };
     const events: AgentEvent[] = [];
     const out = await runner.run({ session, userMessage: { role: 'user', content: 'plan the cleanup' }, emit: (e) => events.push(e), signal: new AbortController().signal, workspaceRoot: os.tmpdir(), requestApproval: async (title, detail) => (approvals.push(`${title}: ${detail.split('\n')[0]}`), true) });
-    check('plan mode: run_command offered, write and web tools not (webSearch.enabled = false)', firstTools.includes('run_command') && !firstTools.includes('write_file') && !firstTools.some((t) => /^(web_|browser_)/.test(t)), firstTools);
+    // A chat offers one tool list in every mode (the prompt prefix stays cacheable); Plan refuses write_file when called.
+    check('plan mode: run_command offered, the chat\'s one tool list includes write_file, web tools not (webSearch.enabled = false)', firstTools.includes('run_command') && firstTools.includes('write_file') && !firstTools.some((t) => /^(web_|browser_)/.test(t)), firstTools);
     check('plan mode: rm and git commit refused without an approval card, the run continues', /^Plan mode: `rm` changes files\. Only read-only commands run in Plan mode\./.test(results[0] ?? '') && /git commit/.test(results[1] ?? '') && out === 'Plan ready.', { results, out });
     check('plan mode: a read-only command still asks for terminal approval and runs', approvals.length === 1 && /echo planned/.test(approvals[0]) && /planned/.test(results[2] ?? ''), { approvals, r: results[2] });
     check('preferredLanguage: the system prompt says which language to answer in', system.includes('Always respond in German.') && /Web access is turned off/.test(system));

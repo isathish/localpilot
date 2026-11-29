@@ -79,3 +79,33 @@ export function editToolsToOmit(available: string[], modelId: string, setting: '
   }
   return has.has('edit_file') ? new Set(['apply_patch']) : new Set();
 }
+
+/** The compact prompt tier's tools: what a small model needs to read, change, search, run and track work. */
+export const COMPACT_CORE_TOOLS: readonly string[] = ['read_file', 'edit_file', 'write_file', 'apply_patch', 'list_dir', 'file_search', 'grep_search', 'run_command', 'manage_todos', 'ask_user'];
+
+/** Tools the compact tier adds when the conversation clearly needs them. */
+const COMPACT_EXTRAS: { tools: string[]; words: RegExp }[] = [
+  { tools: ['web_search', 'web_fetch'], words: /https?:\/\/|\b(docs?|documentation|search (the )?(web|online|internet)|look (it )?up|latest version|changelog|release notes|google|stack ?overflow|web_search|web_fetch)\b/i },
+  { tools: ['browser_screenshot', 'browser_inspect', 'open_browser'], words: /\b(browser|screenshot|localhost:\d+|web ?page|the page|renders?|css|layout|ui\b|open_browser|browser_inspect)/i },
+  { tools: ['run_subagent', 'run_parallel_subagents', 'run_todos_parallel'], words: /\b(sub-?agents?|in parallel|parallel(ly)?|delegate|workers?|implement the plan|run the checklist|run_todos_parallel)\b/i },
+  { tools: ['repo_graph', 'find_references', 'find_symbol'], words: /\b(depend\w*|impact|who uses|what uses|callers?|references?|usages?|where is \S+ (defined|used)|definition|what breaks)\b/i },
+  { tools: ['get_diagnostics'], words: /\b(diagnostics?|type errors?|compile errors?|lint\w*|squiggl\w*|red underline|problems panel)\b/i },
+  { tools: ['memory_save', 'memory_read'], words: /\b(remember|memory|memorize|note (this|that)|for next time|forget)\b/i },
+  { tools: ['delete_path', 'create_directory'], words: /\b(delete|remove|rm|mkdir|folder|directory|directories|move|rename)\b/i },
+  { tools: ['load_skill'], words: /\b(skills?|playbook|load_skill)\b/i },
+  { tools: ['git_status', 'gather_context'], words: /\b(git|status|changes|diff|uncommitted|what changed)\b/i },
+  { tools: ['analyze_workspace'], words: /\b(whole (repo|repository|codebase|workspace)|entire (repo|codebase)|audit|architecture|overview of the (repo|codebase|project))\b/i },
+  { tools: ['notebook_edit'], words: /\.ipynb\b|\bnotebooks?\b|\bjupyter\b/i },
+  { tools: ['read_pdf'], words: /\.pdf\b|\bpdfs?\b/i },
+];
+
+/** The compact tier's tool names for this conversation: the core set plus what the recent messages call for. */
+export function compactToolSet(recentText: string): Set<string> {
+  const out = new Set(COMPACT_CORE_TOOLS);
+  for (const x of COMPACT_EXTRAS) {
+    if (x.words.test(recentText)) {
+      x.tools.forEach((n) => out.add(n));
+    }
+  }
+  return out;
+}

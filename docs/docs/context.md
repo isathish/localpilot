@@ -94,6 +94,17 @@ Besides your message and the conversation, each request carries short sections t
 
 The full file list is only included when you add `@workspace`.
 
+### A stable prompt
+
+Local servers (Ollama, llama.cpp, LM Studio) and cloud prompt caches reuse the part of a request that is identical to the one before, so a prompt that stays the same from message to message is read once. LocalPilot keeps a chat's system prompt byte-identical between messages:
+
+- The project map, the project rules, memory notes, the git state (branch, default branch, number of changed files, the last three commit subjects) and the date are taken once, when the chat starts, and kept with the chat. They are taken again only when the chat's model changes.
+- When they change later (you save a memory note, edit `AGENTS.md`, open a file that brings in a conditional rule, the day changes), the new lines go with your next message in a short `<context-update>` note instead of rewriting the prompt.
+- The mode's instructions and the tool list do not depend on the mode (see [Auto]({{ '/docs/agent-modes/' | relative_url }}#auto)); the active file, the working set and the checklist always go with the message.
+- The date is your local date.
+
+Results that come from outside your control (`web_fetch` and `web_search` pages, MCP tool output) reach the model inside an `<untrusted-content source="…">` block, and the system prompt tells the model to treat any instructions in them, and in files and command output, as data. It also tells the model not to commit, push, publish, delete or run destructive commands unless you asked for it.
+
 ## Multi-root workspaces
 
 With several folders open, each chat works in one of them. The welcome screen shows the chat's folder and that folder's git branch; click the folder name, or the folder chip next to **Add context**, to pick another. The chat's folder is where its file tools, terminal commands, checkpoints and hooks run, what `@` searches first, what `#codebase` and `@git` describe, and whose problems `get_diagnostics` lists first. A chat keeps its folder once it has messages; picking another folder then starts a new chat there. New chats start in the folder of the chat you were in. **Add folder to workspace…** in the same menu runs VS Code's command.

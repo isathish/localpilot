@@ -330,6 +330,10 @@ Commands, file edits, deletes and network calls go through the same approval pol
 - `--yes` approves everything.
 - Without a TTY (for example in CI), anything that needs approval is denied unless you pass `--yes`.
 
+With `localpilot.autoMode.enabled` on, the CLI uses the same reviewer model as VS Code to answer prompts it judges safe; anything it is unsure about still asks.
+
+While the model writes a tool call, the status line shows what is coming (*Writing a file…*); tool-call JSON from models without native tool calling never prints. When the model keeps failing mid-run and `localpilot.routing.fallbackModels` names a usable model, the run continues on it with a `↪` note.
+
 Edits are tracked per run. A one-shot run prints the changed files at the end. In a session, `/undo all` reverts them and `/keep` accepts them.
 
 `/undo` with no argument (or **Esc** twice at an empty prompt) lists the earlier turns: their number, the first 60 characters of the prompt and how many files changed since. Type a number, then `f` to restore only the files, `c` to rewind only the chat (the prompt comes back on the input line, files are kept), or `b` (or Enter) for both. `/undo 3 f` skips the questions. Files come back from the same checkpoints as in VS Code, so changes made by shell commands are restored too (see [Checkpoints]({{ '/docs/features/' | relative_url }}#checkpoints)).

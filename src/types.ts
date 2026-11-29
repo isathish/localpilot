@@ -186,6 +186,8 @@ export type StreamEvent =
   | ({ type: 'usage' } & ProviderUsage)
   /** Liveness while a tool call's arguments stream (nothing to show yet). */
   | { type: 'progress' }
+  /** A tool call began: its id and name are known, its arguments are still streaming (the `tool_call` follows). */
+  | { type: 'tool_call_start'; id: string; name: string }
   | { type: 'done'; finishReason?: string };
 
 export interface CompletionRequestOptions {
@@ -582,6 +584,11 @@ export interface Session extends SessionSummary {
   runningSince?: number;
   /** Continuity (1.7): bookkeeping of the conversation log. `lastHlc`: the log clock when this file was last written. */
   meta?: { lastHlc?: string };
+  /**
+   * The system prompt's per-chat snapshot (memory, project map, rules, git, date), taken at the chat's first turn so
+   * the prompt stays identical between turns; later changes go with the turn as a `<context-update>` note.
+   */
+  promptContext?: import('./agent/prompts').FrozenContext;
 }
 
 export interface TodoItem {
@@ -609,7 +616,14 @@ export interface AgentEvent {
   sessionId: string;
   type:
     | 'assistant_delta'
+    /**
+     * The step's answer text as it stands once text-protocol tool calls were taken out of it (they were held back while
+     * streaming); replaces what `assistant_delta` streamed for this step. Payload: { text }.
+     */
+    | 'assistant_text'
     | 'thinking_delta'
+    /** A tool call started streaming: its name is known, its arguments are not yet (a `tool_start` follows). Payload: { id, name }. */
+    | 'tool_call_start'
     | 'tool_start'
     | 'tool_end'
     /** Live output of a running tool call (run_command). Payload: { id, chunk }. */

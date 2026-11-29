@@ -307,7 +307,7 @@ const SETTING_KEYS = [
   'telemetry.otlp.enabled', 'telemetry.otlp.endpoint', 'telemetry.otlp.headers', 'telemetry.otlp.metricsInterval', 'telemetry.otlp.exporters', 'telemetry.otlp.traceSamplePercent', 'telemetry.otlp.recordContent',
   'pluginPaths', 'hooks.enabled', 'browser.chromePath',
   'memory.maxNoteChars', 'memory.maxNotes', 'memory.taskExpiryDays', 'autoMode.enabled', 'autoMode.model', 'queue.concurrency', 'supervisor.enabled', 'supervisor.intervalSeconds', 'supervisor.autoInstall', 'gateways.litellmConfig',
-  'maxConsecutiveMistakes', 'maxIterations', 'agent.modelRetries', 'disabledTools',
+  'maxConsecutiveMistakes', 'maxIterations', 'agent.modelRetries', 'agent.promptTier', 'disabledTools',
   'appearance.density', 'appearance.textSize', 'appearance.motion',
   'markdownViewer.scrollSync', 'markdownViewer.outlineDepth', 'markdownViewer.frontMatter', 'markdownViewer.mermaid', 'markdownViewer.exportTheme',
   'pdfViewer.pageColors', 'pdfViewer.sidebar', 'pdfViewer.defaultZoom', 'pdfViewer.rangeThresholdMB', 'pdfViewer.maxFileSizeMB', 'pdf.maxReadSizeMB', 'pdf.maxChars',

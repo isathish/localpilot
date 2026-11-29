@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as vscode from 'vscode'; // → src/cli/vscodeShim.ts (aliased by the CLI build)
 import { AgentRunner } from '../agent/agentLoop';
+import { AutoReviewer } from '../agent/autoReviewer';
 import { RunControl } from '../agent/runControl';
 import { parseRunLine } from '../agent/messageQueue';
 import { WorktreeInfo, WorktreeManager } from '../agent/worktrees';
@@ -563,6 +564,12 @@ class StreamFilter {
   }
 }
 
+/** What a tool call is about to do while its arguments stream (the path is not known yet). */
+export function pendingLabel(name: string): string {
+  const verbs: Record<string, string> = { write_file: 'Writing a file', edit_file: 'Editing a file', apply_patch: 'Preparing a patch', read_file: 'Reading', run_command: 'Preparing a command', grep_search: 'Searching', file_search: 'Searching', list_dir: 'Listing', manage_todos: 'Updating the checklist', delete_path: 'Deleting', web_fetch: 'Fetching a page', web_search: 'Searching the web', run_subagent: 'Briefing a subagent', run_parallel_subagents: 'Briefing subagents', run_todos_parallel: 'Starting workers' };
+  return verbs[name] ?? `Calling ${name}`;
+}
+
 // ------------------------------------------------------------------ renderer
 class Renderer {
   private filter = new StreamFilter();
@@ -660,6 +667,10 @@ class Renderer {
     }
     this.verifying = healing;
     process.stdout.write(`${healing ? '    ' : '  '}${dim('⟳')} ${dim(label)}${this.verbose ? ` ${dim(JSON.stringify(args).slice(0, 200))}` : ''}\n`);
+  }
+  /** A tool call whose arguments are still streaming: "Writing a file…" on the status line until its row appears. */
+  toolPending(name: string): void {
+    this.status(`${pendingLabel(name)}…`);
   }
   /** Live run_command output: its latest line on the status line, with the detach hint. */
   toolOutput(id: string, chunk: string): void {
@@ -922,6 +933,8 @@ async function boot(args: Args, emit: (e: AgentEvent) => void, approve: (sid: st
   attachOtlp(telemetry, { settings: () => getConfig().telemetry.otlp, version: VERSION, out: (l) => process.stderr.write(`${dim(l)}\n`), warn: (m) => process.stderr.write(`\x1b[33m!\x1b[0m ${m}\n`) });
   runner.telemetry = telemetry;
   providers.telemetry = telemetry;
+  // localpilot.autoMode.enabled: a reviewer model answers approval prompts it judges safe, as in VS Code.
+  runner.autoReviewer = new AutoReviewer(providers, log);
   // Same checkpoints as in VS Code: a git ref before each turn, file snapshots under ~/.localpilot/checkpoints.
   const lpHome = path.join(os.homedir(), '.localpilot');
   tracker.persistDir = path.join(lpHome, 'checkpoints');
@@ -1240,7 +1253,9 @@ async function runTurn(core: Core, session: Session, text: string, files: string
           case 'assistant_delta': r.text(String(e.payload)); break;
           case 'thinking_delta': r.status(`Thinking… ${dim(String(e.payload).replace(/\s+/g, ' ').slice(-60))}`); break;
           case 'status': if (typeof e.payload === 'string') {r.status(e.payload);} break;
+          case 'tool_call_start': if (!p.childId) {r.toolPending(String(p.name));} break;
           case 'tool_start': if (!p.childId) {r.toolStart(String(p.id), String(p.name), (p.args as Record<string, unknown>) ?? {}, p.origin === 'healing');} break;
+          case 'route': if (p.midTurn) {r.note(`↪ ${String(p.reason ?? `continuing on ${String(p.usedName ?? p.used)}`)}`);} break;
           case 'tool_progress': if (!p.childId) {r.toolOutput(String(p.id), String(p.chunk ?? ''));} break;
           case 'tool_end': if (!p.childId) {r.toolEnd(String(p.id), String(p.name), !!p.isError, String(p.content ?? ''), p.data, !!p.cached, p.origin === 'healing'); core.store?.save(session);} break;
           // A recovery phase change (checks starting, a fix attempt) comes before the long waits: the chat is written at once,

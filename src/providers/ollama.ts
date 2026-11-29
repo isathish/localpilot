@@ -182,7 +182,8 @@ export class OllamaProvider implements LLMProvider {
   private readonly noThink = new Set<string>();
 
   private async *streamChat(body: Record<string, unknown>, signal?: AbortSignal): AsyncIterable<StreamEvent> {
-    const split = new ThinkTagSplitter();
+    // Ollama's own templates separate reasoning: no probing for a bare `</think>` (the answer streams at once).
+    const split = new ThinkTagSplitter({ probeChars: 0 });
     for await (const line of streamLines(`${this.baseUrl}/api/chat`, body, this.headers, signal)) {
       let chunk: OllamaChatChunk;
       try {

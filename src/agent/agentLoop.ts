@@ -20,7 +20,10 @@ import { AgentEvent, ApprovalDecision, ApprovalOptions, TerminalApprovalMode, Ch
 import { addUsage } from './usage';
 import { withCost } from '../providers/pricing';
 import { ParallelPool } from './parallel';
-import { buildSystemPrompt, buildTurnContext } from './prompts';
+import { buildModeNote, buildSystemPrompt, buildTurnContext, captureFrozenContext, contextUpdateNote, FrozenContext, selectPromptTier } from './prompts';
+import { ToolCallStreamFilter } from './toolCallStream';
+import { untrustedSource, wrapUntrusted } from './untrusted';
+import { fileLocks, lockedMessage } from './fileLocks';
 import { callKey, classifyModelError, describeModelError, isRejectedRequest, isTransient, ModelFailure, modelRetryDelayMs, sleep, withWatchdog, onAbort } from './resilience';
 import { assessRequest, clarificationSteer, gatherRequestContext, hasContextBlocks, needsQuestions, questionSteer, userText } from './clarify';
 import { asksToRemember, clampSkillBody, namesTool, PreloadReason, recommendSkills, shouldPreload, SkillLearner, skillHint, SkillMatch, skillPreloadNote } from './skillRecommender';
@@ -43,10 +46,10 @@ import { emptySettings, ProjectSettings } from './settings';
 import { MemoryTurnHooks, runDigest, saveRunMemories } from './autoMemory';
 import type { ContextTurnHooks, ExcludedRef } from './contextHooks';
 import type { RunEndInfo, RunHandle, SessionRunHooks } from './sessionHooks';
-import { editToolsToOmit, irrelevantTools } from './toolRelevance';
+import { compactToolSet, editToolsToOmit, irrelevantTools } from './toolRelevance';
 import { withEditPreview } from '../ui/editPreview';
 import { MistakeCounter, mistakeLimitMessage } from './mistakes';
-import { CONTINUE_NUDGE, hasUnterminatedToolCall, joinContinuation, LENGTH_NUDGE, lengthAction, lengthGiveUpMessage } from './outputLimit';
+import { CONTINUE_NUDGE, hasUnterminatedToolCall, joinContinuation, LENGTH_NUDGE, lengthAction, lengthGiveUpMessage, requestMaxTokens } from './outputLimit';
 import { toolDisabled, toolInFilter } from './toolAliases';
 import { listRepos } from './repos';
 import { markRepoGraphStale } from '../context/repoGraph';
@@ -95,6 +98,8 @@ interface ExecOptions {
   tools?: Tool[];
   /** Wraps a model-originated run_command that is about to execute (tree snapshot before/after). */
   aroundCommand?: () => Promise<() => Promise<void>>;
+  /** Why a call is refused before it runs (a tool the chat's current mode does not allow); undefined = allowed. */
+  refuse?: (name: string) => string | undefined;
 }
 
 /** What gateApproval needs from the turn's healing engine. */
@@ -337,6 +342,9 @@ export class AgentRunner {
         await life.heal.dispose(reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : o.signal.aborted ? 'cancelled' : undefined).catch((e) => this.log.warn(`Self-healing: could not close the recovery state: ${e instanceof Error ? e.message : String(e)}`));
       }
       this.unassign(o.session.id);
+      if ((o.depth ?? 0) === 1) {
+        fileLocks.release(o.session.id);
+      }
       if (life.run) {
         try {
           life.run.end(this.runEnd(o, stats, outcome, error));
@@ -530,11 +538,30 @@ export class AgentRunner {
     const offered = this.offeredTools.get(session.id) ?? new Set<string>();
     const omit = o.toolFilter ? undefined : irrelevantTools(recent, root, root ? listRepos(root, (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath), getConfig().repos).length : 0);
     offered.forEach((n) => omit?.delete(n));
+    // A chat's own turns: one system prompt and one tool list in every mode (Auto mode switches modes per message, and a
+    // changed prefix makes the server re-read the whole prompt). The mode's rules go with the turn; a tool the mode does
+    // not allow stays defined and is refused when called.
+    const chatTurn = depth === 0 && !o.roleOverride && !o.toolFilter;
+    // Small models get the compact prompt and a reduced tool set (localpilot.agent.promptTier).
+    const tier = selectPromptTier({ ...route.model, contextWindow: model.contextWindow }, cfg.agent.promptTier);
+    const compactKeep = tier === 'compact' && !o.toolFilter ? compactToolSet(recent) : undefined;
     // Scratch runs (benchmark) work in throwaway folders: this project's memory is neither shown nor written.
-    const selected = this.selectTools(turnMode, o.toolFilter, omit).filter((t) => !o.scratch || !t.definition.name.startsWith('memory_'));
+    const eligible = this.selectTools(chatTurn ? 'agent' : turnMode, o.toolFilter, omit).filter((t) => !o.scratch || !t.definition.name.startsWith('memory_'));
+    const selected = eligible.filter((t) => !compactKeep || compactKeep.has(t.definition.name) || offered.has(t.definition.name));
+    const modeAllows = chatTurn && (turnMode === 'plan' || turnMode === 'ask' || turnMode === 'multitask') ? new Set(this.selectTools(turnMode, o.toolFilter, omit).map((t) => t.definition.name)) : undefined;
+    const modeLabel = turnMode === 'multitask' ? 'Multitask' : turnMode === 'plan' ? 'Plan' : 'Ask';
+    const refuseInMode = modeAllows
+      ? (name: string): string | undefined =>
+          modeAllows.has(name) || !this.tools.get(name)
+            ? undefined
+            : `${name} is not available in ${modeLabel} mode: it changes the workspace. Nothing was done. ${turnMode === 'multitask' ? 'Hand the change to a worker with run_todos_parallel.' : 'Describe the change instead; the user can switch to Agent mode to apply it.'}`
+      : undefined;
     // GPT/Codex/gpt-oss models edit with apply_patch, the rest with edit_file/write_file (localpilot.editTool).
     const editOmit = editToolsToOmit(selected.map((t) => t.definition.name), model.id, getConfig().editTool);
     const toolList = selected.filter((t) => !editOmit.has(t.definition.name));
+    // The compact tier sends fewer definitions, but a call to an eligible tool it left out still runs (and that tool
+    // is offered from the chat's next turn on).
+    const callable = compactKeep ? eligible.filter((t) => !editOmit.has(t.definition.name)) : toolList;
     if (!o.toolFilter && depth === 0) {
       toolList.forEach((t) => offered.add(t.definition.name));
       this.offeredTools.delete(session.id);
@@ -552,9 +579,35 @@ export class AgentRunner {
     // About 5% of the window for memory (1.5k–12k characters), so notes never crowd out the conversation on a small model.
     // Notes the prompt leaves out (local only for a cloud model, over budget) are listed in the context snapshot.
     const memoryExcluded: ExcludedRef[] = [];
-    const memorySection = cfg.memoryEnabled && depth === 0 && !o.scratch ? await this.memory?.promptSection(Math.min(12_000, Math.max(1_500, Math.floor(model.contextWindow * 4 * 0.05))), { sessionId: session.id, cloud: !!model.remote, excluded: memoryExcluded }) : undefined;
+    const liveMemory = cfg.memoryEnabled && depth === 0 && !o.scratch ? await this.memory?.promptSection(Math.min(12_000, Math.max(1_500, Math.floor(model.contextWindow * 4 * 0.05))), { sessionId: session.id, cloud: !!model.remote, excluded: memoryExcluded }) : undefined;
+    // The chat's snapshot of memory, project map, rules, git state and date: taken at its first turn (and again when the
+    // model changes), so the system prompt stays byte-identical; what changed since rides with the turn.
+    let frozen: FrozenContext | undefined;
+    let contextUpdate = '';
+    if (chatTurn && !o.scratch) {
+      const snapshotOpts = { workspace: this.workspace, workspaceRoot: o.workspaceRoot, contextPaths, project: true, memory: liveMemory, model };
+      if (!session.promptContext || session.promptContext.model !== model.id) {
+        session.promptContext = await captureFrozenContext(snapshotOpts);
+      } else {
+        contextUpdate = contextUpdateNote(session.promptContext, await captureFrozenContext({ ...snapshotOpts, git: false }));
+      }
+      frozen = session.promptContext;
+    }
+    const memorySection = frozen ? frozen.memory : liveMemory;
+    const promptFlags = {
+      canSaveMemory: toolDefs.some((t) => t.name === 'memory_save'),
+      canInspect: toolDefs.some((t) => t.name === 'browser_inspect'),
+      canOpenBrowser: toolDefs.some((t) => t.name === 'open_browser'),
+      patchEdits: toolDefs.some((t) => t.name === 'apply_patch') && !toolDefs.some((t) => t.name === 'edit_file'),
+    };
     const system = await buildSystemPrompt({
       contextPaths,
+      tier,
+      modeInTurn: chatTurn,
+      frozen,
+      canDelegate: toolDefs.some((t) => DELEGATION_TOOLS.has(t.name)),
+      canRepoGraph: toolDefs.some((t) => t.name === 'repo_graph'),
+      canAnalyze: toolDefs.some((t) => t.name === 'analyze_workspace'),
       mode: turnMode,
       // Only the chat's own turns: a one-off mode (an empty-chat suggestion) or a subagent run is not the specialist.
       specialist: depth === 0 && !o.roleOverride ? (o.specialist ?? (turnMode === session.mode ? session.specialist : undefined)) : undefined,
@@ -568,12 +621,9 @@ export class AgentRunner {
       append: cfg.systemPromptAppend,
       roleOverride: o.roleOverride,
       clarify: cfg.clarify,
-      canSaveMemory: toolDefs.some((t) => t.name === 'memory_save'),
+      ...promptFlags,
       canScreenshot: toolDefs.some((t) => t.name === 'browser_screenshot'),
-      canInspect: toolDefs.some((t) => t.name === 'browser_inspect'),
-      canOpenBrowser: toolDefs.some((t) => t.name === 'open_browser'),
       canSearchWeb: toolDefs.some((t) => t.name === 'web_search' || t.name === 'web_fetch'),
-      patchEdits: toolDefs.some((t) => t.name === 'apply_patch') && !toolDefs.some((t) => t.name === 'edit_file'),
       preferredLanguage: cfg.preferredLanguage,
       project: !o.scratch,
       memory: memorySection,
@@ -582,7 +632,9 @@ export class AgentRunner {
     if (conditional.length) {
       emit({ sessionId: session.id, type: 'rules_applied', payload: { files: conditional.map((f) => f.label) } });
     }
-    const turnContextBase = buildTurnContext({ mode: turnMode, workspace: this.workspace, workingSet: session.workingSet, todos: session.todos });
+    const specialist = depth === 0 && !o.roleOverride ? (o.specialist ?? (turnMode === session.mode ? session.specialist : undefined)) : undefined;
+    const modeNote = chatTurn ? buildModeNote({ mode: turnMode, specialist, skills: this.skills, clarify: cfg.clarify, modeInTurn: true, tier, ...promptFlags }) : undefined;
+    const turnContextBase = buildTurnContext({ mode: turnMode, workspace: this.workspace, workingSet: session.workingSet, todos: session.todos, modeNote, contextUpdate });
     // A chat reopened after its files changed elsewhere: say which ones, once (continuity's context restoration).
     const changedNote = depth === 0 && !o.scratch ? this.contextHooks?.turnNote?.(session) : undefined;
     const turnContext = changedNote ? (turnContextBase ? turnContextBase.replace(/<\/turn-context>$/, `\n${changedNote}\n</turn-context>`) : `<turn-context>\n${changedNote}\n</turn-context>`) : turnContextBase;
@@ -592,7 +644,7 @@ export class AgentRunner {
       : system;
     const systemWithTextTools = !nativeTools && toolDefs.length ? `${systemIsolated}\n\n# Tools\n${toolDefs.map((t) => `- ${t.name}: ${t.description}\n  parameters: ${JSON.stringify(t.parameters)}`).join('\n')}` : systemIsolated;
     // What fills the window, for the context ring's card and /context (rules are cached by the prompt build above).
-    const rulesText = o.scratch || depth > 0 ? '' : await this.workspace.loadInstructions(undefined, contextPaths);
+    const rulesText = o.scratch || depth > 0 ? '' : frozen ? frozen.rules ?? '' : await this.workspace.loadInstructions(undefined, contextPaths);
     const breakdownOf = (history: readonly ChatMessage[], total?: number) =>
       contextBreakdown({ system: turnContext ? `${systemWithTextTools}\n\n${turnContext}` : systemWithTextTools, rules: rulesText, memory: memorySection, tools: toolDefs, toolsInSystem: !nativeTools, messages: history, scale: tokenCalibration.scale(model.id), total });
     const emitContext = (total?: number) => {
@@ -634,13 +686,28 @@ export class AgentRunner {
         // continuity never breaks a run
       }
     }
-    if (depth === 0 && !o.scratch && this.checkpoints) {
-      // Before hooks and the first model call, so everything this turn changes (shell commands included) can be rolled back.
-      const run = o.userMessage.meta?.checkpoint ?? this.tracker?.currentTurnOf(session.id) ?? session.messages.length - 1;
-      const taken = await this.checkpoints.snapshot(session, run, o.workspaceRoot ?? this.workspace.root);
-      if (taken && taken.outcome !== 'skipped') {
-        this.telemetry?.record({ type: 'checkpoint', action: 'create', outcome: 'ok' });
+    // The git checkpoint is taken lazily, right before the first step that may change the workspace (an edit, a delete, a
+    // command that is not read-only, a delegation): a read-only turn takes none and the first request is not held up.
+    // Restoring "before turn N" falls back to the next checkpoint when turn N changed nothing (gitCheckpoint).
+    const checkpointRun = o.userMessage.meta?.checkpoint ?? this.tracker?.currentTurnOf(session.id) ?? session.messages.length - 1;
+    let checkpointTaken: Promise<void> | undefined;
+    const ensureCheckpoint = (): Promise<void> => {
+      const svc = depth === 0 && !o.scratch ? this.checkpoints : undefined;
+      if (!svc) {
+        return Promise.resolve();
       }
+      return (checkpointTaken ??= svc
+        .snapshot(session, checkpointRun, o.workspaceRoot ?? this.workspace.root)
+        .then((taken) => {
+          if (taken && taken.outcome !== 'skipped') {
+            this.telemetry?.record({ type: 'checkpoint', action: 'create', outcome: 'ok' });
+          }
+        })
+        .catch((e) => this.log.warn(`checkpoint: ${e instanceof Error ? e.message : String(e)}`)));
+    };
+    // Prompt hooks run project scripts that may change files: with any configured, the checkpoint comes first, as before.
+    if (this.hooks && (this.hooks.has('SessionStart') || this.hooks.has('UserPromptSubmit'))) {
+      await ensureCheckpoint();
     }
 
     // Hooks: SessionStart (first turn of a chat, or of a resumed one) and UserPromptSubmit may add context or block the prompt.
@@ -899,6 +966,15 @@ export class AgentRunner {
       // Edits inside an isolated worktree need no undo snapshots: discarding the worktree is the undo, and the
       // tracker stays about files in the real workspace (those applied from the worktree).
       trackChange: (fsPath) => {
+        // Parallel workers of one chat share the workspace: the first to write a file holds it until its run ends.
+        if (depth > 0 && !isolated) {
+          // A worker's own subagents write under the worker's lock (session ids nest as root::agent::id::…).
+          const worker = session.id.split('::').slice(0, 3).join('::');
+          const owner = fileLocks.claim(ChangeTracker.rootSession(session.id), fsPath, worker, worker.split('::')[1] || worker);
+          if (owner) {
+            return Promise.reject(new Error(lockedMessage(fsPath, owner)));
+          }
+        }
         const track = () => (isolated ? Promise.resolve() : (this.tracker?.beforeChange(fsPath, session.id) ?? Promise.resolve()));
         const h = writeHeal();
         return h ? h.beforeWrite(fsPath, heal ? undefined : session.id).catch((e) => this.log.warn(`Self-healing: could not snapshot ${fsPath}: ${String(e)}`)).then(track) : track();
@@ -994,6 +1070,7 @@ export class AgentRunner {
     };
     /** Delegated fix: a synthetic run_parallel_subagents call (fixer workers), kept in the transcript so it stays well-formed. */
     const runSyntheticDelegation: HealingDelegate = async (tasks, signal) => {
+      await ensureCheckpoint();
       const tool = this.tools.get('run_parallel_subagents');
       if (!tool) {
         return { ok: false, content: 'Tool "run_parallel_subagents" is not available.' };
@@ -1059,6 +1136,8 @@ export class AgentRunner {
     /** Malformed-call nudges so far (the self-healing model_output policy bounds them). */
     let malformedRepairs = 0;
     let toolCallRepairs = 0;
+    /** The turn moved to a fallback model after its model kept failing (once per turn). */
+    let reroutedToFallback = false;
     /** Steps in a row whose tool calls all failed (or had to be repaired); the run stops at localpilot.maxConsecutiveMistakes. */
     const mistakes = new MistakeCounter(cfg.maxConsecutiveMistakes);
     /** Set when the run gives up (mistake limit, repeated output cut-offs): shown as an error and kept in the transcript. */
@@ -1108,7 +1187,9 @@ export class AgentRunner {
     /** Model failures go to the engine unless this run must fail fast (a side model with a fallback, `maxModelRetries: 0`). */
     const healModel = (): HealingEngine | undefined => (maxModelRetries > 0 ? heal : undefined);
     /** The window may shrink after an overload, but never below what the system prompt, tool schemas and a reply need. */
-    const contextFloor = (b: { systemTokens: number; toolsTokens: number }) => Math.max(MIN_CONTEXT_WINDOW, b.systemTokens + b.toolsTokens + cfg.maxOutputTokens + 1024);
+    /** The request's `max_tokens` — what the provider is sent and what the context budget reserves (one number for both). */
+    const maxOut = (): number => requestMaxTokens(model, cfg);
+    const contextFloor = (b: { systemTokens: number; toolsTokens: number }) => Math.max(MIN_CONTEXT_WINDOW, b.systemTokens + b.toolsTokens + maxOut() + 1024);
     const rerouteNeeds = (): RerouteRequirement => ({
       protocol: nativeTools ? 'native' : 'text',
       vision: !!o.userMessage.images?.length || session.messages.some((m) => m.role === 'user' && !!m.images?.length && !m.meta?.toolImages),
@@ -1180,7 +1261,7 @@ export class AgentRunner {
       // --- Context management ---------------------------------------------------------------
       // Keep splitting until it fits: prune old tool outputs, summarise the older part, and tighten the verbatim
       // window if a few huge recent results still do not leave room for the answer.
-      const budgetOf = (h: ChatMessage[]) => ctxMgr.budget(model, turnContext ? `${systemWithTextTools}\n\n${turnContext}` : systemWithTextTools, nativeTools ? toolDefs : [], h, cfg.maxOutputTokens);
+      const budgetOf = (h: ChatMessage[]) => ctxMgr.budget(model, turnContext ? `${systemWithTextTools}\n\n${turnContext}` : systemWithTextTools, nativeTools ? toolDefs : [], h, maxOut());
       let budget = budgetOf(session.messages);
       if (ctxMgr.needsCompaction(budget)) {
         let fit: FitResult | undefined;
@@ -1248,11 +1329,16 @@ export class AgentRunner {
       // compaction.strategy off: an overflow is reported, not compacted away.
       let compactedForOverflow = ctxMgr.strategy === 'off';
       let aborted = false;
+      /** What streamed into the chat this step (tool-call blocks held back by `streamFilter` are not in it). */
+      let shown = '';
+      let streamFilter: ToolCallStreamFilter | undefined;
       while (true) {
         text = '';
         thinking = '';
         calls.length = 0;
         finish = undefined;
+        shown = '';
+        streamFilter = toolDefs.length ? new ToolCallStreamFilter() : undefined;
         if (o.signal.aborted) {
           aborted = true;
           break;
@@ -1268,7 +1354,7 @@ export class AgentRunner {
         const modelEvent = (outcome: 'ok' | 'error' | 'retry' | 'aborted', reason?: string, endedAt = Date.now()) => {
           // Priced from the bundled model facts unless the provider reported a cost; subagents pass theirs upwards.
           const priced = withCost(usage, model);
-          const traced = recordModelSpan(this.telemetry?.tracing, { sid: session.id, model: model.modelId, provider: model.providerId, startMs: requestedAt, outcome, reason, finishReason: finish, promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, ttftMs: firstAt ? firstAt - requestedAt : undefined, maxTokens: cfg.maxOutputTokens, temperature: cfg.temperature, input: () => session.messages, output: calls.length ? `${text}\n${calls.map((c) => `[tool call] ${c.name} ${c.arguments}`).join('\n')}` : text });
+          const traced = recordModelSpan(this.telemetry?.tracing, { sid: session.id, model: model.modelId, provider: model.providerId, startMs: requestedAt, outcome, reason, finishReason: finish, promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, ttftMs: firstAt ? firstAt - requestedAt : undefined, maxTokens: maxOut(), temperature: cfg.temperature, input: () => session.messages, output: calls.length ? `${text}\n${calls.map((c) => `[tool call] ${c.name} ${c.arguments}`).join('\n')}` : text });
           this.telemetry?.record({ type: 'model', sid: session.id, model: model.modelId, provider: model.providerId, mode: turnMode, depth, promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, cacheReadTokens: usage?.cacheReadTokens, cacheWriteTokens: usage?.cacheWriteTokens, costUsd: priced?.costUsd, ttftMs: firstAt ? firstAt - requestedAt : undefined, durationMs: endedAt - requestedAt, outcome, reason, ...traced });
           session.usage = addUsage(session.usage, priced, model.modelId, model.providerId);
           o.onUsage?.(priced, model.modelId, model.providerId);
@@ -1300,7 +1386,7 @@ export class AgentRunner {
             messages: outgoing,
             tools: nativeTools && toolDefs.length ? toolDefs : undefined,
             temperature: model.temperature ?? cfg.temperature,
-            maxTokens: cfg.maxOutputTokens,
+            maxTokens: maxOut(),
             contextWindow: model.contextWindow,
             think,
             keepAlive: cfg.keepAlive || undefined,
@@ -1310,7 +1396,7 @@ export class AgentRunner {
           // their first-token budget too instead of calling it a stall and retrying (which only re-queues it).
           const patience = watchdogFor(model, profile?.modelBudgetGb);
           // Ollama sends nothing while it buffers a tool call: a measured-slow model gets time for a max-length one.
-          const measured = stats.genMs && stats.genTokens ? (cfg.maxOutputTokens / (stats.genTokens / (stats.genMs / 1000))) * 1.5 * 1000 : 0;
+          const measured = stats.genMs && stats.genTokens ? (maxOut() / (stats.genTokens / (stats.genMs / 1000))) * 1.5 * 1000 : 0;
           // The provider's own timeout is a floor: a slow gateway or cold start is not called a stall before it.
           // localpilot.firstTokenTimeoutSeconds (0 = no limit); a router-chosen side model keeps its own shorter limit.
           const sideLimit = onSide ? o.firstTokenTimeoutMs : undefined;
@@ -1344,7 +1430,7 @@ export class AgentRunner {
             },
           });
           for await (const ev of guarded) {
-            if (first && (ev.type === 'text' || ev.type === 'thinking' || ev.type === 'tool_call')) {
+            if (first && (ev.type === 'text' || ev.type === 'thinking' || ev.type === 'tool_call' || ev.type === 'tool_call_start')) {
               first = false;
               firstAt = Date.now();
               this.waitExtenders.delete(session.id);
@@ -1362,11 +1448,22 @@ export class AgentRunner {
                   emit({ sessionId: session.id, type: 'status', payload: 'Responding…' });
                 }
                 text += ev.text;
-                emit({ sessionId: session.id, type: 'assistant_delta', payload: ev.text });
+                {
+                  // Text-protocol tool calls are held back while they stream and dropped once they parse as calls.
+                  const visible = streamFilter ? streamFilter.push(ev.text) : ev.text;
+                  if (visible) {
+                    shown += visible;
+                    emit({ sessionId: session.id, type: 'assistant_delta', payload: visible });
+                  }
+                }
                 break;
               case 'thinking':
                 thinking += ev.text;
                 emit({ sessionId: session.id, type: 'thinking_delta', payload: ev.text });
+                break;
+              case 'tool_call_start':
+                // The call's row shows up while its arguments stream (a long write_file takes a while).
+                emit({ sessionId: session.id, type: 'tool_call_start', payload: { id: ev.id, name: ev.name } });
                 break;
               case 'tool_call':
                 calls.push(ev.call);
@@ -1532,6 +1629,30 @@ export class AgentRunner {
             }
             continue;
           }
+          // Out of retries on a network or server failure: move the turn to the first usable fallback model, once,
+          // with a visible note; the transcript so far carries over unchanged.
+          if (!reroutedToFallback && replayable && !o.signal.aborted && (kind === 'network' || kind === 'server' || kind === 'stall' || kind === 'overload')) {
+            const next = await this.fallbackFor(model, cfg.routing.fallbackModels ?? [], { nativeTools, vision: rerouteNeeds().vision, localOnly: cfg.localOnlyModels });
+            if (next) {
+              reroutedToFallback = true;
+              const from = model;
+              this.release(model.id, session.id);
+              provider = next.provider;
+              model = { ...next.model, contextWindow: effectiveContextWindow(next.model, cfg.contextWindow) };
+              stats.model = model.id;
+              this.assign(model.id, session.id);
+              const busyNext = this.inflight.get(model.id) ?? new Set<string>();
+              busyNext.add(session.id);
+              this.inflight.set(model.id, busyNext);
+              attempt = 0;
+              thinking = '';
+              this.log.warn(`model ${from.id} kept failing (${kind}): ${msg}; continuing the turn on fallback model ${model.id}`);
+              const reason = `${from.name} is not responding (${describeModelError(kind, msg, from.name).replace(/\.$/, '')}) — continuing on ${model.name}`;
+              status(`${reason}…`);
+              emit({ sessionId: session.id, type: 'route', payload: { wanted: from.id, used: model.id, usedName: model.name, reason, fallback: true, unavailable: true, midTurn: true, cloud: !!model.remote } });
+              continue;
+            }
+          }
           this.release(model.id, session.id);
           this.log.error(`model call failed: ${msg}`);
           const friendly = describeModelError(kind, msg, model.name);
@@ -1547,6 +1668,11 @@ export class AgentRunner {
         o.signal.removeEventListener('abort', onAbort);
         if (depth === 0) {
           this.waitExtenders.delete(session.id);
+        }
+        const tail = streamFilter?.flush();
+        if (tail) {
+          shown += tail;
+          emit({ sessionId: session.id, type: 'assistant_delta', payload: tail });
         }
         // A completion with neither text nor a tool call is a server hiccup far more often than an answer.
         const emptyHealer = !text.trim() && !calls.length && !o.signal.aborted ? healModel() : undefined;
@@ -1594,6 +1720,13 @@ export class AgentRunner {
       }
       if (aborted) {
         this.release(model.id, session.id);
+        // Stopped while the reply streamed: keep what the user already read (and close any finished tool calls), marked
+        // stopped, instead of losing it — the chat redraws it as "Stopped by you" with Continue.
+        const kept = keepStoppedPartial(session, { text, thinking, calls, continuing, toolDefs, nativeTools, meta: assistant.meta });
+        continuing = undefined;
+        if (kept) {
+          finalText = kept.content;
+        }
         break;
       }
 
@@ -1651,6 +1784,11 @@ export class AgentRunner {
       assistant.toolCalls = calls.length ? calls : undefined;
       session.messages.push(assistant);
       finalText = text;
+      // The chat streamed this step without the tool-call blocks (or only the continuation's half): send the final
+      // text once so it redraws exactly what the transcript keeps.
+      if (streamFilter?.dropped || text.trim() !== shown.trim()) {
+        emit({ sessionId: session.id, type: 'assistant_text', payload: { text } });
+      }
 
       const truncatedCall = calls.length > 0 || malformedCalls.length > 0 || (finish === 'length' && toolDefs.length > 0 && hasUnterminatedToolCall(text, new Set(toolDefs.map((t) => t.name))));
       const cutOff = lengthAction({ finish, truncatedCall, text, retries: lengthRetries, continuing: joined });
@@ -1659,13 +1797,13 @@ export class AgentRunner {
       }
       if (cutOff === 'retry' || cutOff === 'give_up') {
         // The arguments were cut off mid-call: running them would fail with a misleading error (or write half a file).
-        const note = `Your output reached the ${cfg.maxOutputTokens}-token output limit while writing this call, so nothing was executed.`;
+        const note = `Your output reached the ${maxOut()}-token output limit while writing this call, so nothing was executed.`;
         for (const c of calls) {
           session.messages.push({ role: 'tool', content: nativeTools ? note : `<tool_result name="${c.name}">\n${note}\n</tool_result>`, toolCallId: c.id, toolName: c.name, meta: { timestamp: Date.now() } });
         }
         lengthRetries++;
         if (cutOff === 'give_up') {
-          const msg = lengthGiveUpMessage(cfg.maxOutputTokens, lengthRetries);
+          const msg = lengthGiveUpMessage(maxOut(), lengthRetries);
           stopError = { payload: msg, note: msg, reason: 'exhausted' };
           break;
         }
@@ -1720,7 +1858,7 @@ export class AgentRunner {
         // run, in agent mode, when nothing was executed and the reply is a bare claim, push back.
         // Small models also stop after announcing an action ("I will edit the file with edit_file.") or after
         // writing the call as text. The nudge fires once per run, so a false positive costs one short turn.
-        const canNudge = isWriteMode(turnMode) && toolDefs.length > 0 && nudges < MAX_NUDGES && depth === 0;
+        const canNudge = isWriteMode(turnMode) && toolDefs.length > 0 && nudges < MAX_NUDGES && depth === 0 && !o.signal.aborted;
         const toolNames = toolDefs.map((t) => t.name);
         const shown = canNudge && showsToolCallAsText(text, toolNames);
         // Workers already ran and reported, yet the reply re-announces the hand-off ("I'll report back when they finish").
@@ -1809,20 +1947,23 @@ export class AgentRunner {
       const coordinatorFirst = turnMode === 'multitask' && delegationsExecuted === 0 && !calls.some((c) => DELEGATION_TOOLS.has(c.name));
       // Self-healing: the preexisting-failure baseline runs once, before the first step that changes files or delegates
       // (a shell command that is not read-only may write files too: codegen, `sed -i`, `echo > file`).
-      if (heal && calls.some((c) => DELEGATION_TOOLS.has(c.name) || ['write', 'delete'].includes(toolList.find((t) => t.definition.name === c.name)?.approvalKind ?? '') || (c.name === 'run_command' && !isReadOnlyOrSafe(String(parseArgs(c.arguments).command ?? '')).ok))) {
+      if (heal && calls.some((c) => DELEGATION_TOOLS.has(c.name) || ['write', 'delete'].includes(callable.find((t) => t.definition.name === c.name)?.approvalKind ?? '') || (c.name === 'run_command' && !isReadOnlyOrSafe(String(parseArgs(c.arguments).command ?? '')).ok))) {
         await heal.ensureBaseline();
+      }
+      if (calls.some((c) => mayMutate(c, callable.find((t) => t.definition.name === c.name)) && !refuseInMode?.(c.name))) {
+        await ensureCheckpoint();
       }
       // Files written this step (own edits, and what delegated workers report) for the engine's patch tracking.
       const stepHeal = writeHeal();
       const writes = stepHeal ? new ChildWrites(toolCtx.workspaceRoot) : undefined;
-      const healOpts: ExecOptions = heal ? { aroundCommand: () => this.commandSnapshot(heal!) } : {};
+      const healOpts: ExecOptions = { ...(heal ? { aroundCommand: () => this.commandSnapshot(heal!) } : {}), ...(refuseInMode ? { refuse: refuseInMode } : {}) };
       const stepEmit = writes
         ? (e: AgentEvent) => {
             writes.note(e);
             emit(e);
           }
         : emit;
-      const step = await this.executeToolCalls(calls, toolList, toolCtx, pool, ctxMgr, stepEmit, session.id, nativeTools, toolCache, model.supportsVision, callCounts, turnMode, policy, coordinatorFirst, healOpts);
+      const step = await this.executeToolCalls(calls, callable, toolCtx, pool, ctxMgr, stepEmit, session.id, nativeTools, toolCache, model.supportsVision, callCounts, turnMode, policy, coordinatorFirst, healOpts);
       let { messages: results, perCall } = step;
       const { hookStop, failed } = step;
       if (stepHeal && writes?.list().length) {
@@ -1833,7 +1974,7 @@ export class AgentRunner {
         observed = await heal.observe(calls, perCall, failed, step.decisions);
         // MCP calls proven not to have executed (server not connected) run again, through the same approvals.
         if (observed.retryCalls?.length && !o.signal.aborted) {
-          const again = await this.executeToolCalls(observed.retryCalls, toolList, toolCtx, pool, ctxMgr, emit, session.id, nativeTools, toolCache, model.supportsVision, new Map(), turnMode, policy, false, { skipMistakes: true });
+          const again = await this.executeToolCalls(observed.retryCalls, callable, toolCtx, pool, ctxMgr, emit, session.id, nativeTools, toolCache, model.supportsVision, new Map(), turnMode, policy, false, { skipMistakes: true });
           const redone = new Map(again.perCall.map((m) => [m.toolCallId, m]));
           for (const c of observed.retryCalls) {
             failed.delete(c.id);
@@ -1848,13 +1989,16 @@ export class AgentRunner {
         }
       }
       toolsExecuted += calls.length;
+      if (compactKeep && !o.toolFilter && depth === 0) {
+        calls.forEach((c) => callable.some((t) => t.definition.name === c.name) && offered.add(c.name));
+      }
       // Delegation counts as work done: the workers edited files on the agent's behalf, so a later
       // "created both files" is a report, not a claim.
       mutationsExecuted += calls.filter((c) => {
         if (coordinatorFirst && c.name === 'run_command') {
           return false;
         }
-        const kind = toolList.find((t) => t.definition.name === c.name)?.approvalKind;
+        const kind = callable.find((t) => t.definition.name === c.name)?.approvalKind;
         return kind === 'write' || kind === 'delete' || kind === 'terminal' || DELEGATION_TOOLS.has(c.name);
       }).length;
       delegationsExecuted += calls.filter((c) => DELEGATION_TOOLS.has(c.name) && !perCall.find((r) => r.toolCallId === c.id)?.content.startsWith('Nothing to run')).length;
@@ -1935,14 +2079,15 @@ export class AgentRunner {
     session.updatedAt = Date.now();
     const durationMs = Date.now() - stats.startedAt;
     const last = session.messages[session.messages.length - 1];
-    if (last?.role === 'assistant') {
+    if (last?.role === 'assistant' && lastAssistantOfTurn(session.messages, turnMessage) === session.messages.length - 1) {
       // Which model answered and how fast, for the footer under the answer (kept with the transcript, never sent).
       last.meta = { ...last.meta, durationMs, model: stats.model || undefined, outputTokens: stats.genTokens || undefined, genMs: stats.genMs || undefined };
     }
     // A turn the user stopped is marked on its last assistant message (the transcript may end on a tool result), so the
     // chat redraws it as "Stopped by you" with Continue / Discard changes rather than as finished work.
+    // Only this turn's messages: a turn stopped before it produced anything must not mark the previous answer.
     if (depth === 0 && (o.signal.aborted || control.aborted)) {
-      const at = session.messages.map((m) => m.role).lastIndexOf('assistant');
+      const at = lastAssistantOfTurn(session.messages, turnMessage);
       if (at >= 0) {
         const m = session.messages[at];
         m.meta = { ...m.meta, stopped: true, durationMs: m.meta?.durationMs ?? durationMs };
@@ -2060,6 +2205,27 @@ export class AgentRunner {
         this.log.warn(`Self-healing: could not record the command's changes: ${e instanceof Error ? e.message : String(e)}`);
       }
     };
+  }
+
+  /**
+   * The first model of `localpilot.routing.fallbackModels` that can take over a failing turn: listed and enabled, not
+   * the failing one, the same tool protocol (the turn's tool definitions are fixed), vision when the turn has images,
+   * and local when `localpilot.models.localOnly` is on.
+   */
+  private async fallbackFor(current: ModelInfo, order: string[], need: { nativeTools: boolean; vision: boolean; localOnly: boolean }): Promise<Awaited<ReturnType<ProviderRegistry['resolve']>> | undefined> {
+    if (!order.length) {
+      return undefined;
+    }
+    const models = this.providers.cachedModels().filter((m) => !m.disabled && m.supportsTools === need.nativeTools && (!need.localOnly || !m.remote));
+    const pick = pickFallback(order, models, current.id, need.vision);
+    if (!pick || pick.id === current.id) {
+      return undefined;
+    }
+    try {
+      return await this.providers.resolve(pick.id);
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -2272,7 +2438,7 @@ export class AgentRunner {
     // Images produced by tools (browser_screenshot) ride along in a user message, which every provider accepts.
     const captured: { callId: string; caption: string; data: string }[] = [];
     const toolMsg = (call: ToolCall, content: string, isError = false): ChatMessage => ({ role: 'tool', content: nativeTools ? content : `<tool_result name="${call.name}">\n${content}\n</tool_result>`, toolCallId: call.id, toolName: call.name, meta: { timestamp: Date.now(), ...(isError ? { failed: true } : {}) } });
-    const notRun = 'Not run: the user stopped the run. Nothing was done.';
+    const notRun = NOT_RUN;
     const hookRow = (h: HookRunInfo) => emit({ sessionId, type: 'hook', payload: h });
     const execute = async (call: ToolCall, tool: Tool | undefined, args: Record<string, unknown>): Promise<{ msg: ChatMessage; isError: boolean }> => {
       if (ctx.signal.aborted) {
@@ -2290,6 +2456,11 @@ export class AgentRunner {
       let edited: string | undefined;
       if (coordinatorFirst && call.name === 'run_command') {
         result = { content: 'Nothing was run. In Multitask mode you coordinate and workers do the work: call run_todos_parallel now with each piece in "tasks" (title, agent, complete prompt). Use run_command only to verify after the workers report.', isError: true };
+      }
+      const refusal = !result ? opts.refuse?.(call.name) : undefined;
+      if (refusal) {
+        result = { content: refusal, isError: true };
+        decisions.set(call.id, { blockedBy: 'setting' });
       }
       const managed = getManagedPolicy(this.log);
       const org = tool && !result ? policyVerdict(managed, call.name, args, policy?.root ?? ctx.workspaceRoot) : { decision: 'none' as const };
@@ -2440,6 +2611,9 @@ export class AgentRunner {
         }
       }
       let content = ctxMgr.clampToolOutput(text);
+      // Web pages, search results and MCP output reach the model inside an <untrusted-content> block (the chat shows them plain).
+      const untrusted = !result.isError ? untrustedSource(call.name, args, { mcp: tool?.approvalKind === 'mcp' }) : undefined;
+      let modelContent = untrusted ? wrapUntrusted(untrusted, content) : content;
       if (tool && policy?.hooks?.has('PostToolUse') && !ctx.signal.aborted) {
         const r = await policy.hooks.run(
           'PostToolUse',
@@ -2452,6 +2626,7 @@ export class AgentRunner {
         const extra = [...(r.block ? r.reasons.map((x) => `[hook] ${x}`) : []), ...r.context];
         if (extra.length) {
           content = `${content}\n\n${extra.join('\n')}`;
+          modelContent = `${modelContent}\n\n${extra.join('\n')}`;
         }
       }
       this.telemetry?.record({ type: 'tool', sid: sessionId, name: call.name, mode, durationMs: Date.now() - started, error: !!result.isError });
@@ -2461,7 +2636,7 @@ export class AgentRunner {
       if (result.isError && denial === undefined) {
         failed.add(call.id);
       }
-      const msg = toolMsg(call, content, !!result.isError);
+      const msg = toolMsg(call, modelContent, !!result.isError);
       const tests = call.name === 'run_command' ? (result.data as { tests?: TestSummary } | undefined)?.tests : undefined;
       if (tests) {
         msg.meta = { ...msg.meta, tests };
@@ -2677,6 +2852,88 @@ export class AgentRunner {
     }
     return answer;
   }
+}
+
+/**
+ * Index of the last assistant message of the turn that `turnMessage` started, or -1 when the turn has none. Compaction
+ * may have folded the turn's message into a summary: then the turn starts at the first message stamped at or after it.
+ */
+export function lastAssistantOfTurn(messages: readonly ChatMessage[], turnMessage: ChatMessage): number {
+  let from = messages.indexOf(turnMessage);
+  if (from < 0) {
+    const t = turnMessage.meta?.timestamp ?? Number.POSITIVE_INFINITY;
+    from = messages.findIndex((m) => m !== turnMessage && (m.meta?.timestamp ?? 0) >= t);
+  }
+  if (from < 0) {
+    return -1;
+  }
+  for (let i = messages.length - 1; i >= from; i--) {
+    if (messages[i].role === 'assistant') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** The result of a tool call the user's Stop kept from running. */
+export const NOT_RUN = 'Not run: the user stopped the run. Nothing was done.';
+
+/**
+ * A reply cut short by Stop: its streamed text (joined onto the reply it continued, if any) goes into the transcript
+ * marked `stopped`, and every complete tool call in it gets a "Not run" result so the history stays well-formed.
+ * Nothing is added when nothing was produced. Returns the kept message.
+ */
+export function keepStoppedPartial(
+  session: Session,
+  p: { text: string; thinking: string; calls: ToolCall[]; continuing?: { message: ChatMessage; nudge: ChatMessage }; toolDefs: ToolDefinition[]; nativeTools: boolean; meta?: ChatMessage['meta'] }
+): ChatMessage | undefined {
+  let text = p.text;
+  let calls = [...p.calls];
+  if (!calls.length && p.toolDefs.length && text) {
+    const parsed = extractTextToolCalls(text, new Set(p.toolDefs.map((t) => t.name)), p.toolDefs);
+    if (parsed.calls.length) {
+      calls = parsed.calls;
+      text = parsed.remainder;
+    }
+  }
+  if (p.continuing) {
+    // The hidden "continue" request goes; the halves become one message again.
+    const { message: before, nudge } = p.continuing;
+    session.messages = session.messages.filter((m) => m !== nudge);
+    if (!text.trim() && !calls.length) {
+      before.meta = { ...before.meta, stopped: true };
+      return before;
+    }
+    session.messages = session.messages.filter((m) => m !== before);
+    text = joinContinuation(before.content, text);
+  }
+  if (!text.trim() && !calls.length) {
+    return undefined;
+  }
+  const msg: ChatMessage = { role: 'assistant', content: text, thinking: p.thinking || undefined, toolCalls: calls.length ? calls : undefined, meta: { ...p.meta, timestamp: Date.now(), stopped: true } };
+  session.messages.push(msg);
+  if (calls.length) {
+    if (p.nativeTools) {
+      session.messages.push(...calls.map((c): ChatMessage => ({ role: 'tool', content: NOT_RUN, toolCallId: c.id, toolName: c.name, meta: { timestamp: Date.now(), failed: true } })));
+    } else {
+      session.messages.push({ role: 'user', content: calls.map((c) => `<tool_result name="${c.name}">\n${NOT_RUN}\n</tool_result>`).join('\n\n'), meta: { timestamp: Date.now(), toolResults: calls.map((c) => c.id) } });
+    }
+  }
+  return msg;
+}
+
+/** True when a tool call may change the workspace (what a git checkpoint must come before). */
+export function mayMutate(call: ToolCall, tool: Tool | undefined): boolean {
+  if (DELEGATION_TOOLS.has(call.name)) {
+    return true;
+  }
+  if (call.name === 'run_command') {
+    return !isReadOnlyOrSafe(String(parseArgs(call.arguments).command ?? '')).ok;
+  }
+  if (!tool) {
+    return false;
+  }
+  return tool.approvalKind === 'write' || tool.approvalKind === 'delete' || tool.approvalKind === 'terminal' || (tool.approvalKind === 'mcp' && !tool.readOnly);
 }
 
 /** The JSON-schema `properties` / `required` of a tool definition (empty when it has none). */

@@ -2926,11 +2926,24 @@
     }
     live.tailEl.innerHTML = renderMarkdown(text.slice(live.settled.len)) + '<span class="caret"></span>';
   }
+  /** What a tool call is about to do while its arguments stream (the path is not known yet). */
+  function pendingVerb(name) {
+    return ({ write_file: 'Writing a file', edit_file: 'Editing a file', apply_patch: 'Preparing a patch', read_file: 'Reading', run_command: 'Preparing a command', grep_search: 'Searching', file_search: 'Searching', list_dir: 'Listing', delete_path: 'Deleting', web_fetch: 'Fetching a page', web_search: 'Searching the web', run_subagent: 'Briefing a subagent', run_parallel_subagents: 'Briefing subagents', run_todos_parallel: 'Starting workers' })[name] || `Calling ${name}`;
+  }
+  /** Removes the pending row of call `id` (or the oldest one of tool `name` when ids differ); all of them without arguments. */
+  function dropPending(live, id, name) {
+    const m = live.pendingTools; if (!m || !m.size) { return; }
+    if (id === undefined) { for (const r of m.values()) { r.remove(); } m.clear(); return; }
+    let key = m.has(id) ? id : undefined;
+    if (key === undefined) { for (const [k, r] of m) { if (r.dataset.tool === name) { key = k; break; } } }
+    if (key !== undefined) { m.get(key).remove(); m.delete(key); }
+  }
   function finishLive(sessionId) {
     const live = state.live.get(sessionId);
     if (!live) { return; }
     clearTimeout(live.timer);
     clearTyping(live);
+    dropPending(live);
     live.body.innerHTML = renderMarkdown(live.text);
     live.root.classList.remove('live');
     for (const node of [...live.subTools.values(), ...live.tools.values()]) { if (node.classList.contains('running')) { finishTool(node, { isError: true, content: 'Cancelled' }, sessionId); } }
@@ -2975,6 +2988,19 @@
     }
     switch (e.type) {
       case 'assistant_delta': if (live.waitRow) { clearWait(live); } if (live.retryRow) { retryRecovered(live); } live.text += e.payload; noteStream(live, String(e.payload).length); setPhase(live, 'Writing'); scheduleRender(live); break;
+      // The step's final text once tool-call blocks were taken out (or a continued reply was joined): redraw it.
+      case 'assistant_text': if (e.payload && typeof e.payload.text === 'string' && e.payload.text !== live.text) { live.text = e.payload.text; live.settled = null; scheduleRender(live); } break;
+      case 'tool_call_start': {
+        // A call whose arguments are still streaming (a long write_file): a pending row now, the real row at tool_start.
+        const p = e.payload || {}; if (!p.id || !p.name || p.name === 'manage_todos') { break; }
+        live.pendingTools = live.pendingTools || new Map(); if (live.pendingTools.has(p.id)) { break; }
+        rotateBody(live); clearWait(live);
+        const row = stepEl('step running pending', `<b>${esc(pendingVerb(p.name))}</b>…`); row.__ico = toolIcon(p.name); row.dataset.tool = p.name; row.dataset.pending = p.id;
+        live.steps.appendChild(row); live.pendingTools.set(p.id, row);
+        noteStatus(sid, `${pendingVerb(p.name)}…`); if (visible) { setStatus(`${pendingVerb(p.name)}…`); }
+        followLive(live);
+        break;
+      }
       case 'steer': {
         // Queued rows become part of the transcript; what streams next belongs after them.
         rotateBody(live);
@@ -3013,6 +3039,7 @@
           break;
         }
         const heal = e.payload.origin === 'healing';
+        dropPending(live, e.payload.id, e.payload.name);
         if (!heal) { rotateBody(live); }
         clearWait(live); retryRecovered(live);
         const node = placeTool(heal ? recToolRows(live, sid) : live.steps, { id: e.payload.id, name: e.payload.name, arguments: JSON.stringify(e.payload.args || {}) }, null);

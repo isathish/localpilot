@@ -43,6 +43,8 @@ The choice reads the message for intent. A message that opens with a build verb 
 
 The choice is made on your machine from the message, its attachments and the errors in the Problems panel, with no model call. Slash commands, `/deep-planning` and resumed runs keep their own mode. Without a folder, choices that would edit files run in Ask.
 
+Switching modes, by hand or through Auto, does not change the system prompt or the tool list the model sees: a chat keeps one of each, so a local server reuses its prompt cache from message to message. The mode's own rules go with your message instead, and a tool the mode does not allow (an edit in Plan or Ask, a direct edit in Multitask) stays listed and is refused with a clear message when the model calls it.
+
 When the chat's model is also **Auto**, the task picks the model too: plans, designs and reviews go to the best reasoning model, and quick questions to a small fast model, as long as that model is already in memory or fits next to what is (see [Automatic routing](models.md#automatic-routing)). A model you chose for the chat is always used as is.
 
 **Without a folder.** When VS Code has no folder open, the welcome screen says *No folder open · chat only* with **Open folder…**, new chats start in Ask, and the picker marks Agent, Debug, Multitask and the specialists that run in them *Needs a folder*: picking one says why instead of switching. A chat that is still in a mode that edits files answers that turn read-only. Plan and Ask work as usual, on the files you attach.
@@ -99,7 +101,7 @@ A Debug answer ends with a **Debug report** card: *Symptom*, *Root cause*, *Fix*
 
 ## Plan
 
-Plan mode investigates without editing, then shows a **Prepared plan** card. MCP tools run in Plan only when their server marks them read-only (`readOnlyHint`).
+Plan mode investigates without editing, then shows a **Prepared plan** card. The file-editing tools stay listed (the chat keeps one tool list in every mode), but a call to one is refused with *"write_file is not available in Plan mode"* and nothing changes. MCP tools run in Plan only when their server marks them read-only (`readOnlyHint`).
 
 ### Read-only commands in Plan and Ask
 
@@ -200,7 +202,7 @@ A command prompt shows the command with shell highlighting. Click **Edit** to ch
 
 A failed step gets a row of actions under it: **Retry**, **Edit & retry** (change the command or arguments first), and while the run lasts **Skip** and **Stop run**. LocalPilot sends your choice to the agent as a message, so it runs through the same tools and approval rules. A command row has **Rerun** and **Open in terminal** (puts the command in a terminal at the same folder without running it), shows the folder when it is not the workspace root, and a test run shows its result, for example *6 passed · 1 failed*, with the failing tests listed first and **Re-run failed** and **Fix failures**.
 
-A run you stop reads *Stopped by you after 1m 02s* with **Continue** and **Discard changes**, not as a failure. A paused run reads *Paused after step N* with its timer stopped and **Resume**. A step running longer than 30 seconds turns amber with its elapsed time (Esc stops the run). While a local model loads or reads a long prompt, a row such as *Loading gemma4:12b into memory · 24s · times out at 3:00* shows in the transcript, with **Switch model** and **Stop** after 20 seconds. When another model answers because the chosen one is unavailable, a note at the top of the turn says so, with **Use for this chat** and **Retry with** the original model. If VS Code closes or reloads during a run, the chat shows **Run interrupted** next time, with **Resume**, **Restore checkpoint** and **Dismiss**.
+A run you stop reads *Stopped by you after 1m 02s* with **Continue** and **Discard changes**, not as a failure. Whatever the model had already written stays in the chat as the stopped answer, and a tool call that had not run yet is recorded as *Not run*; an earlier answer is never marked as stopped. A paused run reads *Paused after step N* with its timer stopped and **Resume**. A step running longer than 30 seconds turns amber with its elapsed time (Esc stops the run). While a local model loads or reads a long prompt, a row such as *Loading gemma4:12b into memory · 24s · times out at 3:00* shows in the transcript, with **Switch model** and **Stop** after 20 seconds. When another model answers because the chosen one is unavailable, a note at the top of the turn says so, with **Use for this chat** and **Retry with** the original model. The same happens in the middle of a turn: when the model keeps failing with a network or server error after its retries, the turn moves once to the first usable model in `localpilot.routing.fallbackModels` (never a cloud model while `localpilot.models.localOnly` is on) and carries on with the conversation so far. A tool row appears as soon as the model starts writing the call (*Writing a file…*), before its arguments have finished streaming. If VS Code closes or reloads during a run, the chat shows **Run interrupted** next time, with **Resume**, **Restore checkpoint** and **Dismiss**.
 
 ### Auto-approve bar
 
@@ -241,7 +243,11 @@ If the selected model has no function calling, LocalPilot asks it to write tool 
 ```
 ````
 
-LocalPilot parses these blocks and returns the results as a user message. This is less reliable than native tool calling. Prefer a model with tool support for Agent mode.
+LocalPilot parses these blocks and returns the results as a user message. While the reply streams, these blocks (and `<tool_call>` tags or a bare `{"name": …}` object) are held back, so the JSON never flashes up in the chat or the terminal; ordinary code blocks stream as usual. This is less reliable than native tool calling. Prefer a model with tool support for Agent mode.
+
+## Small models: the compact prompt
+
+`localpilot.agent.promptTier` decides how much the system prompt carries. **Auto** (the default) uses the compact tier for a local model with a context window of 16k tokens or less, or with 9B parameters or fewer, and the full tier otherwise (cloud models always get the full one). The compact tier keeps the core rules (read before editing, minimal edits, verify with a test or build, concise answers) and offers a reduced tool set: `read_file`, `edit_file`, `write_file`, `list_dir`, `file_search`, `grep_search`, `run_command`, `manage_todos` and `ask_user`, plus the tools the conversation clearly calls for (web tools when it mentions a URL or documentation, subagents when it asks for parallel work, and so on). With the built-in tools, the full tier sends about 9,200 tokens of instructions and tool schemas and the compact tier about 3,200 (estimated), so a small model starts answering sooner. A call to a tool the compact tier left out still runs, and that tool is offered from the next message on.
 
 ## Self-healing in each mode
 
@@ -261,6 +267,6 @@ A turn allows up to 40 model and tool round trips. Subagents get 25. While a rec
 
 A run also stops when it keeps failing. After 6 steps in a row in which every tool call failed, or a tool call had to be sent back because it did not parse, the chat shows *LocalPilot ran into 6 errors in a row and stopped* with the latest error. Send a message to guide the agent and it continues normally. Any successful tool call resets the count. A step you deny at a prompt is not counted; a call refused by a `never` setting, the organization's policy or a non-interactive `localpilot -p` run is. Change the limit with `localpilot.maxConsecutiveMistakes` (`0` = no limit).
 
-When a reply stops at the output limit (`localpilot.maxOutputTokens`), LocalPilot recovers on its own. A tool call cut off mid-arguments is not run: the model is asked to resend it more concisely, splitting a large `write_file` into several `edit_file` calls, up to 3 times in a row. A text answer that was cut off is continued once and joined into one message.
+Local models may write up to `localpilot.maxOutputTokens` (default 4,096) tokens per reply. Cloud models use their own output limit from the bundled model facts, capped at 32k tokens and a quarter of the context window, unless you set `localpilot.maxOutputTokens` yourself; the context budget always reserves what is actually requested. When a reply stops at the output limit, LocalPilot recovers on its own. A tool call cut off mid-arguments is not run: the model is asked to resend it more concisely, splitting a large `write_file` into several `edit_file` calls, up to 3 times in a row. A text answer that was cut off is continued once and joined into one message.
 
 Press **Stop** (<kbd>Esc</kbd> in the composer) at any time; tool calls in flight are cancelled. To hold an agent without cancelling it, use **Pause** (<kbd>⌥Esc</kbd>). See [Pause, steer and stop]({{ '/docs/parallel-agents/#pause-steer-and-stop' | relative_url }}).

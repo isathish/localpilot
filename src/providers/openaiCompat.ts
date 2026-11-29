@@ -380,7 +380,10 @@ export class OpenAICompatProvider implements LLMProvider {
     let lastKey: number | undefined;
     let nextFree = 1000;
     let finish: string | undefined;
-    const split = new ThinkTagSplitter();
+    // A bare `</think>` (reasoning whose opening tag sat in the chat template) is looked for on local servers only.
+    const split = new ThinkTagSplitter({ probeChars: this.remote || opts.think === false ? 0 : undefined });
+    /** Tool calls whose start (id and name) was announced while their arguments stream. */
+    const announced = new Set<number>();
 
     for await (const chunk of this.stream(opts.model, body, opts.signal)) {
       if (chunk.error) {
@@ -393,11 +396,16 @@ export class OpenAICompatProvider implements LLMProvider {
         const d = choice.delta;
         const reasoning = d?.reasoning_content ?? d?.reasoning;
         if (reasoning) {
+          yield* split.separateReasoning();
           yield { type: 'thinking', text: reasoning };
         }
         const c = d?.content;
         if (typeof c === 'string' && c) {
-          yield* split.push(c);
+          const parts = split.push(c);
+          yield* parts;
+          if (!parts.length && split.probing) {
+            yield { type: 'progress' };
+          }
         } else if (Array.isArray(c)) {
           for (const part of c) {
             if (part?.type === 'thinking') {
@@ -436,6 +444,10 @@ export class OpenAICompatProvider implements LLMProvider {
             cur.extra = { ...cur.extra, ...tc.extra_content };
           }
           pending.set(key, cur);
+          if (cur.name && !announced.has(key)) {
+            announced.add(key);
+            yield { type: 'tool_call_start', id: cur.id, name: cur.name };
+          }
         }
         if (d?.tool_calls?.length) {
           yield { type: 'progress' };
