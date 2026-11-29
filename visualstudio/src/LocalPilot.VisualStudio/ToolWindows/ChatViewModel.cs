@@ -65,7 +65,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         this.NewChatCommand = new AsyncCommand((_, ct) => service.NewChatAsync(ct));
         this.RestartCommand = new AsyncCommand((_, ct) => service.RestartAsync(ct));
         this.RetryCommand = new AsyncCommand((_, ct) => this.RetryAsync(ct));
-        this.OpenSettingsCommand = new AsyncCommand((_, ct) => service.OpenLocalPilotSettingsAsync(ct));
+        this.OpenSettingsCommand = new AsyncCommand((_, ct) => service.OpenSettingsPanelAsync(this.SetupKind is "noModelServer" or "noModels" ? "providers" : null, ct));
         this.OpenOptionsHelpCommand = new AsyncCommand((_, _) => LocalPilotService.OpenUrlAsync(LocalPilotService.DocsUrl));
         this.GetNodeCommand = new AsyncCommand((_, _) => LocalPilotService.OpenUrlAsync(NodeLocator.DownloadUrl));
         this.StartOllamaCommand = new AsyncCommand((_, ct) => service.StartOllamaAsync(ct));

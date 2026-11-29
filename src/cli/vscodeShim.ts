@@ -484,7 +484,14 @@ export function loadSettings(workspaceRoot?: string): void {
     // Providers added from the CLI join VS Code's list by id instead of replacing it, so both keep working.
     settings[key] = key === 'providers' ? mergeProviders(settings.providers ?? DEFAULT_PROVIDERS, v) : v;
   }
+  saved = { ...settings };
   Object.assign(settings, cliOverrides);
+}
+
+/** The settings as the files set them, without this run's flags (an editor's settings page shows and edits these). */
+let saved: Record<string, unknown> = {};
+export function savedSettings(): Record<string, unknown> {
+  return { ...saved };
 }
 
 /** The merged `localpilot.*` settings the CLI runs with, by flattened key (`/settings`, `localpilot config`). */

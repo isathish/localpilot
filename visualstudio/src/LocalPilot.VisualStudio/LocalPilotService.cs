@@ -39,6 +39,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     private bool modeApplied;
     private WorkspaceChoice? folder;
     private string? offeredFolder;
+    private SettingsViewModel? settingsViewModel;
     private int watching;
 
     public LocalPilotService(VisualStudioExtensibility extensibility, TraceSource trace)
@@ -70,6 +71,9 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     }
 
     public ChatViewModel ViewModel => this.viewModel.Value;
+
+    /// <summary>The LocalPilot Settings page's data context.</summary>
+    public SettingsViewModel Settings => this.settingsViewModel ??= new SettingsViewModel(this);
 
     public SynchronizationContext UiContext => this.ui;
 
@@ -103,6 +107,32 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
     /// <summary>Whether the chat may stay open at startup ("Show the chat when Visual Studio starts").</summary>
     public Task<bool> ShowOnStartupAsync(CancellationToken cancellationToken) => this.ReadSettingAsync(LocalPilotSettings.ShowOnStartup, true, cancellationToken);
+
+    /// <summary>Opens the LocalPilot Settings page, optionally on one section ("providers", "models"…).</summary>
+    public async Task OpenSettingsPanelAsync(string? section, CancellationToken cancellationToken)
+    {
+        await this.extensibility.Shell().ShowToolWindowAsync<SettingsToolWindow>(activate: true, cancellationToken);
+        if (section is not null)
+        {
+            await this.Settings.ShowSectionAsync(section, cancellationToken);
+        }
+    }
+
+    /// <summary>Starts the agent when it is not running (the Settings page needs it for every section).</summary>
+    public async Task StartAgentAsync(CancellationToken cancellationToken)
+    {
+        await this.WithProgressAsync("Starting LocalPilot", ct => this.host.StartAsync(ct), cancellationToken);
+        await this.ApplyDefaultModeAsync(cancellationToken);
+    }
+
+    public bool SupportsAgentMethod(string method) => this.host.Supports(method);
+
+    /// <summary>Calls one of the agent's settings and management methods.</summary>
+    public Task<JsonNode?> ManageAsync(string method, JsonObject? parameters, CancellationToken cancellationToken) =>
+        this.host.CallExtensionAsync(method, parameters, cancellationToken);
+
+    public Task<bool> ConfirmAsync(string question, CancellationToken cancellationToken) =>
+        this.extensibility.Shell().ShowPromptAsync(question, PromptOptions.OKCancel with { Title = "LocalPilot" }, cancellationToken);
 
     /// <summary>The tool window is shown: start the agent in the background (the window shows the progress).</summary>
     public void EnsureStarted() => _ = Task.Run(async () =>
@@ -596,6 +626,23 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     /// </summary>
     public async Task StartOllamaAsync(CancellationToken cancellationToken)
     {
+        if (this.IsReady && this.host.Supports(LocalPilot.Acp.Management.ManageMethods.ModelsStartOllama))
+        {
+            // The CLI's model manager starts (or installs-and-starts) Ollama the way VS Code does.
+            JsonNode? r = null;
+            await this.WithProgressAsync("Starting Ollama", async ct => r = await this.host.CallExtensionAsync(LocalPilot.Acp.Management.ManageMethods.ModelsStartOllama, null, ct), cancellationToken);
+            var outcome = LocalPilot.Acp.Management.ManageResult.Parse(r);
+            if (!outcome.Ok)
+            {
+                this.host.Chat.AddNotice($"Could not start Ollama: {outcome.Message}", isError: true);
+                await OpenUrlAsync(OllamaDownloadUrl);
+                return;
+            }
+
+            await this.RestartAsync(cancellationToken);
+            return;
+        }
+
         string? exe = FindOnPath("ollama.exe") ?? FindOnPath("ollama")
             ?? new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Ollama", "ollama.exe") }.FirstOrDefault(File.Exists);
         if (exe is null)

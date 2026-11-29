@@ -8,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { cmdSchedule, crontabLine, cronMatches, launchdCalendar, launchdPlist, makeSchedule, mergeCrontab, nextRun, parseCron, parseRunOutput, reportMarkdown, runArgs, ScheduleStore, schtasksArgs } from '../src/cli/schedule';
 import { ACP_EXT, AcpHost, AcpServer, findModel, parseSlash, promptFromBlocks, toolKind } from '../src/cli/acp';
+import { MANAGED_SETTINGS, splitCommandLine } from '../src/cli/acpManage';
 import { alreadyImported, claudeProjectSlug, findImportable, importInto, parseClaudeSession, parseCodexSession, readImport } from '../src/sessions/importers';
 import { selectCandidates } from '../src/cli/historyImport';
 import { addressedTo, BoardMailbox } from '../src/agent/teamBoard';
@@ -286,6 +287,12 @@ export async function automation(check: Check): Promise<void> {
   const bare = acpClient({ ...stubAcpHost(), listSessions: undefined, renameSession: undefined, deleteSession: undefined }, () => undefined);
   const bareInit = await bare.call('initialize', { protocolVersion: 1 });
   check('acp: a host without session storage advertises only code/plan and refuses the session methods', JSON.stringify((bareInit.result?.agentCapabilities as { _meta: { localpilot: { methods: string[] } } })._meta.localpilot.methods) === JSON.stringify([ACP_EXT.codePlan]) && (await bare.call(ACP_EXT.sessionList, {})).error?.code === -32601);
+  const extHost = { ...stubAcpHost(), extensions: { '_localpilot/providers/list': async (p: Record<string, unknown>) => ({ providers: [], probe: p.probe }), 'not-an-extension': async () => 'x' } };
+  const ext = acpClient(extHost, () => undefined);
+  const extInit = await ext.call('initialize', { protocolVersion: 1 });
+  check('acp management: host extension methods are advertised (only `_` names) and dispatched', (extInit.result?.agentCapabilities as { _meta: { localpilot: { methods: string[] } } })._meta.localpilot.methods.includes('_localpilot/providers/list') && !(extInit.result?.agentCapabilities as { _meta: { localpilot: { methods: string[] } } })._meta.localpilot.methods.includes('not-an-extension') && JSON.stringify((await ext.call('_localpilot/providers/list', { probe: false })).result) === '{"providers":[],"probe":false}' && (await ext.call('not-an-extension')).error?.code === -32601);
+  check('acp management: command lines split like a shell', JSON.stringify(splitCommandLine(`npx -y "@scope/server x" --dir 'C:\\My Dir' a\\ b ""`)) === JSON.stringify(['npx', '-y', '@scope/server x', '--dir', 'C:\\My Dir', 'a b', '']), splitCommandLine(`npx -y "@scope/server x" --dir 'C:\\My Dir' a\\ b ""`));
+  check('acp management: only allow-listed settings with valid values', MANAGED_SETTINGS['approvals.terminal']('safe') && !MANAGED_SETTINGS['approvals.write']('safe') && MANAGED_SETTINGS.maxIterations(40) && !MANAGED_SETTINGS.maxIterations(0) && !MANAGED_SETTINGS.maxIterations(2.5) && !('providers' in MANAGED_SETTINGS) && !('mcpServers' in MANAGED_SETTINGS));
   check('acp prompt blocks: text, resources, links, images', JSON.stringify(promptFromBlocks([{ type: 'text', text: 'see' }, { type: 'resource', resource: { uri: 'file:///a.ts', text: 'x' } }, { type: 'resource_link', uri: 'file:///b.ts', name: 'b' }, { type: 'image', data: 'AAA', mimeType: 'image/png' }])) === JSON.stringify({ text: 'see\n\n<file path="/a.ts">\nx\n</file>\n\n@/b.ts', images: ['AAA'] }));
   check('acp tool kinds', toolKind('read_file') === 'read' && toolKind('edit_file') === 'edit' && toolKind('run_command') === 'execute' && toolKind('grep_search') === 'search');
 
