@@ -15,7 +15,14 @@ public enum MarkdownBlockKind
 }
 
 /// <summary>A block of an answer: the chat renders paragraphs as wrapped text and code as a monospace box with Copy.</summary>
-public sealed record MarkdownBlock(MarkdownBlockKind Kind, string Text, int Level = 0, string? Language = null, string? Marker = null);
+public sealed record MarkdownBlock(MarkdownBlockKind Kind, string Text, int Level = 0, string? Language = null, string? Marker = null)
+{
+    /// <summary>Code blocks: the file the block is for (<see cref="CodeTargets"/>), or null.</summary>
+    public string? FilePath { get; init; }
+
+    /// <summary>Code blocks: the closing fence was seen (false while the block is still streaming).</summary>
+    public bool IsClosed { get; init; } = true;
+}
 
 /// <summary>
 /// Splits markdown into blocks for a native (non-HTML) rendering: fenced code (also while it is still streaming),
@@ -64,7 +71,13 @@ public static partial class MarkdownBlocks
                     code.Append(code.Length > 0 ? "\n" : string.Empty).Append(lines[j]);
                 }
 
-                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Code, code.ToString(), Language: lang.Length > 0 ? lang : null));
+                string body = code.ToString();
+                string language = CodeTargets.Language(lang);
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Code, body, Language: language.Length > 0 ? language : null)
+                {
+                    FilePath = CodeTargets.Find(lang, i > 0 ? lines[i - 1] : null, body.Split('\n', 2)[0]),
+                    IsClosed = j < lines.Length,
+                });
                 i = j;
                 continue;
             }

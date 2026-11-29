@@ -36,3 +36,12 @@ public static class Composer
         return line.Length <= max ? line : line[..(max - 1)].TrimEnd() + "…";
     }
 }
+
+/// <summary>When the conversation counts as scrolled away from its newest content (pure, unit-tested).</summary>
+public static class ScrollFollow
+{
+    /// <summary>A few pixels of slack: layout rounding must not show "Jump to latest" at the bottom.</summary>
+    public const double Slack = 4;
+
+    public static bool IsAway(double verticalOffset, double scrollableHeight) => scrollableHeight - verticalOffset > Slack;
+}

@@ -87,7 +87,7 @@ import { cmdHistory, findSession, newestFirst, openCliStore, pickSession, resume
 import { cmdHistoryImport } from './historyImport';
 import { cliLauncher, cmdSchedule } from './schedule';
 import { createScheduleTool } from '../tools/schedule';
-import { AcpHost, AcpServer, acpApprovalOverrides, serveAcp } from './acp';
+import { AcpCommand, AcpHost, AcpServer, AcpSlashResult, acpApprovalOverrides, findModel, serveAcp } from './acp';
 import { teamPrompt } from '../agent/teamBrief';
 import { sessionSlash } from './slash/sessions';
 import { infoSlash } from './slash/info';
@@ -1992,6 +1992,115 @@ function doctorLog(): number {
   return 0;
 }
 
+/**
+ * `/name args` runs a command, or a skill of that name (built-in command, then skill, then custom command); a custom
+ * command or workflow named inside the message is expanded where it stands. Undefined: send the text as typed.
+ * Shared by the REPL, one-shot prompts and the ACP server.
+ */
+async function expandSlashMessage(core: Core, text: string, root: string, note: (n: string) => void): Promise<{ text: string; opts: { modelRef?: string; permissionAllow?: string[]; display?: string } } | undefined> {
+  const mcpHit = parseMcpSlash(text);
+  if (mcpHit) {
+    if (!core.mcp) {
+      throw new Error(`/mcp:${mcpHit.server}:${mcpHit.prompt}: no MCP servers are running`);
+    }
+    const r = await core.mcp.getPrompt(mcpHit.server, mcpHit.prompt, mcpHit.args);
+    if (r.images.length) {
+      note(`${r.images.length} image${r.images.length > 1 ? 's' : ''} from the prompt ${r.images.length > 1 ? 'are' : 'is'} not sent from the terminal`);
+    }
+    return { text: r.text, opts: { display: text.trim() } };
+  }
+  const hit = resolveSlashMessage(text, core.commands, core.skills.enabledSkills);
+  if (!hit) {
+    return undefined;
+  }
+  if ('skill' in hit) {
+    return { text: skillTaskPrompt(hit.skill, hit.task), opts: { display: text.trim() } };
+  }
+  const { prompt, notes } = await expandCommand(hit.command, hit.args, { root });
+  notes.forEach(note);
+  if (!prompt) {
+    throw new Error(`${hit.command.invoke}: the command file has no prompt body`);
+  }
+  return { text: hit.inline ? spliceSlashToken(text, hit.inline, prompt) : prompt, opts: { modelRef: hit.command.model, permissionAllow: hit.command.allowedTools, display: text.trim() } };
+}
+
+/** Plain text for slash replies over ACP: the client renders markdown, so no terminal colours. */
+const PLAIN: Style = { bold: (t) => `**${t}**`, dim: (t) => t, red: (t) => t, green: (t) => t, yellow: (t) => t, amber: (t) => t, cyan: (t) => t };
+
+/** The REPL's informational commands that make sense in an editor's chat (none of them needs the terminal). */
+const ACP_INFO_COMMANDS: AcpCommand[] = [
+  { name: 'compact', description: 'Summarize older messages to free context', input: { hint: 'what the summary should keep (optional)' } },
+  { name: 'cost', description: 'Tokens and cost of this chat' },
+  { name: 'context', description: 'How full the context window is, by part' },
+  { name: 'clear', description: 'Clear this chat\'s conversation' },
+  { name: 'skills', description: 'List the skills' },
+  { name: 'agents', description: 'List the subagents' },
+  { name: 'memory', description: 'Instruction files and memory notes in use' },
+  { name: 'mcp', description: 'MCP servers and their tools' },
+  { name: 'commands', description: 'List the custom commands' },
+  { name: 'skill', description: 'Run a task with a skill', input: { hint: '<skill> <task>' } },
+  { name: 'agent', description: 'Hand a task to a subagent', input: { hint: '<agent> <task>' } },
+];
+
+/** `available_commands_update` for ACP: the REPL's commands that work there, then skills, custom commands and MCP prompts. */
+function acpCommands(core: Core): AcpCommand[] {
+  const hint = (h?: string) => (h ? { input: { hint: h } } : {});
+  return [
+    ...ACP_INFO_COMMANDS,
+    ...core.skills.enabledSkills.map((sk) => ({ name: sk.name, description: sk.description.replace(/\s+/g, ' ').slice(0, 200) || `Run the ${sk.name} skill`, input: { hint: 'task' } })),
+    ...core.commands.map((c) => ({ name: c.invoke.replace(/^\//, ''), description: c.description || `Custom command ${c.invoke}`, ...hint(c.argumentHint) })),
+    ...(core.mcp?.promptCommands ?? []).map((p) => ({ name: p.invoke.replace(/^\//, ''), description: p.description || `MCP prompt ${p.prompt} (${p.server})`, ...hint(p.argumentHint) })),
+  ];
+}
+
+/**
+ * Runs a slash command for an ACP chat the way the REPL does: the informational ones reply with their report (the same
+ * `infoSlash` code, as markdown), `/clear` clears the chat, and `/skill`, `/agent`, skills, custom commands and MCP
+ * prompts become the turn's prompt.
+ */
+async function acpSlash(core: Core, r: { session: Session; cwd: string; name: string; arg: string; text: string }, storeFor: (cwd: string) => Promise<SessionStore>): Promise<AcpSlashResult | undefined> {
+  const { session, name, arg } = r;
+  const root = session.worktree ? path.join(session.worktree.path, session.worktree.subdir ?? '') : r.cwd;
+  switch (name) {
+    case 'clear': {
+      const store = await storeFor(r.cwd);
+      await core.runner.hooks?.sessionEnd(session.id, 'clear', root);
+      session.messages = [];
+      session.contextTokens = 0;
+      session.compactions = 0;
+      session.todos = [];
+      await store.clearArchive(session.id);
+      store.save(session);
+      return { reply: 'Conversation cleared: the agent starts from a blank history.' };
+    }
+    case 'commands': {
+      const all = [...core.commands, ...(core.mcp?.promptCommands ?? [])];
+      return { reply: all.length ? all.map((c) => `- \`${c.invoke}\`${c.argumentHint ? ` ${c.argumentHint}` : ''}: ${c.description}`).join('\n') : 'No custom commands. Add markdown files under `.localpilot/commands` or `.claude/commands`.' };
+    }
+    case 'skill':
+    case 'agent': {
+      const task = taskCommand(core, name, arg);
+      if (!task) {
+        return { reply: `Usage: \`/${name} <name> <task>\`` };
+      }
+      return 'error' in task ? { reply: task.error } : { prompt: task.prompt };
+    }
+    case 'compact': case 'smol': case 'cost': case 'usage': case 'context': case 'skills': case 'agents': case 'memory': case 'mcp': {
+      // The report infoSlash writes to the terminal is collected and sent as the reply.
+      const chunks: string[] = [];
+      const out = { write: (t: string | Uint8Array) => chunks.push(String(t)) > 0 } as unknown as NodeJS.WritableStream;
+      const store = await storeFor(r.cwd);
+      await infoSlash(name, arg, { session: () => session, store, providers: core.providers, skills: core.skills, memory: core.memory, workspace: core.workspace, plugins: core.plugins, mcp: core.mcp, style: PLAIN, md: (t) => t, status: () => undefined, out, hooks: core.runner.hooks });
+      return { reply: chunks.join('').trimEnd() || 'Done.' };
+    }
+    default: {
+      const notes: string[] = [];
+      const hit = await expandSlashMessage(core, r.text, root, (n) => notes.push(n));
+      return hit ? { prompt: hit.text, modelRef: hit.opts.modelRef, permissionAllow: hit.opts.permissionAllow } : undefined;
+    }
+  }
+}
+
 /** `--acp`: LocalPilot as an Agent Client Protocol agent on stdio. The editor shows the chat and answers approvals. */
 async function cmdAcp(args: Args): Promise<number> {
   let server: AcpServer | undefined;
@@ -2035,6 +2144,26 @@ async function cmdAcp(args: Args): Promise<number> {
       }
       return s;
     },
+    commands: async () => acpCommands(core),
+    slash: (r) => acpSlash(core, r, storeFor),
+    listSessions: async (cwd) => (await storeFor(cwd)).list().map((x) => ({ sessionId: x.id, title: x.title, updatedAt: x.updatedAt, messageCount: x.messageCount, ...(x.pinned ? { pinned: true } : {}) })),
+    renameSession: async (id, cwd, title) => {
+      const st = await storeFor(cwd);
+      if (!st.has(id)) {
+        return false;
+      }
+      st.rename(id, title);
+      return true;
+    },
+    deleteSession: async (id, cwd) => {
+      const st = await storeFor(cwd);
+      if (!st.has(id)) {
+        return false;
+      }
+      core.sessions.delete(id);
+      await st.delete(id);
+      return true;
+    },
     run: async (r) => {
       const st = await storeFor(r.cwd);
       const control = new RunControl(r.session.id, undefined, r.signal);
@@ -2046,7 +2175,8 @@ async function cmdAcp(args: Args): Promise<number> {
         await core.runner.run({
           session: r.session,
           userMessage: { role: 'user', content: r.text, ...(r.images.length ? { images: r.images } : {}), meta: { checkpoint } },
-          modelRef: r.session.model || undefined,
+          modelRef: r.modelRef || r.session.model || undefined,
+          permissionAllow: r.permissionAllow,
           signal: control.signal,
           control,
           workspaceRoot: path.resolve(r.cwd) === path.resolve(args.cwd) ? undefined : r.cwd,
@@ -2673,32 +2803,7 @@ async function main(): Promise<void> {
    * `/name args` runs a command, or a skill of that name (built-in command, then skill, then custom command); a custom
    * command or workflow named inside the message is expanded where it stands. Undefined: send the text as typed.
    */
-  const expandSlash = async (text: string, note: (n: string) => void): Promise<{ text: string; opts: { modelRef?: string; permissionAllow?: string[]; display?: string } } | undefined> => {
-    const mcpHit = parseMcpSlash(text);
-    if (mcpHit) {
-      if (!core.mcp) {
-        throw new Error(`/mcp:${mcpHit.server}:${mcpHit.prompt}: no MCP servers are running`);
-      }
-      const r = await core.mcp.getPrompt(mcpHit.server, mcpHit.prompt, mcpHit.args);
-      if (r.images.length) {
-        note(`${r.images.length} image${r.images.length > 1 ? 's' : ''} from the prompt ${r.images.length > 1 ? 'are' : 'is'} not sent from the terminal`);
-      }
-      return { text: r.text, opts: { display: text.trim() } };
-    }
-    const hit = resolveSlashMessage(text, core.commands, core.skills.enabledSkills);
-    if (!hit) {
-      return undefined;
-    }
-    if ('skill' in hit) {
-      return { text: skillTaskPrompt(hit.skill, hit.task), opts: { display: text.trim() } };
-    }
-    const { prompt, notes } = await expandCommand(hit.command, hit.args, { root: runRoot() });
-    notes.forEach(note);
-    if (!prompt) {
-      throw new Error(`${hit.command.invoke}: the command file has no prompt body`);
-    }
-    return { text: hit.inline ? spliceSlashToken(text, hit.inline, prompt) : prompt, opts: { modelRef: hit.command.model, permissionAllow: hit.command.allowedTools, display: text.trim() } };
-  };
+  const expandSlash = (text: string, note: (n: string) => void) => expandSlashMessage(core, text, runRoot(), note);
   /** `/name args` as a one-shot prompt runs the custom command (like `claude -p "/cmd"`); anything else is sent as typed. */
   const prepare = async (text: string): Promise<{ text: string; opts: { modelRef?: string; permissionAllow?: string[]; display?: string } }> => {
     const m = /^\/([\w:-]+)\s*([\s\S]*)$/.exec(text.trim());
@@ -3075,7 +3180,7 @@ async function main(): Promise<void> {
       case 'model': {
         if (!arg) { console.log(dim(`model is ${session.model}`)); return true; }
         const models = await core.providers.listModels();
-        const m = models.find((x) => x.id === arg || x.modelId === arg || x.name === arg) ?? models.find((x) => x.id.includes(arg));
+        const m = findModel(models, arg);
         if (!m) { console.log(red(`no model matches "${arg}" — /models lists them`)); return true; }
         core.telemetry.record({ type: 'model_selected', sid: session.id, model: m.id, source: 'cli' });
         session.model = m.id; cliOverrides.defaultModel = m.id; setWorkspaceRoot(args.cwd);

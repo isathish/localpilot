@@ -17,11 +17,25 @@ public static class AcpMethods
     public const string RequestPermission = "session/request_permission";
     public const string ReadTextFile = "fs/read_text_file";
     public const string WriteTextFile = "fs/write_text_file";
+
+    /// <summary>LocalPilot's extension methods (ACP reserves names starting with <c>_</c> for extensions).</summary>
+    public const string SessionList = "_localpilot/session/list";
+    public const string SessionRename = "_localpilot/session/rename";
+    public const string SessionDelete = "_localpilot/session/delete";
+    public const string CodePlan = "_localpilot/code/plan";
 }
 
 /// <summary>What the agent said about itself in <c>initialize</c>.</summary>
 public sealed record AgentInfo(int ProtocolVersion, string Name, string Title, string Version, bool LoadSession, bool EmbeddedContext, bool Images)
 {
+    /// <summary>The extension methods the agent serves (<c>agentCapabilities._meta.localpilot.methods</c>); empty for an older CLI.</summary>
+    public IReadOnlyList<string> Extensions { get; init; } = Array.Empty<string>();
+
+    /// <summary>Whether the agent advertises slash commands (<c>available_commands_update</c>).</summary>
+    public bool SlashCommands { get; init; }
+
+    public bool Supports(string method) => this.Extensions.Contains(method, StringComparer.Ordinal);
+
     public static AgentInfo Parse(JsonNode? result)
     {
         var caps = result?["agentCapabilities"];
@@ -33,11 +47,42 @@ public sealed record AgentInfo(int ProtocolVersion, string Name, string Title, s
             Json.Str(info?["version"]) ?? string.Empty,
             Json.Bool(caps?["loadSession"]) ?? false,
             Json.Bool(caps?["promptCapabilities"]?["embeddedContext"]) ?? false,
-            Json.Bool(caps?["promptCapabilities"]?["image"]) ?? false);
+            Json.Bool(caps?["promptCapabilities"]?["image"]) ?? false)
+        {
+            Extensions = Json.Items(caps?["_meta"]?["localpilot"]?["methods"]).Select(Json.Str).Where(m => m is not null).Select(m => m!).ToList(),
+            SlashCommands = Json.Bool(caps?["_meta"]?["localpilot"]?["slashCommands"]) ?? false,
+        };
     }
 }
 
 public sealed record SessionMode(string Id, string Name, string? Description);
+
+/// <summary>
+/// What Apply on a code block does to a file (the agent's <c>planCodeApply</c>): create, replace, merge (lines
+/// <see cref="From"/>..<see cref="To"/>, 0-based), partial (a fragment it cannot place) or same.
+/// </summary>
+public sealed record CodePlan(string Kind, string? Text, int From, int To)
+{
+    public static CodePlan Parse(JsonNode? n) => new(Json.Str(n?["kind"]) ?? "partial", Json.Str(n?["text"]), Json.Int(n?["from"]) ?? 0, Json.Int(n?["to"]) ?? 0);
+
+    /// <summary>Without the agent's planner (an older CLI): the block becomes the whole file.</summary>
+    public static CodePlan Fallback(string? current, string code)
+    {
+        string text = code.EndsWith('\n') ? code : code + "\n";
+        return current is null ? new("create", text, 0, 0) : current.TrimEnd() == code.TrimEnd() ? new("same", null, 0, 0) : new("replace", text, 0, 0);
+    }
+}
+
+/// <summary>A saved chat of a folder (<c>_localpilot/session/list</c>).</summary>
+public sealed record SavedChat(string SessionId, string Title, DateTimeOffset UpdatedAt, int MessageCount, bool Pinned)
+{
+    public static SavedChat Parse(JsonNode? n) => new(
+        Json.Str(n?["sessionId"]) ?? string.Empty,
+        Json.Str(n?["title"]) ?? "Chat",
+        DateTimeOffset.FromUnixTimeMilliseconds(n?["updatedAt"] is JsonValue v && v.TryGetValue(out double ms) ? (long)ms : 0),
+        Json.Int(n?["messageCount"]) ?? 0,
+        Json.Bool(n?["pinned"]) ?? false);
+}
 
 public sealed record ModelChoice(string Id, string Name);
 

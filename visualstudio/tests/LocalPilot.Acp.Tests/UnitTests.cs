@@ -139,7 +139,7 @@ public class SessionUpdateTests
         var plan = Assert.IsType<PlanUpdated>(Parse("""{"sessionId":"s","update":{"sessionUpdate":"plan","entries":[{"content":"Step","priority":"medium","status":"in_progress"}]}}"""));
         Assert.Equal("in_progress", plan.Entries[0].Status);
         Assert.Equal("ask", Assert.IsType<CurrentModeChanged>(Parse("""{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"ask"}}""")).ModeId);
-        Assert.IsType<UnknownUpdate>(Parse("""{"sessionId":"s","update":{"sessionUpdate":"available_commands_update"}}"""));
+        Assert.IsType<UnknownUpdate>(Parse("""{"sessionId":"s","update":{"sessionUpdate":"usage_update"}}"""));
     }
 
     [Fact]

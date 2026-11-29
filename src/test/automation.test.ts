@@ -86,6 +86,74 @@ suite('Automation and interop', () => {
     await done;
   });
 
+  test('ACP over stdio: slash commands are advertised after session/new and run; chats are listed, renamed and deleted', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const lines: Record<string, unknown>[] = [];
+    let buf = '';
+    const chats = new Map<string, Session>([['cli-old', { id: 'cli-old', title: 'Old chat', createdAt: 1, updatedAt: 2, model: '', mode: 'agent', messageCount: 3, messages: [], contextTokens: 0, compactions: 0, attachments: [] }]]);
+    const host: AcpHost = {
+      version: '1.0.0',
+      newSession: async () => {
+        const s: Session = { id: 'cli-new', title: 'New chat', createdAt: 5, updatedAt: 5, model: '', mode: 'agent', messageCount: 0, messages: [], contextTokens: 0, compactions: 0, attachments: [] };
+        chats.set(s.id, s);
+        return s;
+      },
+      loadSession: async (id) => chats.get(id),
+      models: async () => [{ id: 'stub/model', name: 'Stub' }],
+      defaultModel: () => 'stub/model',
+      commands: async () => [{ name: 'cost', description: 'Tokens and cost' }],
+      slash: async (r) => (r.name === 'cost' ? { reply: '12 tokens' } : undefined),
+      listSessions: async () => [...chats.values()].map((x) => ({ sessionId: x.id, title: x.title, updatedAt: x.updatedAt, messageCount: x.messageCount })),
+      renameSession: async (id, _cwd, title) => !!chats.get(id) && !!Object.assign(chats.get(id)!, { title }),
+      deleteSession: async (id) => chats.delete(id),
+      run: async () => ({ text: '', completed: true }),
+    };
+    const { done } = serveAcp(host, input, output);
+    output.on('data', (b: Buffer) => {
+      buf += b.toString();
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        lines.push(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>);
+        buf = buf.slice(nl + 1);
+      }
+    });
+    let id = 0;
+    const call = async (method: string, params: Record<string, unknown>) => {
+      const rid = ++id;
+      input.write(`${JSON.stringify({ jsonrpc: '2.0', id: rid, method, params })}\n`);
+      for (let i = 0; i < 400; i++) {
+        const hit = lines.find((m) => m.id === rid && !m.method);
+        if (hit) {
+          return hit as { result?: Record<string, unknown>; error?: { code: number } };
+        }
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      throw new Error(`${method} timed out`);
+    };
+    const init = await call('initialize', { protocolVersion: 1 });
+    const meta = (init.result?.agentCapabilities as { _meta: { localpilot: { methods: string[] } } })._meta.localpilot;
+    assert.deepStrictEqual(meta.methods, ['_localpilot/code/plan', '_localpilot/session/list', '_localpilot/session/rename', '_localpilot/session/delete']);
+    await call('session/new', { cwd: '/repo', mcpServers: [] });
+    const answered = lines.findIndex((m) => m.id === 2 && !m.method);
+    await new Promise((r) => setTimeout(r, 30));
+    const adAt = lines.findIndex((m) => JSON.stringify(m).includes('available_commands_update'));
+    assert.ok(adAt > answered, 'available_commands_update comes after the session/new answer');
+    assert.deepStrictEqual(((lines[adAt].params as { update: { availableCommands: { name: string }[] } }).update.availableCommands).map((c) => c.name), ['mode', 'model', 'cost']);
+    const cost = await call('session/prompt', { sessionId: 'cli-new', prompt: [{ type: 'text', text: '/cost' }] });
+    assert.strictEqual(cost.result?.stopReason, 'end_turn');
+    assert.ok(lines.some((m) => JSON.stringify(m).includes('12 tokens')));
+    const list = await call('_localpilot/session/list', { cwd: '/repo' });
+    assert.deepStrictEqual((list.result?.sessions as { sessionId: string }[]).map((x) => x.sessionId).sort(), ['cli-new', 'cli-old']);
+    await call('_localpilot/session/rename', { sessionId: 'cli-old', cwd: '/repo', title: 'Renamed' });
+    assert.strictEqual(chats.get('cli-old')?.title, 'Renamed');
+    await call('_localpilot/session/delete', { sessionId: 'cli-old', cwd: '/repo' });
+    assert.ok(!chats.has('cli-old'));
+    assert.strictEqual((await call('_localpilot/session/delete', { sessionId: 'cli-old', cwd: '/repo' })).error?.code, -32602);
+    input.end();
+    await done;
+  });
+
   test('schedule tool: list needs no approval, create asks and refuses in Plan mode', async () => {
     const home = tmp('lp-sched-tool-');
     const prev = process.env.LOCALPILOT_SCHEDULER;

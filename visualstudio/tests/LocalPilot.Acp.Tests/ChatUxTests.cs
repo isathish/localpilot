@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using LocalPilot.Acp.Chat;
 using LocalPilot.Acp.FileSystem;
 using LocalPilot.Acp.Hosting;
@@ -334,4 +335,153 @@ public class LoadedChatTests
         Assert.Equal(2, cleared);
         Assert.False(((AssistantItem)chat.Items[1]).IsStreaming);
     }
+}
+
+public class SlashCommandsTests
+{
+    private static readonly SlashCommand[] All =
+    [
+        new("compact", "Summarize older messages to free context", "what the summary should keep (optional)"),
+        new("cost", "Tokens and cost of this chat", null),
+        new("context", "How full the context window is", null),
+        new("review", "Review the diff", null),
+        new("mcp:git:log", "MCP prompt log", "branch"),
+    ];
+
+    [Fact]
+    public void OpensOnlyForALoneSlashWord()
+    {
+        Assert.Equal(5, SlashCommands.Filter(All, "/").Count);
+        Assert.Empty(SlashCommands.Filter(All, "cost"));
+        Assert.Empty(SlashCommands.Filter(All, "/cost now"));
+        Assert.Empty(SlashCommands.Filter(All, string.Empty));
+        Assert.Empty(SlashCommands.Filter(All, null));
+    }
+
+    [Fact]
+    public void PrefixMatchesComeBeforeContainsMatches()
+    {
+        Assert.Equal(new[] { "compact", "cost", "context" }, SlashCommands.Filter(All, "/co").Select(c => c.Name));
+        Assert.Equal(new[] { "review", "compact" }, SlashCommands.Filter(All, "/re").Select(c => c.Name)); // "review" by name, "compact" by its description ("free")
+        Assert.Equal(new[] { "mcp:git:log" }, SlashCommands.Filter(All, "/GIT").Select(c => c.Name));
+        Assert.Equal(2, SlashCommands.Filter(All, "/", max: 2).Count);
+    }
+
+    [Fact]
+    public void InsertAndMove()
+    {
+        Assert.Equal("/compact ", SlashCommands.Insert(All[0]));
+        Assert.Equal(0, SlashCommands.Move(-1, 1, 3));
+        Assert.Equal(2, SlashCommands.Move(-1, -1, 3));
+        Assert.Equal(0, SlashCommands.Move(2, 1, 3));
+        Assert.Equal(2, SlashCommands.Move(0, -1, 3));
+        Assert.Equal(-1, SlashCommands.Move(0, 1, 0));
+    }
+
+    [Fact]
+    public void ParsesAvailableCommandsAndConfigUpdates()
+    {
+        var u = SessionUpdate.Parse(JsonNode.Parse("""{"sessionId":"s1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Summarize","input":{"hint":"focus"}},{"name":"/cost","description":"Cost"},{"description":"no name"}]}}"""));
+        var ac = Assert.IsType<AvailableCommandsUpdated>(u);
+        Assert.Equal(new[] { "compact", "cost" }, ac.Commands.Select(c => c.Name));
+        Assert.Equal(("focus", (string?)null), (ac.Commands[0].Hint, ac.Commands[1].Hint));
+        var cfg = Assert.IsType<ConfigOptionsUpdated>(SessionUpdate.Parse(JsonNode.Parse("""{"sessionId":"s1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","currentValue":"plan"},{"id":"model","currentValue":"ollama/qwen3"}]}}""")));
+        Assert.Equal(("plan", "ollama/qwen3"), (cfg.ModeId, cfg.ModelId));
+    }
+
+    [Fact]
+    public void CommandsAreKeptPerSessionEvenBeforeTheSessionIsKnown()
+    {
+        var chat = new ChatSession();
+        int changed = 0;
+        chat.CommandsChanged += () => changed++;
+        chat.Reset(new SessionState("old", Array.Empty<SessionMode>(), null, Array.Empty<ModelChoice>(), null));
+        // The notification for the new session arrives before its session/new answer was applied.
+        chat.Apply(new AvailableCommandsUpdated("new", new[] { new SlashCommand("cost", "Cost", null) }));
+        Assert.Empty(chat.Commands);
+        chat.Reset(new SessionState("new", Array.Empty<SessionMode>(), "agent", Array.Empty<ModelChoice>(), "m1"));
+        Assert.Equal("cost", Assert.Single(chat.Commands).Name);
+        chat.Apply(new ConfigOptionsUpdated("new", "plan", "m2"));
+        Assert.Equal(("plan", "m2"), (chat.CurrentModeId, chat.CurrentModelId));
+        Assert.True(changed >= 2);
+    }
+
+    [Fact]
+    public void AgentInfoReadsTheExtensionMethods()
+    {
+        var info = AgentInfo.Parse(JsonNode.Parse("""{"protocolVersion":1,"agentInfo":{"name":"localpilot"},"agentCapabilities":{"loadSession":true,"_meta":{"localpilot":{"methods":["_localpilot/session/list","_localpilot/code/plan"],"slashCommands":true}}}}"""));
+        Assert.True(info.Supports(AcpMethods.SessionList));
+        Assert.True(info.Supports(AcpMethods.CodePlan));
+        Assert.False(info.Supports(AcpMethods.SessionDelete));
+        Assert.True(info.SlashCommands);
+        var old = AgentInfo.Parse(JsonNode.Parse("""{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}"""));
+        Assert.Empty(old.Extensions);
+        Assert.False(old.Supports(AcpMethods.SessionList));
+    }
+
+    [Fact]
+    public void SavedChatsAndCodePlansParse()
+    {
+        var c = SavedChat.Parse(JsonNode.Parse("""{"sessionId":"s1","title":"Fix it","updatedAt":1764400000000,"messageCount":4,"pinned":true}"""));
+        Assert.Equal(("s1", "Fix it", 4, true), (c.SessionId, c.Title, c.MessageCount, c.Pinned));
+        Assert.Equal(2025, c.UpdatedAt.Year);
+        var p = CodePlan.Parse(JsonNode.Parse("""{"kind":"merge","text":"x\n","from":3,"to":5}"""));
+        Assert.Equal(("merge", "x\n", 3, 5), (p.Kind, p.Text, p.From, p.To));
+        Assert.Equal("create", CodePlan.Fallback(null, "a").Kind);
+        Assert.Equal("same", CodePlan.Fallback("a\n", "a").Kind);
+        Assert.Equal(("replace", "b\n"), (CodePlan.Fallback("a\n", "b").Kind, CodePlan.Fallback("a\n", "b").Text));
+    }
+}
+
+public class CodeTargetsTests
+{
+    // The same cases as the VS Code chat's codePath (media/chat.js).
+    [Theory]
+    [InlineData("ts src/a.ts", "", "x", "src/a.ts")]
+    [InlineData("json title=\"conf/app.json\"", "", "{}", "conf/app.json")]
+    [InlineData("python path=tools/run.py", "", "x", "tools/run.py")]
+    [InlineData("ts", "src/util/math.ts", "x", "src/util/math.ts")]
+    [InlineData("ts", "**src/util/math.ts**", "x", "src/util/math.ts")]
+    [InlineData("ts", "### src/util/math.ts", "x", "src/util/math.ts")]
+    [InlineData("ts", "File: src/util/math.ts", "x", "src/util/math.ts")]
+    [InlineData("ts", "Add this to `src/util/math.ts`:", "x", "src/util/math.ts")]
+    [InlineData("ts", "", "// src/util/math.ts", "src/util/math.ts")]
+    [InlineData("python", "", "# file: app.py", "app.py")]
+    [InlineData("html", "", "<!-- index.html -->", "index.html")]
+    public void FindsTheFile(string info, string previous, string first, string path) => Assert.Equal(path, CodeTargets.Find(info, previous, first));
+
+    [Theory]
+    [InlineData("ts", "Here is the fix:", "const x = 1;")]
+    [InlineData("", "1.5 is the version", "x")]
+    [InlineData("bash", "", "# install the deps")]
+    [InlineData(null, null, null)]
+    public void NoFileWhenNoneIsNamed(string? info, string? previous, string? first) => Assert.Null(CodeTargets.Find(info, previous, first));
+
+    [Fact]
+    public void LanguageIsTheFirstWordUnlessItIsAPath()
+    {
+        Assert.Equal("ts", CodeTargets.Language("ts src/a.ts"));
+        Assert.Equal(string.Empty, CodeTargets.Language("src/a.ts"));
+        Assert.Equal(string.Empty, CodeTargets.Language(null));
+    }
+
+    [Fact]
+    public void MarkdownCodeBlocksCarryTheirFileAndWhetherTheyAreClosed()
+    {
+        var blocks = MarkdownBlocks.Parse("Update `src/a.ts`:\n\n```ts\nexport const a = 1;\n```\n\n```csharp Program.cs\nclass P {}\n```\n\n```py\nprint(1)");
+        var code = blocks.Where(b => b.Kind == MarkdownBlockKind.Code).ToList();
+        Assert.Equal(3, code.Count);
+        Assert.Equal((string?)null, code[0].FilePath); // the path line is two lines up (a blank line between)
+        Assert.Equal(("csharp", "Program.cs", true), (code[1].Language, code[1].FilePath, code[1].IsClosed));
+        Assert.False(code[2].IsClosed);
+        var direct = MarkdownBlocks.Parse("src/a.ts\n```ts\nx\n```").Single(b => b.Kind == MarkdownBlockKind.Code);
+        Assert.Equal("src/a.ts", direct.FilePath);
+    }
+
+    [Theory]
+    [InlineData(100, 100, false)]
+    [InlineData(97, 100, false)]
+    [InlineData(50, 100, true)]
+    [InlineData(0, 0, false)]
+    public void ScrolledAwayFromLatest(double offset, double max, bool away) => Assert.Equal(away, ScrollFollow.IsAway(offset, max));
 }

@@ -83,6 +83,9 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
     public bool IsReady => this.host.Status == AgentStatus.Ready;
 
+    /// <summary>The slash commands the agent advertised for the current chat.</summary>
+    public IReadOnlyList<SlashCommand> SlashCommands => this.host.Chat.Commands;
+
     public string? CurrentSessionId => this.host.Chat.SessionId;
 
     /// <summary>
@@ -200,6 +203,191 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
         this.modeApplied = true;
         this.ViewModel.RefreshThreads();
+    }
+
+    /// <summary>
+    /// The Chats list: the agent's saved chats for the folder when it serves <c>_localpilot/session/list</c> (managed:
+    /// rename and delete work), else the chats this window started.
+    /// </summary>
+    public async Task<(IReadOnlyList<ChatThread> Threads, bool Managed)> ListThreadsAsync(CancellationToken cancellationToken)
+    {
+        string? cwd = this.host.WorkingDirectory;
+        if (this.IsReady && this.host.Supports(AcpMethods.SessionList) && cwd is not null)
+        {
+            try
+            {
+                var chats = await this.host.ListChatsAsync(cancellationToken);
+                return (chats.Where(c => c.MessageCount > 0 || c.SessionId == this.CurrentSessionId).Select(c => new ChatThread(c.SessionId, c.Title, cwd, c.UpdatedAt)).ToList(), true);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                await this.LogAsync($"Listing chats failed, using the local list: {e.Message}");
+            }
+        }
+
+        return (this.Threads.For(cwd), false);
+    }
+
+    public async Task RenameThreadAsync(string sessionId, string title, CancellationToken cancellationToken)
+    {
+        string? name = await this.extensibility.Shell().ShowPromptAsync("Rename this chat:", new InputPromptOptions { DefaultText = title, Title = "LocalPilot" }, cancellationToken);
+        if (string.IsNullOrWhiteSpace(name) || name.Trim() == title)
+        {
+            return;
+        }
+
+        try
+        {
+            await this.host.RenameChatAsync(sessionId, name.Trim(), cancellationToken);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            await this.extensibility.Shell().ShowPromptAsync($"Could not rename the chat: {e.Message}", PromptOptions.OK, cancellationToken);
+        }
+
+        this.ViewModel.RefreshThreads();
+    }
+
+    public async Task DeleteThreadAsync(string sessionId, string title, CancellationToken cancellationToken)
+    {
+        bool sure = await this.extensibility.Shell().ShowPromptAsync($"Delete the chat \"{title}\"? Its messages are removed for Visual Studio, VS Code and the CLI.", PromptOptions.OKCancel with { Title = "LocalPilot" }, cancellationToken);
+        if (!sure)
+        {
+            return;
+        }
+
+        try
+        {
+            await this.host.DeleteChatAsync(sessionId, cancellationToken);
+            this.Threads.Remove(sessionId);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            await this.extensibility.Shell().ShowPromptAsync($"Could not delete the chat: {e.Message}", PromptOptions.OK, cancellationToken);
+        }
+
+        this.ViewModel.RefreshThreads();
+    }
+
+    /// <summary>
+    /// Apply (code block): the agent's planner (the VS Code chat's planCodeApply) decides create / replace / merge;
+    /// the proposed text is shown in Visual Studio's diff viewer and written after a confirmation, through the tracking
+    /// file system, so the file joins Changes to review with Diff, Keep and Undo. With no file named, the user picks
+    /// the active document or a file.
+    /// </summary>
+    public async Task ApplyCodeAsync(string code, string? path, string? language, CancellationToken cancellationToken)
+    {
+        string? root = this.host.WorkingDirectory;
+        string? full = path is null ? null : Path.IsPathRooted(path) ? path : root is null ? null : Path.GetFullPath(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)));
+        if (full is null)
+        {
+            full = await this.PickApplyTargetAsync(cancellationToken);
+            if (full is null)
+            {
+                return;
+            }
+        }
+
+        string name = Path.GetFileName(full);
+        string? current = null;
+        if (File.Exists(full))
+        {
+            current = await this.host.Files.ReadTextFileAsync(full, cancellationToken);
+        }
+
+        var plan = await this.host.PlanCodeAsync(current, code, cancellationToken);
+        if (plan.Kind == "same")
+        {
+            this.host.Chat.AddNotice($"{name} already matches this code block.");
+            return;
+        }
+
+        if (plan.Kind == "partial")
+        {
+            var choice = await this.extensibility.Shell().ShowPromptAsync(
+                $"This code block looks like part of {name}, and LocalPilot cannot tell where it goes.",
+                new PromptOptions<PartialApply>
+                {
+                    Choices = { { new ChoiceDescription("Ask LocalPilot to merge it"), PartialApply.AskAgent }, { new ChoiceDescription($"Replace all of {name}"), PartialApply.Replace } },
+                    DismissedReturns = PartialApply.Cancel,
+                    Title = "LocalPilot",
+                },
+                cancellationToken);
+            if (choice == PartialApply.AskAgent)
+            {
+                string fence = "```";
+                await this.SendAsync($"Merge this code block into {name} ({full}). Change only what the block changes and keep the rest of the file as it is.\n\n{fence}{language}\n{code.TrimEnd('\n')}\n{fence}", Array.Empty<JsonNode>(), $"Merge the code block into {name}", cancellationToken);
+                return;
+            }
+
+            if (choice != PartialApply.Replace)
+            {
+                return;
+            }
+
+            plan = new CodePlan("replace", code.EndsWith('\n') ? code : code + "\n", 0, 0);
+        }
+
+        string text = plan.Text ?? code;
+        string question = plan.Kind switch
+        {
+            "create" => $"Create {name} from this code block?",
+            "merge" => $"Replace lines {plan.From + 1}-{plan.To + 1} of {name} with this code block?",
+            _ => $"Replace the contents of {name} with this code block?",
+        };
+        if (current is not null)
+        {
+            try
+            {
+                DiffLauncher.OpenProposed(full, current, text);
+            }
+            catch (Exception e)
+            {
+                await this.LogAsync($"Apply preview failed: {e.Message}");
+            }
+        }
+
+        if (!await this.extensibility.Shell().ShowPromptAsync(question + " It is listed in Changes to review, where Undo puts the file back.", PromptOptions.OKCancel with { Title = "LocalPilot" }, cancellationToken))
+        {
+            return;
+        }
+
+        try
+        {
+            await this.host.Files.WriteTextFileAsync(full, text, cancellationToken);
+            this.host.Chat.AddNotice($"Applied the code block to {name}: review it in Changes to review.");
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            this.host.Chat.AddNotice($"Could not write {name}: {e.Message}", isError: true);
+        }
+    }
+
+    /// <summary>Apply without a named file: the active document, or a file the user picks.</summary>
+    private async Task<string?> PickApplyTargetAsync(CancellationToken cancellationToken)
+    {
+        string? active = this.Editors.CurrentFile;
+        var options = new PromptOptions<int> { DismissedReturns = 0, Title = "LocalPilot" };
+        if (active is not null)
+        {
+            options.Choices.Add(new ChoiceDescription($"Apply to {Path.GetFileName(active)} (the active file)"), 1);
+        }
+
+        options.Choices.Add(new ChoiceDescription("Choose a file..."), 2);
+        int pick = await this.extensibility.Shell().ShowPromptAsync("This code block does not name a file. Where should it go?", options, cancellationToken);
+        if (pick == 2)
+        {
+            return await this.extensibility.Shell().ShowOpenFileDialogAsync(new FileDialogOptions { Title = "Apply the code block to", InitialDirectory = this.host.WorkingDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) }, cancellationToken);
+        }
+
+        return pick == 1 ? active : null;
+    }
+
+    private enum PartialApply
+    {
+        Cancel,
+        AskAgent,
+        Replace,
     }
 
     public async Task SetModeAsync(string modeId)

@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { cmdSchedule, crontabLine, cronMatches, launchdCalendar, launchdPlist, makeSchedule, mergeCrontab, nextRun, parseCron, parseRunOutput, reportMarkdown, runArgs, ScheduleStore, schtasksArgs } from '../src/cli/schedule';
-import { AcpHost, AcpServer, promptFromBlocks, toolKind } from '../src/cli/acp';
+import { ACP_EXT, AcpHost, AcpServer, findModel, parseSlash, promptFromBlocks, toolKind } from '../src/cli/acp';
 import { alreadyImported, claudeProjectSlug, findImportable, importInto, parseClaudeSession, parseCodexSession, readImport } from '../src/sessions/importers';
 import { selectCandidates } from '../src/cli/historyImport';
 import { addressedTo, BoardMailbox } from '../src/agent/teamBoard';
@@ -35,9 +35,25 @@ export function stubAcpHost(): AcpHost & { approvals: unknown[] } {
       return s;
     },
     loadSession: async (id) => sessions.get(id),
+    commands: async () => [{ name: 'cost', description: 'Tokens and cost' }, { name: 'review', description: 'Review the diff', input: { hint: 'focus' } }],
+    slash: async (r) => (r.name === 'cost' ? { reply: `cost of ${r.session.id}` } : r.name === 'review' ? { prompt: `REVIEW ${r.arg}`, modelRef: 'ollama/big', permissionAllow: ['Bash(git diff:*)'] } : undefined),
+    listSessions: async () => [...sessions.values()].map((x) => ({ sessionId: x.id, title: x.title, updatedAt: x.updatedAt, messageCount: x.messages.length })),
+    renameSession: async (id, _cwd, title) => {
+      const x = sessions.get(id);
+      if (x) {
+        x.title = title;
+      }
+      return !!x;
+    },
+    deleteSession: async (id) => sessions.delete(id),
     models: async () => [{ id: 'ollama/qwen', name: 'qwen' }],
     defaultModel: () => 'ollama/qwen',
     run: async (r) => {
+      if (r.text.startsWith('REVIEW')) {
+        approvals.push({ text: r.text, modelRef: r.modelRef, permissionAllow: r.permissionAllow });
+        r.emit({ sessionId: r.session.id, type: 'assistant_delta', payload: 'Reviewed.' });
+        return { text: 'Reviewed.', completed: true };
+      }
       if (r.text.includes('wait')) {
         await new Promise<void>((resolve) => r.signal.addEventListener('abort', () => resolve(), { once: true }));
         return { text: '', completed: false };
@@ -227,6 +243,49 @@ export async function automation(check: Check): Promise<void> {
   const loaded = await acp.call('session/load', { sessionId: sid, cwd: '/repo' });
   check('acp session/load: replays the chat', !!loaded.result && acp.out.slice(n0).some((m) => JSON.stringify(m).includes('user_message_chunk')));
   check('acp unknown method: -32601', (await acp.call('nope')).error?.code === -32601);
+
+  // ---- ACP slash commands and the session extension methods
+  const meta = (init.result?.agentCapabilities as { _meta?: { localpilot?: { methods?: string[]; slashCommands?: boolean } } })?._meta?.localpilot;
+  check('acp initialize: _meta advertises the session methods and slash commands', meta?.slashCommands === true && JSON.stringify(meta.methods) === JSON.stringify([ACP_EXT.codePlan, ACP_EXT.sessionList, ACP_EXT.sessionRename, ACP_EXT.sessionDelete]), meta);
+  const before = acp.out.length;
+  const third = await acp.call('session/new', { cwd: '/repo' });
+  const sid3 = String(third.result?.sessionId);
+  const answeredAt = acp.out.findIndex((m, i) => i >= before && m.id !== undefined && m.method === undefined);
+  await new Promise((r) => setTimeout(r, 5));
+  const adIndex = acp.out.findIndex((m, i) => i >= before && (m.params as { sessionId?: string; update?: { sessionUpdate?: string } } | undefined)?.update?.sessionUpdate === 'available_commands_update' && (m.params as { sessionId?: string }).sessionId === sid3);
+  const ad = (acp.out[adIndex]?.params as { sessionId: string; update: { availableCommands: { name: string; input?: { hint: string } }[] } } | undefined);
+  check('acp available_commands_update: after the session/new answer, server + CLI commands', adIndex > answeredAt && ad?.sessionId === sid3 && ad.update.availableCommands.map((c) => c.name).join() === 'mode,model,cost,review' && ad.update.availableCommands[3].input?.hint === 'focus', { adIndex, answeredAt, ad });
+  const costTurn = acp.out.length;
+  const cost = await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/cost' }] });
+  check('acp /cost: answered by the CLI without a model turn', cost.result?.stopReason === 'end_turn' && acp.out.slice(costTurn).some((m) => JSON.stringify(m).includes(`cost of ${sid3}`)) && !acp.out.slice(costTurn).some((m) => JSON.stringify(m).includes('tool_call')));
+  await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/review the auth code' }] });
+  check('acp custom command: runs a turn with its prompt, model and allowed tools', JSON.stringify(host.approvals.at(-1)) === JSON.stringify({ text: 'REVIEW the auth code', modelRef: 'ollama/big', permissionAllow: ['Bash(git diff:*)'] }), host.approvals.at(-1));
+  const modeAt = acp.out.length;
+  await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/mode plan' }] });
+  const modeUpdates = acp.out.slice(modeAt).map((m) => (m.params as { update?: { sessionUpdate?: string } } | undefined)?.update?.sessionUpdate);
+  check('acp /mode: switches and updates the pickers', modeUpdates.includes('current_mode_update') && modeUpdates.includes('config_option_update'), modeUpdates);
+  await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/model qwen' }] });
+  const cfg = acp.out.filter((m) => (m.params as { update?: { sessionUpdate?: string } } | undefined)?.update?.sessionUpdate === 'config_option_update').at(-1);
+  check('acp /model: picks the model by a part of its id', JSON.stringify(cfg).includes('"currentValue":"ollama/qwen"'), cfg);
+  const pathTurn = acp.out.length;
+  await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/usr/bin/env is missing' }] });
+  check('acp: an unknown /word is sent as typed', acp.out.slice(pathTurn).some((m) => JSON.stringify(m).includes('tool_call')));
+  const merge = await acp.call(ACP_EXT.codePlan, { current: 'class A {\n  int f() {\n    return 1;\n  }\n  int g() {\n    return 2;\n  }\n  int h() { return 3; }\n  int i() { return 4; }\n}\n', code: '  int f() {\n    return 10;\n  }' });
+  check('acp _localpilot/code/plan: a fragment merges into its function', merge.result?.kind === 'merge' && String(merge.result?.text).includes('return 10;') && String(merge.result?.text).includes('return 2;'), merge);
+  check('acp code/plan: create and same', (await acp.call(ACP_EXT.codePlan, { code: 'x' })).result?.kind === 'create' && (await acp.call(ACP_EXT.codePlan, { current: 'x\n', code: 'x' })).result?.kind === 'same');
+  check('parseSlash / findModel', JSON.stringify(parseSlash('/mcp:git:log  main')) === '{"name":"mcp:git:log","arg":"main"}' && parseSlash('hello') === undefined && findModel([{ id: 'a/x', name: 'x' }, { id: 'b/qwen3', name: 'q' }], 'qwen')?.id === 'b/qwen3');
+  const listed = await acp.call(ACP_EXT.sessionList, { cwd: '/repo' });
+  check('acp _localpilot/session/list: the folder\'s chats', (listed.result?.sessions as { sessionId: string }[]).some((x) => x.sessionId === sid3), listed);
+  const renamed = await acp.call(ACP_EXT.sessionRename, { sessionId: sid3, cwd: '/repo', title: 'Auth review' });
+  const relisted = await acp.call(ACP_EXT.sessionList, { cwd: '/repo' });
+  check('acp _localpilot/session/rename', !!renamed.result && (relisted.result?.sessions as { sessionId: string; title: string }[]).find((x) => x.sessionId === sid3)?.title === 'Auth review');
+  check('acp rename: empty title and unknown chat are refused', (await acp.call(ACP_EXT.sessionRename, { sessionId: sid3, title: ' ' })).error?.code === -32602 && (await acp.call(ACP_EXT.sessionRename, { sessionId: 'nope', title: 'x' })).error?.code === -32602);
+  const deleted = await acp.call(ACP_EXT.sessionDelete, { sessionId: sid3, cwd: '/repo' });
+  const afterDelete = await acp.call(ACP_EXT.sessionList, { cwd: '/repo' });
+  check('acp _localpilot/session/delete: gone from the list and the server', !!deleted.result && !(afterDelete.result?.sessions as { sessionId: string }[]).some((x) => x.sessionId === sid3) && (await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: 'x' }] })).error?.code === -32602);
+  const bare = acpClient({ ...stubAcpHost(), listSessions: undefined, renameSession: undefined, deleteSession: undefined }, () => undefined);
+  const bareInit = await bare.call('initialize', { protocolVersion: 1 });
+  check('acp: a host without session storage advertises only code/plan and refuses the session methods', JSON.stringify((bareInit.result?.agentCapabilities as { _meta: { localpilot: { methods: string[] } } })._meta.localpilot.methods) === JSON.stringify([ACP_EXT.codePlan]) && (await bare.call(ACP_EXT.sessionList, {})).error?.code === -32601);
   check('acp prompt blocks: text, resources, links, images', JSON.stringify(promptFromBlocks([{ type: 'text', text: 'see' }, { type: 'resource', resource: { uri: 'file:///a.ts', text: 'x' } }, { type: 'resource_link', uri: 'file:///b.ts', name: 'b' }, { type: 'image', data: 'AAA', mimeType: 'image/png' }])) === JSON.stringify({ text: 'see\n\n<file path="/a.ts">\nx\n</file>\n\n@/b.ts', images: ['AAA'] }));
   check('acp tool kinds', toolKind('read_file') === 'read' && toolKind('edit_file') === 'edit' && toolKind('run_command') === 'execute' && toolKind('grep_search') === 'search');
 

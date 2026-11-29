@@ -111,6 +111,50 @@ public sealed class AgentHost : IAsyncDisposable
         this.Chat.Reset(state);
     }
 
+    /// <summary>Whether the running agent serves an extension method (false for an older CLI).</summary>
+    public bool Supports(string method) => this.client?.Agent?.Supports(method) == true;
+
+    /// <summary>The agent's plan for applying a code block; a whole-file replace when the agent has no planner.</summary>
+    public async Task<CodePlan> PlanCodeAsync(string? current, string code, CancellationToken cancellationToken = default)
+    {
+        if (this.client is { } c && this.Supports(AcpMethods.CodePlan))
+        {
+            return await c.PlanCodeAsync(current, code, cancellationToken).ConfigureAwait(false);
+        }
+
+        return CodePlan.Fallback(current, code);
+    }
+
+    /// <summary>The folder's saved chats, from the agent's own store (<c>_localpilot/session/list</c>).</summary>
+    public async Task<IReadOnlyList<SavedChat>> ListChatsAsync(CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        return await c.ListSessionsAsync(this.WorkingDirectory!, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task RenameChatAsync(string sessionId, string title, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        await c.RenameSessionAsync(sessionId, this.WorkingDirectory!, title, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Deletes a saved chat; deleting the open one starts a new chat.</summary>
+    public async Task DeleteChatAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        bool current = sessionId == this.Chat.SessionId;
+        if (current && this.Chat.IsBusy)
+        {
+            await this.StopTurnAsync().ConfigureAwait(false);
+        }
+
+        await c.DeleteSessionAsync(sessionId, this.WorkingDirectory!, cancellationToken).ConfigureAwait(false);
+        if (current)
+        {
+            await this.NewChatAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>
     /// Opens a saved chat (<c>session/load</c>): the rows are cleared, the agent replays the conversation into
     /// <see cref="Chat"/>, then its modes and models apply. Needs an agent that advertises <c>loadSession</c>.

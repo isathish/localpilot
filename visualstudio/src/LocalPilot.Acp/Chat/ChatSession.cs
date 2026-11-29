@@ -117,6 +117,9 @@ public sealed class ChatSession
     private readonly Dictionary<string, ToolCallItem> calls = new();
     private IReadOnlyList<PlanEntry> plan = Array.Empty<PlanEntry>();
 
+    // By session: an available_commands_update can arrive before the session/new answer that names the session.
+    private readonly Dictionary<string, IReadOnlyList<SlashCommand>> commands = new(StringComparer.Ordinal);
+
     public event Action<ChatItem>? ItemAdded;
 
     public event Action<ChatItem>? ItemChanged;
@@ -140,6 +143,21 @@ public sealed class ChatSession
     public string? CurrentModelId { get; private set; }
 
     public bool IsBusy { get; private set; }
+
+    /// <summary>The current session's slash commands (empty until the agent advertises them).</summary>
+    public IReadOnlyList<SlashCommand> Commands
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                return this.SessionId is { } id && this.commands.TryGetValue(id, out var list) ? list : Array.Empty<SlashCommand>();
+            }
+        }
+    }
+
+    /// <summary>The slash commands changed.</summary>
+    public event Action? CommandsChanged;
 
     public IReadOnlyList<PlanEntry> Plan
     {
@@ -179,6 +197,7 @@ public sealed class ChatSession
             this.CurrentModelId = state.CurrentModelId;
             this.IsBusy = false;
             this.Cleared?.Invoke();
+            this.CommandsChanged?.Invoke();
             this.PlanChanged?.Invoke(this.plan);
             this.StateChanged?.Invoke();
         }
@@ -290,6 +309,17 @@ public sealed class ChatSession
     {
         lock (this.gate)
         {
+            if (update is AvailableCommandsUpdated ac)
+            {
+                this.commands[ac.SessionId] = ac.Commands;
+                if (ac.SessionId == this.SessionId || this.SessionId is null)
+                {
+                    this.CommandsChanged?.Invoke();
+                }
+
+                return;
+            }
+
             if (this.SessionId is not null && update.SessionId.Length > 0 && update.SessionId != this.SessionId)
             {
                 return;
@@ -374,6 +404,11 @@ public sealed class ChatSession
                     break;
                 case CurrentModeChanged mode:
                     this.CurrentModeId = mode.ModeId;
+                    this.StateChanged?.Invoke();
+                    break;
+                case ConfigOptionsUpdated cfg:
+                    this.CurrentModeId = cfg.ModeId ?? this.CurrentModeId;
+                    this.CurrentModelId = cfg.ModelId ?? this.CurrentModelId;
                     this.StateChanged?.Invoke();
                     break;
             }
