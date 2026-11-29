@@ -92,6 +92,47 @@ public sealed class TrackingFileSystem : IAcpFileSystem
         this.FileChanged?.Invoke(change);
     }
 
+    /// <summary>A file left the list (kept or undone).</summary>
+    public event Action<string>? FileForgotten;
+
+    /// <summary>Keep: the change stays and leaves the review list.</summary>
+    public bool Forget(string path)
+    {
+        if (!this.changes.TryRemove(path, out _))
+        {
+            return false;
+        }
+
+        this.FileForgotten?.Invoke(path);
+        return true;
+    }
+
+    /// <summary>
+    /// Undo: writes the text from before the agent's first write back (through the wrapped file system, so in Visual
+    /// Studio it is one editor undo step), or deletes a file the agent created. The file leaves the review list.
+    /// </summary>
+    public async Task<bool> RevertAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!this.changes.TryGetValue(path, out var change))
+        {
+            return false;
+        }
+
+        if (change.IsNew)
+        {
+            if (File.Exists(change.Path))
+            {
+                File.Delete(change.Path);
+            }
+        }
+        else
+        {
+            await this.inner.WriteTextFileAsync(change.Path, change.Before!, cancellationToken).ConfigureAwait(false);
+        }
+
+        return this.Forget(path);
+    }
+
     /// <summary>Forgets the changes (a new chat).</summary>
     public void Clear() => this.changes.Clear();
 }

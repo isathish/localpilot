@@ -112,6 +112,30 @@ public sealed class AgentHost : IAsyncDisposable
     }
 
     /// <summary>
+    /// Opens a saved chat (<c>session/load</c>): the rows are cleared, the agent replays the conversation into
+    /// <see cref="Chat"/>, then its modes and models apply. Needs an agent that advertises <c>loadSession</c>.
+    /// </summary>
+    public async Task LoadChatAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        await this.StartAsync(cancellationToken).ConfigureAwait(false);
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        if (c.Agent is { LoadSession: false })
+        {
+            throw new InvalidOperationException("This LocalPilot version cannot reopen saved chats.");
+        }
+
+        if (this.Chat.IsBusy)
+        {
+            await this.StopTurnAsync().ConfigureAwait(false);
+        }
+
+        this.Files.Clear();
+        this.Chat.Reset(new SessionState(sessionId, Array.Empty<SessionMode>(), null, Array.Empty<ModelChoice>(), null));
+        var state = await c.LoadSessionAsync(sessionId, this.WorkingDirectory!, cancellationToken).ConfigureAwait(false);
+        this.Chat.SetState(state);
+    }
+
+    /// <summary>
     /// Sends a prompt (text plus context blocks such as a selection or a file) and waits for the end of the turn. The
     /// turn's rows stream into <see cref="Chat"/>. Errors end the turn with an error row instead of throwing.
     /// </summary>
