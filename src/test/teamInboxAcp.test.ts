@@ -61,7 +61,7 @@ suite('Team inbox watchers and ACP approvals', () => {
       assert.strictEqual(unread, 0);
       assert.strictEqual((await mail.inbox(me)).length, 0);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -79,7 +79,7 @@ suite('Team inbox watchers and ACP approvals', () => {
       await mail.markRead('bob', a.seen);
       assert.strictEqual((await mail.inbox('bob')).length, 0);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
