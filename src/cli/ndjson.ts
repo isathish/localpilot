@@ -9,7 +9,19 @@ export type FinishReason = 'completed' | 'max_steps' | 'mistake_limit' | 'error'
 export interface RunResult {
   finishReason: FinishReason;
   text: string;
-  usage: { promptTokens: number; completionTokens: number; cacheReadTokens: number; cacheWriteTokens: number; requests: number };
+  usage: {
+    promptTokens: number;
+    completionTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    requests: number;
+    /** Reasoning tokens (part of completionTokens), when the provider reports them. */
+    reasoningTokens?: number;
+    /** Cloud requests without a known price: `costUsd` is then a lower bound, or absent when none was priced. */
+    unpriced?: number;
+    /** Requests whose tokens were estimated because the server reported none. */
+    estimated?: number;
+  };
   costUsd?: number;
   durationMs: number;
   model: string;
@@ -38,12 +50,16 @@ export function eventRecord(e: AgentEvent, ts = Date.now()): Record<string, unkn
 /** What one run added to a chat's usage totals (`after` minus `before`). */
 export function runUsage(before: SessionUsage | undefined, after: SessionUsage | undefined): { usage: RunResult['usage']; costUsd?: number } {
   const n = (u: SessionUsage | undefined, k: 'promptTokens' | 'completionTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'requests') => u?.[k] ?? 0;
-  const usage = {
+  const delta = (k: 'reasoningTokens' | 'unpriced' | 'estimated') => (after?.[k] ?? 0) - (before?.[k] ?? 0);
+  const usage: RunResult['usage'] = {
     promptTokens: n(after, 'promptTokens') - n(before, 'promptTokens'),
     completionTokens: n(after, 'completionTokens') - n(before, 'completionTokens'),
     cacheReadTokens: n(after, 'cacheReadTokens') - n(before, 'cacheReadTokens'),
     cacheWriteTokens: n(after, 'cacheWriteTokens') - n(before, 'cacheWriteTokens'),
     requests: n(after, 'requests') - n(before, 'requests'),
+    ...(delta('reasoningTokens') ? { reasoningTokens: delta('reasoningTokens') } : {}),
+    ...(delta('unpriced') ? { unpriced: delta('unpriced') } : {}),
+    ...(delta('estimated') ? { estimated: delta('estimated') } : {}),
   };
   const cost = after?.costUsd === undefined ? undefined : after.costUsd - (before?.costUsd ?? 0);
   return { usage, ...(cost !== undefined ? { costUsd: Math.round(cost * 1e6) / 1e6 } : {}) };

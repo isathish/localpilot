@@ -155,6 +155,15 @@ suite('CLI parity: headless runs', () => {
     assert.deepStrictEqual(JSON.parse(err[0]), { kind: 'mistake_limit', count: 3, type: 'error', ts: 42, message: 'stopped' });
     assert.strictEqual(eventRecord({ sessionId: 's', type: 'todos', payload: [] }), undefined);
   });
+
+  test('run_result: the run’s unpriced, estimated and reasoning counts (cost is a lower bound or absent)', () => {
+    const base = { promptTokens: 10, completionTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, requests: 1, unpriced: 1, estimated: 0 };
+    const r = runUsage(base, { ...base, promptTokens: 30, requests: 4, unpriced: 3, estimated: 1, reasoningTokens: 7 });
+    assert.deepStrictEqual(r.usage, { promptTokens: 20, completionTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, requests: 3, reasoningTokens: 7, unpriced: 2, estimated: 1 });
+    assert.strictEqual(r.costUsd, undefined);
+    // A fully priced run keeps the old shape.
+    assert.deepStrictEqual(Object.keys(runUsage(undefined, { promptTokens: 1, completionTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, requests: 1, costUsd: 0.01 }).usage), ['promptTokens', 'completionTokens', 'cacheReadTokens', 'cacheWriteTokens', 'requests']);
+  });
 });
 
 suite('CLI parity: config listing and version notice', () => {

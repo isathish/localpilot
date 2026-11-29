@@ -48,6 +48,10 @@ const EXTRA = {
     'claude-fable-5-2': { contextWindow: 1000000, maxOutput: 128000, input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10, vision: true, reasoning: true, promptCache: true },
     'claude-mythos-5-1': { contextWindow: 1000000, maxOutput: 128000, input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5, vision: true, reasoning: true, promptCache: true },
     'claude-mythos-5-2': { contextWindow: 1000000, maxOutput: 128000, input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10, vision: true, reasoning: true, promptCache: true },
+    // Fast mode as its own deployment (Microsoft Foundry): twice the standard rates.
+    'claude-opus-5-5-fast': { contextWindow: 1000000, maxOutput: 128000, input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, vision: true, reasoning: true, promptCache: true },
+    'claude-fable-5-2-fast': { contextWindow: 1000000, maxOutput: 128000, input: 16, output: 80, cacheRead: 0.4, cacheWrite: 20, vision: true, reasoning: true, promptCache: true },
+    'claude-mythos-5-2-fast': { contextWindow: 1000000, maxOutput: 128000, input: 16, output: 80, cacheRead: 0.4, cacheWrite: 20, vision: true, reasoning: true, promptCache: true },
     // Prompts above 100K tokens are billed at $0.50 / $2.50 per 1M.
     'claude-haiku-5-5': { tiers: [{ above: 100000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 }] },
   },
