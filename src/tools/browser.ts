@@ -120,6 +120,10 @@ export async function captureUrl(rawUrl: string, opts: UrlCaptureOptions = {}): 
     '--disable-gpu',
     '--hide-scrollbars',
     '--no-first-run',
+      // Never touch the OS keychain or keyring: a throwaway profile has nothing to protect, and macOS would otherwise ask
+      // for the login password ("create your new keychain") whenever HOME has no keychain.
+      '--use-mock-keychain',
+      '--password-store=basic',
     '--no-default-browser-check',
     '--disable-extensions',
     '--disable-background-networking',

@@ -21,7 +21,9 @@ export default defineConfig({
 	// every run asked "Keychain Not Found … Reset To Defaults". Chromium's mock keychain keeps test instances off the
 	// Keychain entirely: no dialog, nothing stored in the developer's real Keychain. Configs that set their own
 	// launchArgs must keep these (`launchArgs: [...base.launchArgs, …]`).
-	launchArgs: process.platform === 'darwin' ? ['--use-mock-keychain'] : [],
+	// Written with `=true`: VS Code's argument parser does not know the switch and would otherwise take the next argument
+	// (the workspace folder) as its value, so tests ran without a workspace.
+	launchArgs: process.platform === 'darwin' ? ['--use-mock-keychain=true'] : [],
 	env: {
 		// Except on macOS CI runners: there VS Code's own secret storage finds the login keychain through HOME, and a
 		// throwaway HOME leaves it waiting for a keychain dialog nobody can answer (the whole run hung at start-up). The

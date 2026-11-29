@@ -29,6 +29,6 @@ done
 printf '<body style="margin:0;background:#000;display:flex;gap:8px">%s</body>' "$frames" > "$out/wrap.html"
 total=$(( (width + 8) * ${#queries[@]} ))
 [ "$total" -lt 500 ] && total=500
-"$chrome" --headless=new --disable-gpu --hide-scrollbars --window-size="$total,1400" --virtual-time-budget=4000 \
+"$chrome" --headless=new --use-mock-keychain --password-store=basic --disable-gpu --hide-scrollbars --window-size="$total,1400" --virtual-time-budget=4000 \
   --screenshot="$out/shot.png" "file://$out/wrap.html" >/dev/null 2>&1
 echo "$out/shot.png"
