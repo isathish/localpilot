@@ -4,6 +4,8 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+## 1.12.0 — 2026-11-29
+
 ### Added
 - **Visual Studio extension.** LocalPilot now runs in Visual Studio 2022 (17.14 and later) and Visual Studio 2026, on x64 and Arm64. Install it from the Visual Studio Marketplace or as the `localpilot-visualstudio-<version>.vsix` attached to each GitHub release; it needs Node.js 18.17 or newer. The chat window streams answers, thinking, tool calls and the plan, with the Agent, Ask, Plan, Debug and Multitask modes and a model picker. Every edit, command or network call waits for Allow once, Always for this chat or Deny. The agent reads your unsaved buffers and writes through the editor, so Ctrl+Z undoes its changes, and **Open diff** compares each changed file with its text before the agent touched it. Right-click to ask about a selection, explain a file or fix its errors. Providers and models come from the same `~/.localpilot/config.json` as the CLI and VS Code. See [Visual Studio](https://isathish.github.io/localpilot/docs/visual-studio/).
 - **`/cost` (or `/usage`)** in the chat and the CLI: totals with cache reads and writes, cost and where it came from, unpriced and estimated requests, reasoning tokens, API vs wall time, per model, subagents, side requests, worker chats and quota left. Each answer's footer shows what that turn used.
