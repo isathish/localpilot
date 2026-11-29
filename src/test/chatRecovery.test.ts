@@ -366,3 +366,48 @@ suite('Chat error box: friendly message first, raw provider text apart', () => {
     assert.deepStrictEqual({ ...split('gemma4:12b stopped responding. The model produced nothing for 180s.') }, { text: 'gemma4:12b stopped responding. The model produced nothing for 180s.', raw: '', missing: '' });
   });
 });
+
+suite('Chat: the task answer after a self-healing fix', () => {
+  /** `dropAnswerCopy` lifted out of media/chat.js into a sandbox with the mini DOM. */
+  function load(): (live: Record<string, unknown>, answer: string) => boolean {
+    const src = fs.readFileSync(path.join(EXT_ROOT, 'media', 'chat.js'), 'utf8');
+    const start = src.indexOf('  function dropAnswerCopy(');
+    const end = src.indexOf('\n  }\n', start);
+    assert.ok(start > 0 && end > start, 'dropAnswerCopy not found in media/chat.js');
+    const sandbox: Record<string, unknown> = {};
+    vm.runInNewContext(`${src.slice(start, end + 4)}\nout_ = dropAnswerCopy;`, sandbox, { timeout: 5_000 });
+    return sandbox.out_ as (live: Record<string, unknown>, answer: string) => boolean;
+  }
+  const drop = load();
+  const answer = 'I added src/server.js and it answers {"total":500}; the server is stopped.';
+
+  test('the answer streamed before the fix is taken out; the fix reply stays to be labelled', () => {
+    const doc = miniDocument();
+    const root = doc.body.appendChild(doc.createElement('div'));
+    const first = root.appendChild(doc.createElement('div'));
+    const other = root.appendChild(doc.createElement('div'));
+    const current = root.appendChild(doc.createElement('div'));
+    const live = { root, body: current, text: 'Fixed the quantity in src/cart.js.', done: [{ el: first, text: `${answer}\n` }, { el: other, text: 'Let me look at the tests first.' }] };
+    assert.strictEqual(drop(live, answer), false, 'the text still streaming is the fix reply');
+    assert.strictEqual(first.parentNode, null, 'the first copy of the answer is gone');
+    assert.strictEqual(other.parentNode, root, 'other text of the turn stays');
+    assert.strictEqual((live.done as unknown[]).length, 1);
+  });
+
+  test('when the answer is the text still streaming, it is not mistaken for the fix reply', () => {
+    const doc = miniDocument();
+    const root = doc.body.appendChild(doc.createElement('div'));
+    const current = root.appendChild(doc.createElement('div'));
+    assert.strictEqual(drop({ root, body: current, text: answer, done: [] }, answer), true);
+    assert.strictEqual(current.parentNode, root);
+  });
+
+  test('a long answer is matched by its start (the restated one may be trimmed differently)', () => {
+    const doc = miniDocument();
+    const root = doc.body.appendChild(doc.createElement('div'));
+    const first = root.appendChild(doc.createElement('div'));
+    const long = `${'Details of the change. '.repeat(20)}End.`;
+    drop({ root, body: root.appendChild(doc.createElement('div')), text: '', done: [{ el: first, text: long }] }, `${long}\n\nVerified: npm:test ✓`);
+    assert.strictEqual(first.parentNode, null);
+  });
+});

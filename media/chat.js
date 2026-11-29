@@ -2316,10 +2316,23 @@
     clearTyping(live);
     if (live.text.trim()) {
       live.body.innerHTML = renderMarkdown(live.text);
+      // Kept so a later `healing_answer` can take the answer's first copy out (it comes back as the turn's last message).
+      (live.done = live.done || []).push({ el: live.body, text: live.text });
       live.steps = el('div', 'steps'); live.root.appendChild(live.steps);
       live.body = el('div', 'body'); live.root.appendChild(live.body);
       live.text = ''; live.settled = null; live.dirty = false;
     }
+  }
+  /**
+   * After a self-healing fix the turn's answer comes back as its last message: the copy that streamed before the fix
+   * started is taken out. True when the text still streaming is that answer itself (nothing to label as the fix reply).
+   */
+  function dropAnswerCopy(live, answer) {
+    const want = String(answer || '').trim();
+    const same = (a) => { const t = String(a || '').trim(); return !!t && (t === want || (t.length > 200 && want.startsWith(t.slice(0, 200)))); };
+    for (const b of live.done || []) { if (b.el !== live.body && b.el.parentNode && same(b.text)) { b.el.parentNode.removeChild(b.el); } }
+    live.done = (live.done || []).filter((b) => b.el.parentNode);
+    return same(live.text);
   }
   /** Reasoning streams into its row once per frame (long chains of thought arrive at 100+ tokens/s), following the tail. */
   function scheduleThinking(live) {
@@ -3182,7 +3195,7 @@
       case 'healing_answer': {
         const p = e.payload || {}; if (typeof p.text !== 'string' || !p.text.trim()) { break; }
         clearTyping(live);
-        if (live.text.trim()) { const lab = healReplyEl(live.text); live.root.replaceChild(lab, live.body); live.body = lab; live.steps = el('div', 'steps'); live.root.appendChild(live.steps); live.body = el('div', 'body'); live.root.appendChild(live.body); }
+        if (!dropAnswerCopy(live, p.text) && live.text.trim()) { const lab = healReplyEl(live.text); live.root.replaceChild(lab, live.body); live.body = lab; live.steps = el('div', 'steps'); live.root.appendChild(live.steps); live.body = el('div', 'body'); live.root.appendChild(live.body); }
         live.text = p.text; live.settled = null; scheduleRender(live);
         break;
       }
