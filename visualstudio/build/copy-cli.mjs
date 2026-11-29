@@ -79,6 +79,17 @@ for (const f of files) {
 }
 console.log(`Copied ${files.length} files (${(bytes / 1024 / 1024).toFixed(1)} MB) to ${out}`);
 
+// The Marketplace / Extension Manager assets, under the exact names the VSIX manifest points at (License =
+// "LICENSE.txt", Icon = "Images\\logo.png"). Real files next to the project, not MSBuild links: the VSIX packer does
+// not keep a link's new name, and a manifest license missing from the archive fails the build (VSSDK1310).
+if (outArg < 0) {
+  const project = path.dirname(out);
+  fs.copyFileSync(path.join(repo, 'LICENSE'), path.join(project, 'LICENSE.txt'));
+  fs.mkdirSync(path.join(project, 'Images'), { recursive: true });
+  fs.copyFileSync(path.join(repo, 'media', 'logo.png'), path.join(project, 'Images', 'logo.png'));
+  console.log(`Wrote LICENSE.txt and Images/logo.png to ${project}`);
+}
+
 if (verify) {
   await verifyCopy(out);
 }

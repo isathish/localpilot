@@ -40,15 +40,17 @@
 
   <ItemGroup>
     <!-- Marketplace and Extension Manager assets. -->
-    <Content Include="..\..\..\media\logo.png" Link="Images\logo.png" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
-    <Content Include="..\..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+    <!-- Written by visualstudio/build/copy-cli.mjs under the names the manifest uses (links would be packed under the
+         source file's name, and a missing LICENSE.txt fails the VSIX with VSSDK1310). -->
+    <Content Include="Images\logo.png" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+    <Content Include="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
     <Content Include="..\..\overview.md" Link="overview.md" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
     <!-- The bundled CLI (copied by visualstudio/build/copy-cli.mjs). -->
     <Content Include="cli\**\*" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
   </ItemGroup>
 
   <!-- A VSIX without the agent would install but never start: fail the Release build instead. -->
-  <Target Name="LocalPilotCheckCli" BeforeTargets="Build" Condition="'$(Configuration)' == 'Release' And '$(CreateVsixContainer)' != 'false' And !Exists('cli\dist\cli.js')">
-    <Error Text="cli\dist\cli.js is missing. Run `node esbuild.js` and `node visualstudio/build/copy-cli.mjs` in the repo first." />
+  <Target Name="LocalPilotCheckCli" BeforeTargets="Build" Condition="'$(Configuration)' == 'Release' And '$(CreateVsixContainer)' != 'false' And (!Exists('cli\dist\cli.js') Or !Exists('LICENSE.txt') Or !Exists('Images\logo.png'))">
+    <Error Text="The bundled CLI or the Marketplace assets (cli\dist\cli.js, LICENSE.txt, Images\logo.png) are missing. Run `node esbuild.js` and `node visualstudio/build/copy-cli.mjs` in the repo first." />
   </Target>
 </Project>

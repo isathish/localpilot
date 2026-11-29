@@ -14,4 +14,6 @@ visualstudio/**/bin/
 visualstudio/**/obj/
 visualstudio/**/TestResults/
 visualstudio/src/LocalPilot.VisualStudio/cli/
+visualstudio/src/LocalPilot.VisualStudio/LICENSE.txt
+visualstudio/src/LocalPilot.VisualStudio/Images/
 visualstudio/.vs/

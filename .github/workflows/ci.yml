@@ -116,11 +116,32 @@ jobs:
           } finally { $zip.Dispose() }
           $version = $xml.PackageManifest.Metadata.Identity.Version
           if (-not $version.StartsWith($want)) { Write-Error "VSIX carries $version, expected $want"; exit 1 }
-          foreach ($f in 'cli/dist/cli.js', 'cli/dist/sqljs/sql-wasm.wasm', 'cli/skills/', 'LocalPilot.VisualStudio.dll', 'LocalPilot.Acp.dll', 'Images/logo.png') {
+          foreach ($f in 'cli/dist/cli.js', 'cli/dist/sqljs/sql-wasm.wasm', 'cli/skills/', 'LocalPilot.VisualStudio.dll', 'LocalPilot.Acp.dll', 'Images/logo.png', 'LICENSE.txt') {
             if (-not ($names | Where-Object { $_.Replace('\', '/').StartsWith($f) })) { Write-Error "$f is missing from the VSIX"; exit 1 }
           }
           Copy-Item $vsix.FullName localpilot-visualstudio.vsix
           "VSIX $version, $([math]::Round($vsix.Length / 1MB, 1)) MB, $($names.Count) files"
+      - name: Install the VSIX into the runner's Visual Studio
+        # What a user's "double-click the .vsix" does: Visual Studio's own installer validates the manifest, the
+        # supported versions and the payload, then installs it for real (and it is uninstalled again).
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -prerelease -products * -property installationPath
+          $ver = & $vswhere -latest -prerelease -products * -property catalog_productDisplayVersion
+          if (-not $vs) { Write-Error "No Visual Studio on this runner"; exit 1 }
+          "Visual Studio $ver at $vs"
+          $installer = Join-Path $vs 'Common7\IDE\VSIXInstaller.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'vsixinstall.log'
+          $p = Start-Process $installer -ArgumentList '/quiet', "/logFile:$log", (Resolve-Path localpilot-visualstudio.vsix).Path -Wait -PassThru
+          if (Test-Path $log) { Get-Content $log -Tail 40 }
+          if ($p.ExitCode -ne 0) { Write-Error "VSIXInstaller exited with $($p.ExitCode)"; exit 1 }
+          # Per-user extensions go under %LOCALAPPDATA%\Microsoft\VisualStudio\<version>\Extensions, all-users ones under the IDE.
+          $ext = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Microsoft\VisualStudio'), (Join-Path $vs 'Common7\IDE\Extensions') -Recurse -Filter LocalPilot.VisualStudio.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $ext) { Write-Error "VSIXInstaller succeeded, but LocalPilot.VisualStudio.dll is in no Extensions folder"; exit 1 }
+          "Installed to $($ext.DirectoryName)"
+          $u = Start-Process $installer -ArgumentList '/quiet', '/uninstall:LocalPilot.VisualStudio' -Wait -PassThru
+          "Uninstall exit code $($u.ExitCode)"
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
