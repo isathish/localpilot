@@ -75,7 +75,7 @@ Below the box are **Mode** (**Agent** reads, edits and runs commands; **Ask** gi
 
 **Chats** (top right) lists the chats of this folder, newest first, from the same store as the CLI and VS Code. Pick one to reopen it with its messages, **Rename** it, **Delete** it (after a confirmation), or choose **New chat**. With an older LocalPilot CLI that cannot list chats, the list shows the chats started in this window, without Rename and Delete. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
 
-The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot** and **Open LocalPilot Settings**. Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends), and every icon button has a name for screen readers.
+The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot** and **LocalPilot Settings** (the gear). Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends), and every icon button has a name for screen readers.
 
 ## Approvals
 
@@ -119,7 +119,20 @@ Right-click in the editor and open **LocalPilot**, or right-click a file in Solu
 
 ## Settings
 
-**Tools > Options > LocalPilot** holds what Visual Studio needs to start the agent:
+**View > LocalPilot Settings** (also in the Tools and Extensions menus, the gear in the LocalPilot window's toolbar, and **Open settings** in the setup bar) opens LocalPilot's settings as a document tab, with the same sections as VS Code's Settings page. Each change goes through the bundled CLI, so it is saved where the CLI and VS Code read it (`~/.localpilot/config.json`, the encrypted secret store, the MCP server files):
+
+| Section | What you can do |
+|---|---|
+| **Dashboard** | Runs (done, stopped, failed), tokens, model calls, cost (cloud calls without a known price are counted as unpriced) and tool calls over the last 30 days, and the models you used most |
+| **Providers** | Every provider, showing whether it is reachable, how many models it has, how long it took to answer and the state of its key. **Test**, **Enable** or **Disable**, **Save key** (the field is masked; the key goes to the encrypted secret store and is never shown again), **Remove key**, **Remove**, and **Add** from a preset or a URL |
+| **Models** | All models of your providers, with **Set as default**. **Download** an Ollama model (for example `qwen3:8b`) with a progress bar and **Cancel**, or **Start Ollama** |
+| **Agent & approvals** | The **Careful**, **Balanced** and **Autonomous** presets, a level for each kind of action (Ask, Allow, Block, and Allow safe commands for the terminal), **Destructive commands always ask**, **Max steps per message**, **Use memory notes** and local usage recording. These are your LocalPilot settings, shared with the CLI and VS Code. Inside Visual Studio every action still shows an approval card, and Block stays refused |
+| **MCP servers** | Servers from your file, the project's `.mcp.json`, settings, plugins and your organization, each with its transport. **Enable**, **Disable** or **Remove** the ones in your file or the project, and **Add** one from a command line or URL |
+| **Secrets** | Where the store is and how it is protected. Each secret shows what uses it and when it changed, with **Replace** (masked) and **Delete** (after a confirmation). Values are never shown |
+| **Memory & history** | The instruction files in force and the memory notes, with **Open** and **Delete**. Chats are managed from **Chats** in the LocalPilot window |
+| **Advanced** | LocalPilot and Node.js versions, the agent's path, and the settings, MCP, log and secret-store files, with **Open**. Also **Restart LocalPilot** |
+
+**Tools > Options > LocalPilot** keeps what Visual Studio needs to start the agent:
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -129,7 +142,7 @@ Right-click in the editor and open **LocalPilot**, or right-click a file in Solu
 | **Show the chat when Visual Studio starts** | on | Open the chat next to Solution Explorer at startup, with or without a solution. |
 | **Open edited files in the editor** | on | Edits go through the editor (with Undo) by opening each file the agent changes. Off: files that are not open are written on disk. |
 
-Everything else (providers, models, approvals, MCP servers, rules, memory) is LocalPilot's own configuration, shared with the CLI and VS Code. **Tools > Open LocalPilot Settings** (or the toolbar button) opens `%USERPROFILE%\.localpilot\config.json` in Visual Studio, with a commented example when it does not exist yet. The keys are listed in [Terminal & CLI](terminal-and-cli.md#settings). Settings made in VS Code's LocalPilot Settings are read too. After a change, press **Restart LocalPilot**.
+Anything the page does not cover is in `%USERPROFILE%\.localpilot\config.json` (**Open settings file** in Advanced). The keys are listed in [Terminal & CLI](terminal-and-cli.md#settings). After a change that affects how the agent starts, press **Restart LocalPilot**.
 
 ## Troubleshooting
 
@@ -137,7 +150,7 @@ Everything else (providers, models, approvals, MCP servers, rules, memory) is Lo
 
 **The status stays red after starting**: the box shows the agent's last log lines. Common causes are a broken `config.json` (fix it or rename it) and an unknown option in **Extra CLI arguments**. The full log is in **Output > LocalPilot** and in `%USERPROFILE%\.localpilot\cli.log`.
 
-**No models in the picker, or "Could not reach the model server"**: the setup bar offers **Start Ollama**; otherwise start your model server or add a provider to `config.json`, then **Retry**. `localpilot doctor` in a terminal checks every server.
+**No models in the picker, or "Could not reach the model server"**: the setup bar offers **Start Ollama**; otherwise start your model server, or add one in **LocalPilot Settings > Providers**, then **Retry**. `localpilot doctor` in a terminal checks every server.
 
 **The agent works in the wrong folder**: it starts in the open solution's folder, or `%USERPROFILE%\LocalPilot` when none is open. After switching solutions, **New chat** (or **Start a new chat there**) restarts it in the new folder.
 

@@ -14,6 +14,7 @@ It is the same agent as [LocalPilot for VS Code](https://marketplace.visualstudi
 - **Modes and models**: Agent, Ask, Plan, Debug and Multitask; pick any model of your providers.
 - **Approvals**: every edit, command, network call and MCP tool waits for **Allow once**, **Allow for this chat** or **Deny**.
 - **Review edits**: the agent reads your unsaved buffers and writes through Visual Studio's editor, so **Undo** and source control see every change. Each changed file has **Diff** (Visual Studio's diff viewer), **Keep** and **Undo**, plus **Keep all** / **Undo all**.
+- **LocalPilot Settings** (View menu): a settings page like VS Code's. Dashboard of usage and cost; providers with Test, keys (masked, encrypted) and presets; models with Set as default and Ollama downloads; approval presets and levels; MCP servers; secrets; memory; paths and logs.
 - **Setup help**: a bar explains what is missing (Node.js, a model server, models) with the fix, such as **Download Node.js** or **Start Ollama**.
 - **Native look**: Visual Studio's theme colours, font and icons, keyboard access keys and screen-reader names throughout.
 
