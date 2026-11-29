@@ -359,6 +359,7 @@ function assertWritable(file: string): void {
 export const SETTING_DEFAULTS: Readonly<Record<string, unknown>> = {
   maxIterations: 40,
   'agent.modelRetries': 3,
+  'agent.promptTier': 'auto',
   'models.localOnly': false,
   'healing.enabled': true,
   'healing.autoDetect': true,

@@ -2011,7 +2011,8 @@
         },
         "localpilot.maxOutputTokens": {
           "type": "number",
-          "default": 4096
+          "default": 4096,
+          "markdownDescription": "Most tokens a reply may use (`max_tokens`). Applies to local models. Cloud models use their own output limit from the bundled model facts instead (capped at 32k tokens and a quarter of the context window), unless you set this value explicitly; then it applies to them too. The context budget reserves exactly what is sent."
         },
         "localpilot.temperature": {
           "type": "number",
@@ -2443,6 +2444,21 @@
           "minimum": 0,
           "maximum": 8,
           "markdownDescription": "How often a model request that failed for a passing reason (a dropped connection, a timeout, an overloaded server, `429`/`5xx`) is retried, waiting longer each time (0.8 s, 1.6 s, 3.2 s… up to 20 s, or as long as the server's `Retry-After` asks). An answer whose connection dropped halfway is resumed once from where it stopped instead of starting over. With `#localpilot.healing.enabled#` on, the self-healing retry policies decide how often; `0` turns retries off either way."
+        },
+        "localpilot.agent.promptTier": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "full",
+            "compact"
+          ],
+          "enumDescriptions": [
+            "Compact for small models (a context window of 16k tokens or less, or 9B parameters or fewer), full otherwise.",
+            "Every section of the system prompt and every tool the request may need.",
+            "Core rules only and a reduced tool set (read, edit, write, list, search, terminal, checklist, questions), plus tools the request clearly needs."
+          ],
+          "markdownDescription": "How much instruction the agent's system prompt carries. **Compact** keeps the core rules (read before editing, minimal edits, verify with tests, concise answers) and offers a reduced tool set (`read_file`, `edit_file`, `write_file`, `list_dir`, `file_search`, `grep_search`, `run_command`, `manage_todos`, `ask_user`) plus the tools the request clearly calls for. The prompt is several thousand tokens smaller, so a small local model reads it faster and follows it better. **Auto** picks compact for models with a context window of 16k tokens or less, or with 9B parameters or fewer."
         },
         "localpilot.maxConsecutiveMistakes": {
           "type": "integer",

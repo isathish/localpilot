@@ -184,7 +184,11 @@ export class AnthropicProvider implements LLMProvider {
           const b = ev.content_block;
           const i = ev.index ?? 0;
           if (b?.type === 'tool_use') {
-            pending.set(i, { id: b.id ?? newId(), name: b.name ?? '', args: '' });
+            const started = { id: b.id ?? newId(), name: b.name ?? '', args: '' };
+            pending.set(i, started);
+            if (started.name) {
+              yield { type: 'tool_call_start', id: started.id, name: started.name };
+            }
           } else if (b?.type === 'thinking') {
             thinking.set(i, { type: 'thinking', thinking: b.thinking ?? '', signature: b.signature ?? '' });
             if (b.thinking) {

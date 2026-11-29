@@ -99,18 +99,25 @@ export function retryDelayMs(kind: ModelFailure, e: unknown, attempt: number, ba
 /** Longest wait between two retries of a model request that we choose ourselves (a server's Retry-After may ask for more). */
 export const MODEL_RETRY_MAX_MS = 20_000;
 
+/** Spread of the random jitter on retry waits we choose ourselves: ±25 %, so parallel workers do not retry in lockstep. */
+export const RETRY_JITTER = 0.25;
+
 /**
  * Wait before retry `attempt` (1-based) of a failed model request: exponential from 800 ms (0.8, 1.6, 3.2, 6.4, 12.8 s)
- * up to {@link MODEL_RETRY_MAX_MS}. A server that says how long to wait (Retry-After on a 429 or 503) is honoured up
- * to a minute; a rate limit without one waits at least 5 s per attempt.
+ * up to {@link MODEL_RETRY_MAX_MS}, each with ±25 % random jitter (`random` returns [0, 1); 0.5 means none). A server
+ * that says how long to wait (Retry-After on a 429 or 503) is honoured exactly, up to a minute; a rate limit without
+ * one waits at least 5 s per attempt.
  */
-export function modelRetryDelayMs(kind: ModelFailure, e: unknown, attempt: number): number {
+export function modelRetryDelayMs(kind: ModelFailure, e: unknown, attempt: number, random: () => number = Math.random): number {
   const base = Math.min(MODEL_RETRY_MAX_MS, 800 * 2 ** Math.max(0, attempt - 1));
   const asked = e instanceof HttpError ? e.retryAfterMs : undefined;
   if (asked !== undefined && asked > 0) {
     return Math.min(60_000, Math.max(base, asked));
   }
-  return kind === 'ratelimit' ? Math.min(MODEL_RETRY_MAX_MS, Math.max(base, 5_000 * attempt)) : base;
+  const wait = kind === 'ratelimit' ? Math.min(MODEL_RETRY_MAX_MS, Math.max(base, 5_000 * attempt)) : base;
+  const r = random();
+  const factor = 1 + (Math.min(1, Math.max(0, Number.isFinite(r) ? r : 0.5)) * 2 - 1) * RETRY_JITTER;
+  return Math.max(1, Math.round(Math.min(MODEL_RETRY_MAX_MS, wait * factor)));
 }
 
 /** One-line, actionable wording for the chat; the raw message stays in the log. */
@@ -204,7 +211,7 @@ export async function* withWatchdog(stream: AsyncIterable<StreamEvent>, opts: Wa
       if (next.done) {
         return;
       }
-      if (next.value.type === 'text' || next.value.type === 'thinking' || next.value.type === 'tool_call') {
+      if (next.value.type === 'text' || next.value.type === 'thinking' || next.value.type === 'tool_call' || next.value.type === 'tool_call_start') {
         seen = true;
       }
       yield next.value;

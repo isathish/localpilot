@@ -100,9 +100,13 @@ export interface WorkspaceRestore {
 /** Blobs bigger than this compare as empty in View changes. */
 export const MAX_DIFF_BLOB_BYTES = 50 * 1024 * 1024;
 
-/** The git checkpoint taken before `run`, if there is a restorable one. */
+/**
+ * The git checkpoint taken before `run`, if there is a restorable one. Checkpoints are taken lazily, before a turn's
+ * first change: a turn that changed nothing has none, and the state before it is the one before the next turn that did
+ * (the next later checkpoint), so that one is returned instead.
+ */
 export function gitCheckpoint(state: SessionCheckpoints | undefined, run: number): CheckpointEntry | undefined {
-  const e = state?.history.find((x) => x.run === run);
+  const e = state?.history.find((x) => x.run === run) ?? state?.history.filter((x) => x.run > run).sort((a, b) => a.run - b.run)[0];
   return e && e.kind !== 'files' && e.sha && e.root ? e : undefined;
 }
 

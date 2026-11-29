@@ -69,12 +69,16 @@ suite('Agent loop: model retries and resuming a dropped answer', function () {
   });
 
   test('backoff doubles from 0.8 s up to 20 s and honours Retry-After', () => {
-    assert.deepStrictEqual([1, 2, 3, 4, 5, 6, 8].map((a) => modelRetryDelayMs('network', new Error('x'), a)), [800, 1600, 3200, 6400, 12800, 20000, 20000]);
+    assert.deepStrictEqual([1, 2, 3, 4, 5, 6, 8].map((a) => modelRetryDelayMs('network', new Error('x'), a, () => 0.5)), [800, 1600, 3200, 6400, 12800, 20000, 20000]);
+    for (let i = 0; i < 50; i++) {
+      const d = modelRetryDelayMs('network', new Error('x'), 3);
+      assert.ok(d >= 2400 && d <= 4000, `±25 % jitter around 3.2 s (${d})`);
+    }
     const asked = new HttpError(503, 'busy', 'x', new Headers({ 'retry-after': '7' }));
     assert.strictEqual(modelRetryDelayMs('server', asked, 1), 7000, 'the server says how long');
     assert.strictEqual(modelRetryDelayMs('server', new HttpError(503, 'busy', 'x', new Headers({ 'retry-after': '600' })), 1), 60000, 'capped at a minute');
-    assert.strictEqual(modelRetryDelayMs('ratelimit', new HttpError(429, '', 'x'), 1), 5000, 'a rate limit without Retry-After waits 5 s');
-    assert.strictEqual(modelRetryDelayMs('ratelimit', new HttpError(429, '', 'x'), 6), 20000);
+    assert.strictEqual(modelRetryDelayMs('ratelimit', new HttpError(429, '', 'x'), 1, () => 0.5), 5000, 'a rate limit without Retry-After waits 5 s');
+    assert.strictEqual(modelRetryDelayMs('ratelimit', new HttpError(429, '', 'x'), 6, () => 0.5), 20000);
   });
 
   test('a connection that drops mid-answer is resumed from the partial text, once, and the answer is joined', async () => {

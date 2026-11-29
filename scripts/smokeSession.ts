@@ -85,8 +85,9 @@ export async function sessionSmoke(check: Check): Promise<void> {
   const big = 'x'.repeat(OUTPUT_SUMMARY_CHARS + 900);
   const lookup: Tool = {
     definition: { name: 'lookup', description: 'Look a key up', parameters: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] } },
-    readOnly: true,
-    parallelSafe: true,
+    // Counts as a change (it would update a cache file): checkpoints are taken lazily, before a turn's first change,
+    // so a read-only tool would leave these turns without the checkpoint entities checked below.
+    approvalKind: 'write',
     execute: async (args) => (args.key === 'bad' ? { content: 'lookup failed: no such key', isError: true } : { content: big }),
   };
   tools.registerAll([lookup]);

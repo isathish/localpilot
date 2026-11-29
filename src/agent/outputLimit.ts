@@ -92,3 +92,24 @@ function closes(text: string, from: number): boolean {
   }
   return false;
 }
+
+/** Cloud output limit when the user has not set `localpilot.maxOutputTokens`: the model's own, but at most this. */
+export const REMOTE_OUTPUT_CAP = 32_000;
+
+/**
+ * The `max_tokens` one agent request sends — and what the context budget reserves for the reply, so both always agree.
+ * Local models get `localpilot.maxOutputTokens` (default 4,096: a local server spends the window on it). Cloud models
+ * get their own output limit (`ModelInfo.maxOutputTokens`, from the bundled model facts), capped at 32k tokens and a
+ * quarter of the context window — unless the user set `localpilot.maxOutputTokens` explicitly, which then applies too.
+ */
+export function requestMaxTokens(
+  model: { remote?: boolean; maxOutputTokens?: number; contextWindow: number },
+  cfg: { maxOutputTokens: number; maxOutputTokensSet?: boolean }
+): number {
+  const setting = Math.max(256, Math.floor(Number(cfg.maxOutputTokens) || 4096));
+  if (!model.remote || cfg.maxOutputTokensSet) {
+    return setting;
+  }
+  const own = model.maxOutputTokens && model.maxOutputTokens > 0 ? model.maxOutputTokens : 8192;
+  return Math.min(own, REMOTE_OUTPUT_CAP, Math.max(setting, Math.floor(model.contextWindow / 4)));
+}
