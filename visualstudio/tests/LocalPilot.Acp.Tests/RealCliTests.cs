@@ -193,6 +193,71 @@ public sealed class RealCliTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SlashCommandsChatManagementAndCodePlans()
+    {
+        await this.host.StartAsync();
+        Assert.True(this.host.Status == AgentStatus.Ready, this.host.StatusDetail);
+        Assert.True(this.host.Agent!.SlashCommands);
+        Assert.True(this.host.Supports(AcpMethods.SessionList) && this.host.Supports(AcpMethods.SessionRename) && this.host.Supports(AcpMethods.SessionDelete) && this.host.Supports(AcpMethods.CodePlan));
+
+        // available_commands_update arrives after session/new: the CLI's real commands, with input hints.
+        for (int i = 0; i < 100 && this.host.Chat.Commands.Count == 0; i++)
+        {
+            await Task.Delay(50);
+        }
+
+        var names = this.host.Chat.Commands.Select(c => c.Name).ToList();
+        this.output.WriteLine(string.Join(", ", names));
+        Assert.Contains("mode", names);
+        Assert.Contains("model", names);
+        Assert.Contains("cost", names);
+        Assert.Contains("clear", names);
+        Assert.NotNull(this.host.Chat.Commands.Single(c => c.Name == "compact").Hint);
+
+        // /cost is answered by the CLI's own report, without a model request.
+        int requests = this.model.Requests;
+        Assert.Equal(StopReason.EndTurn, await this.host.SendAsync("/cost").WaitAsync(TimeSpan.FromMinutes(1)));
+        string reply = this.host.Chat.Items.OfType<AssistantItem>().Last().Text;
+        this.output.WriteLine(reply);
+        Assert.False(string.IsNullOrWhiteSpace(reply));
+        Assert.Equal(requests, this.model.Requests);
+
+        // /mode switches the chat and the picker follows (config_option_update).
+        await this.host.SendAsync("/mode plan").WaitAsync(TimeSpan.FromMinutes(1));
+        for (int i = 0; i < 50 && this.host.Chat.CurrentModeId != "plan"; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal("plan", this.host.Chat.CurrentModeId);
+
+        // Chats: a real turn saves this chat; list, rename and delete it in the CLI's store.
+        await this.host.SetModeAsync("agent");
+        using (this.AnswerApprovals("allow_once"))
+        {
+            await File.WriteAllTextAsync(Path.Combine(this.Workspace, "hello.txt"), "on disk\n");
+            await this.host.SendAsync("Rewrite hello.txt").WaitAsync(TimeSpan.FromMinutes(2));
+        }
+
+        string sid = this.host.Chat.SessionId!;
+        var chats = await this.host.ListChatsAsync();
+        Assert.Contains(chats, c => c.SessionId == sid && c.MessageCount > 0);
+        await this.host.RenameChatAsync(sid, "Renamed from Visual Studio");
+        Assert.Equal("Renamed from Visual Studio", (await this.host.ListChatsAsync()).Single(c => c.SessionId == sid).Title);
+        await this.host.DeleteChatAsync(sid);
+        Assert.NotEqual(sid, this.host.Chat.SessionId);
+        Assert.DoesNotContain(await this.host.ListChatsAsync(), c => c.SessionId == sid);
+
+        // Apply on a code block: the CLI's planner merges a fragment into the function it replaces.
+        string current = "class A {\n  int f() {\n    return 1;\n  }\n  int g() {\n    return 2;\n  }\n  int h() { return 3; }\n  int i() { return 4; }\n}\n";
+        var plan = await this.host.PlanCodeAsync(current, "  int f() {\n    return 10;\n  }");
+        Assert.Equal("merge", plan.Kind);
+        Assert.Contains("return 10;", plan.Text);
+        Assert.Contains("return 2;", plan.Text);
+        Assert.Equal("create", (await this.host.PlanCodeAsync(null, "x")).Kind);
+    }
+
+    [Fact]
     public async Task MissingCliReportsAnError()
     {
         await using var broken = new AgentHost(() => AgentLaunch.ForCli(NodeLocator.Find(null).Node!.Path, Path.Combine(this.root, "missing.js"), this.Workspace), new DiskFileSystem(), "0");
@@ -291,6 +356,7 @@ public sealed class RealCliTests : IAsyncLifetime
         private readonly HttpListener listener = new();
         private readonly ConcurrentDictionary<string, int> toolResults = new();
         private readonly CancellationTokenSource stop = new();
+        private int requests;
 
         public string BaseUrl { get; private set; } = string.Empty;
 
@@ -301,6 +367,9 @@ public sealed class RealCliTests : IAsyncLifetime
         public TaskCompletionSource SlowStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int ToolRequests(string callId) => this.toolResults.GetValueOrDefault(callId);
+
+        /// <summary>Chat completion requests so far (a slash command the CLI answers itself makes none).</summary>
+        public int Requests => this.requests;
 
         public void Start()
         {
@@ -350,6 +419,7 @@ public sealed class RealCliTests : IAsyncLifetime
                     return;
                 }
 
+                Interlocked.Increment(ref this.requests);
                 string body;
                 using (var r = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
                 {

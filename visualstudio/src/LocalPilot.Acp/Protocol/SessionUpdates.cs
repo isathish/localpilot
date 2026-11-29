@@ -19,6 +19,8 @@ public abstract record SessionUpdate(string SessionId)
             "tool_call_update" => new ToolCallUpdated(sid, ToolCallInfo.Parse(u)),
             "plan" => new PlanUpdated(sid, Json.Items(u?["entries"]).Select(e => new PlanEntry(Json.Str(e?["content"]) ?? string.Empty, Json.Str(e?["status"]) ?? "pending", Json.Str(e?["priority"]) ?? "medium")).ToList()),
             "current_mode_update" => new CurrentModeChanged(sid, Json.Str(u?["currentModeId"]) ?? string.Empty),
+            "available_commands_update" => new AvailableCommandsUpdated(sid, Json.Items(u?["availableCommands"]).Select(SlashCommand.Parse).Where(c => c.Name.Length > 0).ToList()),
+            "config_option_update" or "config_options_update" => ConfigOptionsUpdated.Parse(sid, u?["configOptions"]),
             _ => new UnknownUpdate(sid, kind),
         };
     }
@@ -50,6 +52,28 @@ public sealed record PlanUpdated(string SessionId, IReadOnlyList<PlanEntry> Entr
 public sealed record CurrentModeChanged(string SessionId, string ModeId) : SessionUpdate(SessionId);
 
 public sealed record UnknownUpdate(string SessionId, string Kind) : SessionUpdate(SessionId);
+
+/// <summary>The chat's slash commands (ACP <c>available_commands_update</c>).</summary>
+public sealed record AvailableCommandsUpdated(string SessionId, IReadOnlyList<SlashCommand> Commands) : SessionUpdate(SessionId);
+
+/// <summary>The session's config options changed (after <c>/mode</c> or <c>/model</c>): the current mode and model.</summary>
+public sealed record ConfigOptionsUpdated(string SessionId, string? ModeId, string? ModelId) : SessionUpdate(SessionId)
+{
+    public static ConfigOptionsUpdated Parse(string sessionId, JsonNode? options)
+    {
+        string? Value(string id) => Json.Str(Json.Items(options).FirstOrDefault(o => Json.Str(o?["id"]) == id)?["currentValue"]);
+        return new ConfigOptionsUpdated(sessionId, Value("mode"), Value("model"));
+    }
+}
+
+/// <summary>A slash command the agent offers: its name (no <c>/</c>), description and the input hint, if any.</summary>
+public sealed record SlashCommand(string Name, string Description, string? Hint)
+{
+    public static SlashCommand Parse(JsonNode? c) => new(
+        (Json.Str(c?["name"]) ?? string.Empty).TrimStart('/'),
+        Json.Str(c?["description"]) ?? string.Empty,
+        Json.Str(c?["input"]?["hint"]));
+}
 
 public sealed record PlanEntry(string Content, string Status, string Priority);
 

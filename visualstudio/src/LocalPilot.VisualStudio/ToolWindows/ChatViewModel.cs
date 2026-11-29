@@ -44,6 +44,14 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
     private string? currentFilePath;
     private bool includeCurrentFile = true;
     private bool showThreads;
+    private bool showSlashMenu;
+    private int slashIndex = -1;
+    private string pendingCommand = string.Empty;
+    private string pendingHint = string.Empty;
+    private bool awayFromLatest;
+    private double scrollOffset;
+    private double scrollMax;
+    private bool canManageChats;
     private AgentStatus agentStatus = AgentStatus.Stopped;
     private (string Text, IReadOnlyList<JsonNode> Context, string Display)? lastRequest;
     private bool syncing;
@@ -80,6 +88,15 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
                 this.RefreshThreads();
             }
         }));
+        // Slash-command list keys: they only act while the list (or a picked command) is showing, so otherwise
+        // Up/Down/Tab/Esc keep their usual meaning in the text box (a KeyBinding whose command cannot execute lets the
+        // key through).
+        this.SlashMoveCommand = new AsyncCommand((p, _) => this.OnUiAsync(() => this.MoveSlash(p as string == "-1" ? -1 : 1))) { CanExecute = false };
+        this.SlashPickCommand = new AsyncCommand((p, _) => this.OnUiAsync(() => this.PickSlash(p as SlashCommandViewModel))) { CanExecute = false };
+        this.SlashCloseCommand = new AsyncCommand((_, _) => this.OnUiAsync(this.CloseSlash)) { CanExecute = false };
+        this.ClearPendingCommand = new AsyncCommand((_, _) => this.OnUiAsync(() => this.SetPending(null)));
+        this.ScrollOffsetCommand = new AsyncCommand((p, _) => this.OnUiAsync(() => this.Scrolled(offset: p as double? ?? AsDouble(p), max: null)));
+        this.ScrollMaxCommand = new AsyncCommand((p, _) => this.OnUiAsync(() => this.Scrolled(offset: null, max: p as double? ?? AsDouble(p))));
         foreach (var (title, detail, icon, text) in SuggestionPrompts)
         {
             this.Suggestions.Add(new SuggestionViewModel(title, detail, icon, new AsyncCommand((_, ct) => this.SendTextAsync(text, ct))));
@@ -132,6 +149,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             if (this.SetProperty(ref this.prompt, value ?? string.Empty))
             {
                 this.UpdateComposer();
+                this.UpdateSlash();
             }
         }
     }
@@ -313,6 +331,69 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         private set => this.SetProperty(ref this.showThreads, value);
     }
 
+    /// <summary>The slash commands matching what is typed (the list under the composer).</summary>
+    [DataMember]
+    public ObservableList<SlashCommandViewModel> SlashMatches { get; } = new();
+
+    [DataMember]
+    public bool ShowSlashMenu
+    {
+        get => this.showSlashMenu;
+        private set => this.SetProperty(ref this.showSlashMenu, value);
+    }
+
+    /// <summary>A picked slash command (<c>/compact</c>) shown as a chip; the text box holds its input.</summary>
+    [DataMember]
+    public string PendingCommand
+    {
+        get => this.pendingCommand;
+        private set => this.SetProperty(ref this.pendingCommand, value);
+    }
+
+    /// <summary>The picked command's input hint, shown in the text box while it is empty.</summary>
+    [DataMember]
+    public string PendingHint
+    {
+        get => this.pendingHint;
+        private set => this.SetProperty(ref this.pendingHint, value);
+    }
+
+    /// <summary>The conversation is not showing its newest content: show "Jump to latest".</summary>
+    [DataMember]
+    public bool AwayFromLatest
+    {
+        get => this.awayFromLatest;
+        private set => this.SetProperty(ref this.awayFromLatest, value);
+    }
+
+    /// <summary>The agent can list, rename and delete saved chats (<c>_localpilot/session/*</c>).</summary>
+    [DataMember]
+    public bool CanManageChats
+    {
+        get => this.canManageChats;
+        private set => this.SetProperty(ref this.canManageChats, value);
+    }
+
+    [DataMember]
+    public AsyncCommand SlashMoveCommand { get; }
+
+    [DataMember]
+    public AsyncCommand SlashPickCommand { get; }
+
+    [DataMember]
+    public AsyncCommand SlashCloseCommand { get; }
+
+    [DataMember]
+    public IAsyncCommand ClearPendingCommand { get; }
+
+    /// <summary>The conversation's scroll position (VerticalOffset), from its ScrollChanged event.</summary>
+    [DataMember]
+    public IAsyncCommand ScrollOffsetCommand { get; }
+
+    /// <summary>The conversation's ScrollableHeight, from its ScrollChanged event.</summary>
+    [DataMember]
+    public IAsyncCommand ScrollMaxCommand { get; }
+
     [DataMember]
     public IAsyncCommand SendCommand { get; }
 
@@ -388,6 +469,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             }
         });
         chat.StateChanged += () => this.Post(() => this.SyncState(chat, host));
+        chat.CommandsChanged += () => this.Post(this.UpdateSlash);
         host.StatusChanged += () => this.Post(() => this.SyncStatus(host));
         host.Files.FileChanged += change => this.Post(() => this.FileChanged(change, host.WorkingDirectory));
         host.Files.FileForgotten += path => this.Post(() =>
@@ -446,20 +528,37 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         this.ApplySetup(SetupProblems.ModelServerDown(text));
     });
 
-    public void RefreshThreads() => this.Post(() =>
+    /// <summary>
+    /// Reloads the Chats list: from the agent's own store when it serves <c>_localpilot/session/list</c> (with Rename
+    /// and Delete), else the chats this window started (open only, as before).
+    /// </summary>
+    public void RefreshThreads() => _ = Task.Run(async () =>
     {
+        var (list, managed) = await this.service.ListThreadsAsync(CancellationToken.None);
         string? current = this.service.CurrentSessionId;
-        var list = this.service.Threads.For(this.service.WorkingDirectory);
-        this.Threads.Clear();
-        foreach (var t in list)
+        this.Post(() =>
         {
-            string id = t.SessionId;
-            this.Threads.Add(new ThreadViewModel(id, t.Title, When(t.Updated), id == current, new AsyncCommand(async (_, ct) =>
+            this.CanManageChats = managed;
+            this.Threads.Clear();
+            foreach (var t in list)
             {
-                await this.OnUiAsync(() => this.ShowThreads = false);
-                await this.service.OpenThreadAsync(id, ct);
-            })));
-        }
+                string id = t.SessionId;
+                string title = t.Title;
+                this.Threads.Add(new ThreadViewModel(
+                    id,
+                    title,
+                    When(t.Updated),
+                    id == current,
+                    managed,
+                    new AsyncCommand(async (_, ct) =>
+                    {
+                        await this.OnUiAsync(() => this.ShowThreads = false);
+                        await this.service.OpenThreadAsync(id, ct);
+                    }),
+                    new AsyncCommand((_, ct) => this.service.RenameThreadAsync(id, title, ct)),
+                    new AsyncCommand((_, ct) => this.service.DeleteThreadAsync(id, title, ct))));
+            }
+        });
     });
 
     private static string When(DateTimeOffset t)
@@ -476,8 +575,26 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
     private async Task SendAsync(string? parameter, CancellationToken cancellationToken, bool fromComposer = true)
     {
         // The command parameter is the text box's text at the moment of the key press or click (no binding race).
+        string typed = (parameter ?? this.Prompt).Trim();
+        bool exactNoInput = this.SlashMatches.Any(m => string.Equals(m.Name, typed, StringComparison.OrdinalIgnoreCase) && m.Hint.Length == 0);
+        if (fromComposer && !exactNoInput && this.ShowSlashMenu && this.slashIndex >= 0 && this.slashIndex < this.SlashMatches.Count)
+        {
+            // Enter while the command list is open picks the highlighted command.
+            var pick = this.SlashMatches[this.slashIndex];
+            await this.OnUiAsync(() => this.PickSlash(pick));
+            return;
+        }
+
         string text = (parameter ?? this.Prompt).Trim();
-        var attachments = fromComposer ? this.Attachments.ToList() : new List<AttachmentViewModel>();
+        string command = fromComposer ? this.PendingCommand : string.Empty;
+        if (command.Length > 0)
+        {
+            text = $"{command} {text}".Trim();
+        }
+
+        // A slash command goes as typed: attachments stay for the next message (they would become its arguments).
+        bool isCommand = text.StartsWith('/');
+        var attachments = fromComposer && !isCommand ? this.Attachments.ToList() : new List<AttachmentViewModel>();
         if ((text.Length == 0 && attachments.Count == 0) || this.IsBusy)
         {
             return;
@@ -488,7 +605,12 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             await this.OnUiAsync(() =>
             {
                 this.Prompt = string.Empty;
-                this.Attachments.Clear();
+                this.SetPending(null);
+                if (!isCommand)
+                {
+                    this.Attachments.Clear();
+                }
+
                 this.UpdateComposer();
             });
         }
@@ -501,7 +623,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             labels.Add(a.Label);
         }
 
-        foreach (var f in PromptReferences.Files(text, this.service.WorkingDirectory, File.Exists))
+        foreach (var f in isCommand ? Array.Empty<string>() : PromptReferences.Files(text, this.service.WorkingDirectory, File.Exists))
         {
             if (!attachments.Any(a => a.Text is null && string.Equals(a.Path, f, StringComparison.OrdinalIgnoreCase)))
             {
@@ -511,7 +633,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         }
 
         string? current = this.currentFilePath;
-        if (fromComposer && this.IncludeCurrentFile && current is not null && File.Exists(current)
+        if (fromComposer && !isCommand && this.IncludeCurrentFile && current is not null && File.Exists(current)
             && !attachments.Any(a => string.Equals(a.Path, current, StringComparison.OrdinalIgnoreCase)))
         {
             blocks.Add(ContentBlocks.Link(current));
@@ -568,10 +690,12 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
 
     private void UpdateComposer()
     {
-        var state = Composer.Compute(this.agentStatus, this.IsBusy, this.Prompt.Trim().Length > 0, this.Attachments.Count);
+        var state = Composer.Compute(this.agentStatus, this.IsBusy, this.Prompt.Trim().Length > 0 || this.PendingCommand.Length > 0, this.Attachments.Count);
         this.CanSend = state.CanSend;
         this.ShowStop = state.ShowStop;
-        this.Placeholder = state.Placeholder;
+        this.Placeholder = this.PendingCommand.Length > 0 && !state.ShowStop
+            ? (this.PendingHint.Length > 0 ? $"{this.PendingCommand} {this.PendingHint}. Enter runs it, Esc removes it." : $"{this.PendingCommand}: press Enter to run it, Esc to remove it.")
+            : state.Placeholder;
     }
 
     private void SyncState(ChatSession chat, AgentHost host)
@@ -798,5 +922,101 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
     {
         block.CopyCommand = new AsyncCommand((_, _) => this.service.CopyAsync(block.Text));
         block.InsertCommand = new AsyncCommand((_, ct) => this.service.InsertAtCursorAsync(block.Text, ct));
+        block.ApplyCommand = new AsyncCommand((_, ct) => this.service.ApplyCodeAsync(block.Text, block.FilePath.Length > 0 ? block.FilePath : null, block.Language, ct));
+    }
+
+    /// <summary>Refilters the command list from the prompt (only a lone <c>/word</c> being typed opens it).</summary>
+    private void UpdateSlash()
+    {
+        var matches = this.PendingCommand.Length > 0
+            ? Array.Empty<SlashCommand>()
+            : SlashCommands.Filter(this.service.SlashCommands, this.Prompt);
+        if (!matches.Select(m => m.Name).SequenceEqual(this.SlashMatches.Select(m => m.Name)))
+        {
+            this.SlashMatches.Clear();
+            foreach (var m in matches)
+            {
+                SlashCommandViewModel? vm = null;
+                vm = new SlashCommandViewModel(m, new AsyncCommand((_, _) => this.OnUiAsync(() => this.PickSlash(vm))));
+                this.SlashMatches.Add(vm);
+            }
+
+            this.slashIndex = this.SlashMatches.Count > 0 ? 0 : -1;
+            this.SyncSlashSelection();
+        }
+
+        this.ShowSlashMenu = this.SlashMatches.Count > 0;
+        this.SlashMoveCommand.CanExecute = this.ShowSlashMenu;
+        this.SlashPickCommand.CanExecute = this.ShowSlashMenu;
+        this.SlashCloseCommand.CanExecute = this.ShowSlashMenu || this.PendingCommand.Length > 0;
+    }
+
+    private void MoveSlash(int delta)
+    {
+        this.slashIndex = SlashCommands.Move(this.slashIndex, delta, this.SlashMatches.Count);
+        this.SyncSlashSelection();
+    }
+
+    private void SyncSlashSelection()
+    {
+        for (int i = 0; i < this.SlashMatches.Count; i++)
+        {
+            this.SlashMatches[i].IsSelected = i == this.slashIndex;
+        }
+    }
+
+    /// <summary>Picks a command (the highlighted one when <paramref name="item"/> is null): it becomes the composer's chip.</summary>
+    private void PickSlash(SlashCommandViewModel? item)
+    {
+        item ??= this.slashIndex >= 0 && this.slashIndex < this.SlashMatches.Count ? this.SlashMatches[this.slashIndex] : null;
+        if (item is null)
+        {
+            return;
+        }
+
+        this.SetPending(item.Command);
+        this.Prompt = string.Empty;
+    }
+
+    private void CloseSlash()
+    {
+        if (this.ShowSlashMenu)
+        {
+            this.SlashMatches.Clear();
+            this.slashIndex = -1;
+            this.ShowSlashMenu = false;
+        }
+        else
+        {
+            this.SetPending(null);
+        }
+
+        this.UpdateSlash();
+    }
+
+    private void SetPending(SlashCommand? command)
+    {
+        this.PendingCommand = command is null ? string.Empty : $"/{command.Name}";
+        this.PendingHint = command?.Hint ?? string.Empty;
+        this.UpdateComposer();
+        this.UpdateSlash();
+    }
+
+    private static double AsDouble(object? p) => p switch
+    {
+        double d => d,
+        float f => f,
+        int i => i,
+        long l => l,
+        string str when double.TryParse(str, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d) => d,
+        _ => 0,
+    };
+
+    /// <summary>The conversation scrolled or grew: "Jump to latest" shows while its end is out of view.</summary>
+    private void Scrolled(double? offset, double? max)
+    {
+        this.scrollOffset = offset ?? this.scrollOffset;
+        this.scrollMax = max ?? this.scrollMax;
+        this.AwayFromLatest = ScrollFollow.IsAway(this.scrollOffset, this.scrollMax);
     }
 }

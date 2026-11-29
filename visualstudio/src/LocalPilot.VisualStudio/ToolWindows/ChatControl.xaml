@@ -84,6 +84,13 @@
                   Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}">
             <DockPanel>
               <DockPanel x:Name="CodeHeader" DockPanel.Dock="Top" Margin="8,3,4,0">
+                <Button x:Name="ApplyButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding ApplyCommand}" Padding="4,2"
+                        ToolTip="Apply: preview the change in a diff, then it waits in Changes to review" AutomationProperties.Name="{Binding ApplyLabel}">
+                  <StackPanel Orientation="Horizontal">
+                    <vs:Image Source="KnownMonikers.ApplyCodeChanges" />
+                    <TextBlock Text="{Binding ApplyLabel}" Margin="4,0,0,0" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Button>
                 <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding InsertCommand}"
                         ToolTip="Insert at cursor (replaces the selection in the last editor you used)" AutomationProperties.Name="Insert code at cursor">
                   <vs:Image Source="KnownMonikers.Paste" />
@@ -128,6 +135,10 @@
             <Setter TargetName="Para" Property="Visibility" Value="Collapsed" />
             <Setter TargetName="Code" Property="Visibility" Value="Visible" />
             <Setter TargetName="CodeHeader" Property="Visibility" Value="Collapsed" />
+          </DataTrigger>
+          <!-- Apply waits for the closing fence: half a block is never written. -->
+          <DataTrigger Binding="{Binding IsClosed}" Value="False">
+            <Setter TargetName="ApplyButton" Property="IsEnabled" Value="False" />
           </DataTrigger>
         </DataTemplate.Triggers>
       </DataTemplate>
@@ -386,15 +397,35 @@
           <ItemsControl ItemsSource="{Binding Threads}" Focusable="False">
             <ItemsControl.ItemTemplate>
               <DataTemplate>
-                <Button Command="{Binding OpenCommand}" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" Margin="0,1" Padding="6,4"
-                        Background="Transparent" BorderThickness="0" AutomationProperties.Name="{Binding Title}">
-                  <DockPanel>
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding When}" Style="{StaticResource Secondary}" Margin="8,0,0,0" VerticalAlignment="Center" />
-                    <vs:Image x:Name="CurrentMark" Source="KnownMonikers.Checkmark" DockPanel.Dock="Left" Margin="0,0,6,0" Visibility="Hidden" />
-                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" HorizontalAlignment="Left" />
-                  </DockPanel>
-                </Button>
+                <DockPanel Margin="0,1">
+                  <StackPanel x:Name="ThreadActions" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
+                    <Button Style="{StaticResource IconButton}" Command="{Binding RenameCommand}" ToolTip="Rename" AutomationProperties.Name="Rename this chat">
+                      <vs:Image Source="KnownMonikers.Rename" />
+                    </Button>
+                    <Button Style="{StaticResource IconButton}" Command="{Binding DeleteCommand}" ToolTip="Delete" AutomationProperties.Name="Delete this chat">
+                      <vs:Image Source="KnownMonikers.Delete" />
+                    </Button>
+                  </StackPanel>
+                  <!-- Opening a chat also pins the conversation to its end (see the Conversation comment). -->
+                  <Button Command="{x:Static ScrollBar.ScrollToBottomCommand}" CommandTarget="{Binding ElementName=Conversation}"
+                          HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" Padding="6,4"
+                          Background="Transparent" BorderThickness="0" AutomationProperties.Name="{Binding Title}">
+                    <vs:ExtensibilityUICommands.EventHandlers>
+                      <vs:EventHandlerCollection>
+                        <vs:EventHandler Event="Click" Command="{Binding OpenCommand}" />
+                      </vs:EventHandlerCollection>
+                    </vs:ExtensibilityUICommands.EventHandlers>
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Right" Text="{Binding When}" Style="{StaticResource Secondary}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                      <vs:Image x:Name="CurrentMark" Source="KnownMonikers.Checkmark" DockPanel.Dock="Left" Margin="0,0,6,0" Visibility="Hidden" />
+                      <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" HorizontalAlignment="Left" />
+                    </DockPanel>
+                  </Button>
+                </DockPanel>
                 <DataTemplate.Triggers>
+                  <DataTrigger Binding="{Binding CanManage}" Value="True">
+                    <Setter TargetName="ThreadActions" Property="Visibility" Value="Visible" />
+                  </DataTrigger>
                   <DataTrigger Binding="{Binding IsCurrent}" Value="True">
                     <Setter TargetName="CurrentMark" Property="Visibility" Value="Visible" />
                   </DataTrigger>
@@ -407,9 +438,32 @@
     </Border>
 
     <!-- 4. The conversation, or the welcome screen while it is empty. -->
+    <!--
+      Following the newest content without code-behind: ScrollBar.ScrollToBottomCommand makes WPF's ScrollViewer ask for
+      an offset of +Infinity. The scroll presenter keeps that requested offset and clamps it to the end at every layout,
+      so while nobody scrolls the list stays pinned to its end as the answer streams in. Scrolling up with the wheel,
+      keys or the scroll bar sets a real offset, which stops following and leaves the reader where they are. The Send
+      button, the suggestions, opening a chat and "Jump to latest" run the command again. (A list flipped with
+      ScaleY=-1 would follow too, but it reverses the mouse wheel and the reading order for screen readers.) The view
+      model only hears where the list is (ScrollChanged → offset and scrollable height) to show "Jump to latest".
+    -->
     <ScrollViewer x:Name="Conversation" Grid.Row="4" Style="{StaticResource Scroller}" AutomationProperties.Name="Conversation">
+      <vs:ExtensibilityUICommands.EventHandlers>
+        <vs:EventHandlerCollection>
+          <vs:EventHandler Event="ScrollChanged" Command="{Binding ScrollOffsetCommand}" CommandParameter="{Binding VerticalOffset, ElementName=Conversation}" />
+          <vs:EventHandler Event="ScrollChanged" Command="{Binding ScrollMaxCommand}" CommandParameter="{Binding ScrollableHeight, ElementName=Conversation}" />
+        </vs:EventHandlerCollection>
+      </vs:ExtensibilityUICommands.EventHandlers>
       <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource RowTemplate}" Focusable="False" Margin="0,4" />
     </ScrollViewer>
+    <Button x:Name="JumpToLatest" Grid.Row="4" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" Padding="10,3"
+            Visibility="Collapsed" Command="{x:Static ScrollBar.ScrollToBottomCommand}" CommandTarget="{Binding ElementName=Conversation}"
+            ToolTip="Scroll to the newest message and follow it" AutomationProperties.Name="Jump to latest">
+      <StackPanel Orientation="Horizontal">
+        <vs:Image Source="KnownMonikers.GoToBottom" />
+        <AccessText Text="_Jump to latest" Margin="4,0,0,0" />
+      </StackPanel>
+    </Button>
     <ScrollViewer x:Name="Welcome" Grid.Row="4" Visibility="Collapsed" Style="{StaticResource Scroller}" AutomationProperties.Name="Welcome">
       <StackPanel Margin="16,20,16,12" MaxWidth="520">
         <vs:Image Source="KnownMonikers.CommentSparkle" HorizontalAlignment="Left" />
@@ -423,8 +477,14 @@
         <ItemsControl ItemsSource="{Binding Suggestions}" Focusable="False">
           <ItemsControl.ItemTemplate>
             <DataTemplate>
-              <Button Command="{Binding Command}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,0,0,6" Padding="10,6"
+              <Button Command="{x:Static ScrollBar.ScrollToBottomCommand}" CommandTarget="{Binding ElementName=Conversation}"
+                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,0,0,6" Padding="10,6"
                       AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Detail}">
+                <vs:ExtensibilityUICommands.EventHandlers>
+                  <vs:EventHandlerCollection>
+                    <vs:EventHandler Event="Click" Command="{Binding Command}" />
+                  </vs:EventHandlerCollection>
+                </vs:ExtensibilityUICommands.EventHandlers>
                 <DockPanel>
                   <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
                   <StackPanel>
@@ -543,6 +603,45 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
         </WrapPanel>
+        <!-- Slash commands: typing "/" lists what the agent offers; Up/Down move, Enter or Tab picks, Esc closes. -->
+        <Border x:Name="SlashMenu" Visibility="{Binding ShowSlashMenu, Converter={StaticResource BoolToVisibility}}" Margin="0,0,0,4" BorderThickness="1"
+                BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}"
+                Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}"
+                AutomationProperties.Name="Commands" AutomationProperties.LiveSetting="Polite">
+          <ScrollViewer MaxHeight="220" Style="{StaticResource Scroller}">
+            <ItemsControl ItemsSource="{Binding SlashMatches}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Button x:Name="SlashItem" Command="{Binding PickCommand}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0" Padding="8,3"
+                          Background="Transparent" BorderThickness="0" Focusable="False" AutomationProperties.Name="{Binding AutomationName}">
+                    <DockPanel>
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" DockPanel.Dock="Left" Margin="0,0,6,0" />
+                      <TextBlock Text="{Binding Hint}" Style="{StaticResource Secondary}" DockPanel.Dock="Left" Margin="0,0,8,0" TextWrapping="NoWrap" />
+                      <TextBlock Text="{Binding Description}" Style="{StaticResource Secondary}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    </DockPanel>
+                  </Button>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                      <Setter TargetName="SlashItem" Property="Background" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemHighlightBrushKey}}" />
+                      <Setter TargetName="SlashItem" Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemHighlightTextBrushKey}}" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Border>
+        <Border x:Name="PendingChip" HorizontalAlignment="Left" Padding="6,1,2,1" Margin="0,0,0,4" BorderThickness="1"
+                BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.AccentMediumBrushKey}}"
+                AutomationProperties.Name="{Binding PendingCommand}">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="{Binding PendingCommand}" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <Button Style="{StaticResource IconButton}" Command="{Binding ClearPendingCommand}" ToolTip="Remove the command (Esc)" AutomationProperties.Name="Remove the command"
+                    Background="Transparent" BorderThickness="0" Margin="4,0,0,0">
+              <vs:Image Source="KnownMonikers.Close" />
+            </Button>
+          </StackPanel>
+        </Border>
         <Grid>
           <TextBox x:Name="PromptBox" Text="{Binding Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                    Style="{StaticResource {x:Static styles:VsResourceKeys.TextBoxStyleKey}}"
@@ -552,6 +651,11 @@
               <!-- Enter sends (the parameter is the text as typed, so nothing is lost to binding latency); Shift+Enter adds a line. -->
               <KeyBinding Key="Return" Command="{Binding SendCommand}" CommandParameter="{Binding Prompt}" />
               <KeyBinding Key="Return" Modifiers="Control" Command="{Binding SendCommand}" CommandParameter="{Binding Prompt}" />
+              <!-- Only while the command list (or a picked command) shows; otherwise the keys keep their usual meaning. -->
+              <KeyBinding Key="Down" Command="{Binding SlashMoveCommand}" CommandParameter="1" />
+              <KeyBinding Key="Up" Command="{Binding SlashMoveCommand}" CommandParameter="-1" />
+              <KeyBinding Key="Tab" Command="{Binding SlashPickCommand}" />
+              <KeyBinding Key="Escape" Command="{Binding SlashCloseCommand}" />
             </TextBox.InputBindings>
           </TextBox>
           <TextBlock x:Name="PromptHint" Text="{Binding Placeholder}" IsHitTestVisible="False" Margin="7,5,7,0" TextWrapping="Wrap" Visibility="Collapsed"
@@ -559,8 +663,13 @@
         </Grid>
         <DockPanel Margin="0,6,0,0">
           <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-            <Button x:Name="SendButton" Command="{Binding SendCommand}" CommandParameter="{Binding Prompt}" IsEnabled="{Binding CanSend}"
+            <Button x:Name="SendButton" Command="{x:Static ScrollBar.ScrollToBottomCommand}" CommandTarget="{Binding ElementName=Conversation}" IsEnabled="{Binding CanSend}"
                     ToolTip="Send (Enter)" AutomationProperties.Name="Send" Margin="0" IsDefault="False">
+              <vs:ExtensibilityUICommands.EventHandlers>
+                <vs:EventHandlerCollection>
+                  <vs:EventHandler Event="Click" Command="{Binding SendCommand}" CommandParameter="{Binding Prompt}" />
+                </vs:EventHandlerCollection>
+              </vs:ExtensibilityUICommands.EventHandlers>
               <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Send" /><AccessText Text="_Send" Margin="4,0,0,0" /></StackPanel>
             </Button>
             <Button x:Name="StopButton" Command="{Binding StopCommand}" Visibility="Collapsed" ToolTip="Stop (Esc)" AutomationProperties.Name="Stop" Margin="0">
@@ -638,6 +747,16 @@
     <DataTrigger Binding="{Binding Prompt}" Value="">
       <Setter TargetName="PromptHint" Property="Visibility" Value="Visible" />
     </DataTrigger>
+    <DataTrigger Binding="{Binding PendingCommand}" Value="">
+      <Setter TargetName="PendingChip" Property="Visibility" Value="Collapsed" />
+    </DataTrigger>
+    <MultiDataTrigger>
+      <MultiDataTrigger.Conditions>
+        <Condition Binding="{Binding AwayFromLatest}" Value="True" />
+        <Condition Binding="{Binding Visibility, ElementName=Conversation}" Value="Visible" />
+      </MultiDataTrigger.Conditions>
+      <Setter TargetName="JumpToLatest" Property="Visibility" Value="Visible" />
+    </MultiDataTrigger>
     <DataTrigger Binding="{Binding CurrentFileName}" Value="">
       <Setter TargetName="CurrentFileChip" Property="Visibility" Value="Collapsed" />
     </DataTrigger>
