@@ -2,9 +2,9 @@
   "LocalPilot.Menu": "LocalPilot",
   "LocalPilot.Toolbar": "LocalPilot",
   "LocalPilot.ShowChat": "LocalPilot Chat",
-  "LocalPilot.AskAboutSelection": "Ask LocalPilot about Selection",
-  "LocalPilot.ExplainFile": "Explain This File with LocalPilot",
-  "LocalPilot.FixErrors": "Fix Errors in This File with LocalPilot",
+  "LocalPilot.AskAboutSelection": "Ask LocalPilot",
+  "LocalPilot.ExplainFile": "Explain with LocalPilot",
+  "LocalPilot.FixErrors": "Fix Errors with LocalPilot",
   "LocalPilot.NewChat": "New Chat",
   "LocalPilot.Stop": "Stop",
   "LocalPilot.Restart": "Restart LocalPilot",
@@ -23,5 +23,10 @@
   "LocalPilot.Settings.DefaultMode.Debug": "Debug: reproduces and fixes a bug",
   "LocalPilot.Settings.DefaultMode.Multitask": "Multitask: splits work across workers",
   "LocalPilot.Settings.OpenEditedFiles": "Open edited files in the editor",
-  "LocalPilot.Settings.OpenEditedFiles.Description": "Apply the agent's edits through the editor (one undo step per edit) by opening files it changes. When off, files that are not open are written on disk."
+  "LocalPilot.Settings.OpenEditedFiles.Description": "Apply the agent's edits through the editor (one undo step per edit) by opening files it changes. When off, files that are not open are written on disk.",
+  "LocalPilot.ShowChat.Tooltip": "Open the LocalPilot chat (Ctrl+\\, Ctrl+L)",
+  "LocalPilot.AddSelectionToChat": "Add Selection to Chat",
+  "LocalPilot.AddFileToChat": "Add File to LocalPilot Chat",
+  "LocalPilot.Settings.ShowOnStartup": "Show the chat when Visual Studio starts",
+  "LocalPilot.Settings.ShowOnStartup.Description": "Open the LocalPilot chat next to Solution Explorer when Visual Studio starts, with or without a solution. Turn off to open it only from View > LocalPilot Chat, the toolbar or Ctrl+\\, Ctrl+L."
 }

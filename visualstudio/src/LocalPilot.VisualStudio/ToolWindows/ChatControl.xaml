@@ -3,16 +3,50 @@
               xmlns:vs="http://schemas.microsoft.com/visualstudio/extensibility/2022/xaml"
               xmlns:styles="clr-namespace:Microsoft.VisualStudio.Shell;assembly=Microsoft.VisualStudio.Shell.15.0"
               xmlns:colors="clr-namespace:Microsoft.VisualStudio.PlatformUI;assembly=Microsoft.VisualStudio.Shell.15.0">
-  <!-- LocalPilot chat. Remote UI: no code-behind; rows pick their look with DataTriggers on Kind. -->
-  <Grid Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBackgroundBrushKey}}"
-        TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}">
+  <!--
+    LocalPilot chat (Remote UI): no code-behind, no custom controls. Rows pick their look with DataTriggers on Kind; every
+    button is bound to a view-model command. Colours are Visual Studio environment colours, the font is the environment
+    font, icons are KnownMonikers, so the window follows the Light, Dark, Blue and High Contrast themes.
+  -->
+  <Grid x:Name="Root"
+        Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBackgroundBrushKey}}"
+        TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}"
+        TextElement.FontFamily="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontFamilyKey}}"
+        TextElement.FontSize="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontSizeKey}}">
+    <Grid.InputBindings>
+      <KeyBinding Key="Escape" Command="{Binding StopCommand}" />
+    </Grid.InputBindings>
     <Grid.Resources>
+      <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
       <Style TargetType="Button" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ButtonStyleKey}}">
         <Setter Property="Margin" Value="0,0,6,0" />
-        <Setter Property="Padding" Value="8,2" />
+        <Setter Property="Padding" Value="8,3" />
         <Setter Property="MinWidth" Value="0" />
       </Style>
+      <!-- Icon-only buttons (each sets AutomationProperties.Name and a tooltip). -->
+      <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ButtonStyleKey}}">
+        <Setter Property="Margin" Value="2,0,0,0" />
+        <Setter Property="Padding" Value="3" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+      </Style>
       <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ComboBoxStyleKey}}" />
+      <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.CheckBoxStyleKey}}" />
+      <Style TargetType="ProgressBar" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ProgressBarStyleKey}}" />
+      <Style x:Key="Scroller" TargetType="ScrollViewer" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ScrollViewerStyleKey}}">
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="Focusable" Value="False" />
+      </Style>
+      <Style x:Key="Secondary" TargetType="TextBlock" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.TextBlockEnvironment90PercentFontSizeStyleKey}}">
+        <Setter Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+      </Style>
+      <Style x:Key="Heading" TargetType="TextBlock" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.TextBlockEnvironment122PercentFontSizeStyleKey}}">
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+      </Style>
       <!-- Selectable text that looks like a TextBlock. -->
       <Style x:Key="ReadOnlyText" TargetType="TextBox">
         <Setter Property="IsReadOnly" Value="True" />
@@ -21,20 +55,20 @@
         <Setter Property="Padding" Value="0" />
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemHighlightBrushKey}}" />
       </Style>
       <Style x:Key="CodeText" TargetType="TextBox" BasedOn="{StaticResource ReadOnlyText}">
         <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New" />
-        <Setter Property="TextWrapping" Value="NoWrap" />
-        <Setter Property="HorizontalScrollBarVisibility" Value="Auto" />
+        <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Padding" Value="8,6" />
-        <Setter Property="Background" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTabMouseOverBackgroundBeginBrushKey}}" />
       </Style>
 
-      <!-- One markdown block of an answer. -->
+      <!-- One markdown block of an answer. Code blocks get a header with Copy and Insert at cursor. -->
       <DataTemplate x:Key="BlockTemplate">
         <Grid Margin="{Binding Margin}">
           <TextBox x:Name="Para" Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" />
-          <TextBox x:Name="Heading" Visibility="Collapsed" Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" FontWeight="SemiBold" FontSize="14" Margin="0,6,0,2" />
+          <TextBox x:Name="Heading" Visibility="Collapsed" Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" FontWeight="SemiBold" Margin="0,6,0,2" />
           <DockPanel x:Name="Item" Visibility="Collapsed">
             <TextBlock Text="{Binding Marker}" Margin="0,0,6,0" DockPanel.Dock="Left" />
             <TextBox Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" />
@@ -45,10 +79,24 @@
           </Border>
           <Border x:Name="Rule" Visibility="Collapsed" Height="1" Margin="0,6"
                   Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}" />
-          <StackPanel x:Name="Code" Visibility="Collapsed" Margin="0,4">
-            <TextBlock Text="{Binding Language}" FontSize="11" Opacity="0.7" Margin="2,0,0,2" />
-            <TextBox Style="{StaticResource CodeText}" Text="{Binding Text, Mode=OneWay}" />
-          </StackPanel>
+          <Border x:Name="Code" Visibility="Collapsed" Margin="0,4" BorderThickness="1"
+                  BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}"
+                  Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}">
+            <DockPanel>
+              <DockPanel x:Name="CodeHeader" DockPanel.Dock="Top" Margin="8,3,4,0">
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding InsertCommand}"
+                        ToolTip="Insert at cursor (replaces the selection in the last editor you used)" AutomationProperties.Name="Insert code at cursor">
+                  <vs:Image Source="KnownMonikers.Paste" />
+                </Button>
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding CopyCommand}"
+                        ToolTip="Copy" AutomationProperties.Name="Copy code">
+                  <vs:Image Source="KnownMonikers.Copy" />
+                </Button>
+                <TextBlock Text="{Binding Language}" Style="{StaticResource Secondary}" VerticalAlignment="Center" />
+              </DockPanel>
+              <TextBox Style="{StaticResource CodeText}" Text="{Binding Text, Mode=OneWay}" AutomationProperties.Name="Code" />
+            </DockPanel>
+          </Border>
         </Grid>
         <DataTemplate.Triggers>
           <DataTrigger Binding="{Binding Kind}" Value="heading">
@@ -58,7 +106,7 @@
           <DataTrigger Binding="{Binding Kind}" Value="subheading">
             <Setter TargetName="Para" Property="Visibility" Value="Collapsed" />
             <Setter TargetName="Heading" Property="Visibility" Value="Visible" />
-            <Setter TargetName="Heading" Property="FontSize" Value="12" />
+            <Setter TargetName="Heading" Property="FontWeight" Value="Normal" />
           </DataTrigger>
           <DataTrigger Binding="{Binding Kind}" Value="item">
             <Setter TargetName="Para" Property="Visibility" Value="Collapsed" />
@@ -79,44 +127,76 @@
           <DataTrigger Binding="{Binding Kind}" Value="table">
             <Setter TargetName="Para" Property="Visibility" Value="Collapsed" />
             <Setter TargetName="Code" Property="Visibility" Value="Visible" />
+            <Setter TargetName="CodeHeader" Property="Visibility" Value="Collapsed" />
           </DataTrigger>
         </DataTemplate.Triggers>
       </DataTemplate>
 
-      <!-- One conversation row. -->
+      <!-- One conversation row: user, assistant, thought, tool, approval or notice. -->
       <DataTemplate x:Key="RowTemplate">
-        <Grid Margin="10,4">
-          <!-- user -->
-          <Border x:Name="User" Visibility="Collapsed" CornerRadius="4" Padding="8,6" Margin="24,4,0,4"
-                  Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTabMouseOverBackgroundBeginBrushKey}}">
+        <Grid Margin="12,6">
+          <!-- user: a bubble on the right -->
+          <Border x:Name="User" Visibility="Collapsed" Padding="10,6" Margin="32,0,0,0" HorizontalAlignment="Right"
+                  BorderThickness="1" BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}"
+                  Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}"
+                  AutomationProperties.Name="Your message">
             <TextBox Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" />
           </Border>
-          <!-- assistant -->
-          <ItemsControl x:Name="Assistant" Visibility="Collapsed" ItemsSource="{Binding Blocks}" ItemTemplate="{StaticResource BlockTemplate}" />
+          <!-- assistant: the answer, a streaming bar, Retry on errors -->
+          <StackPanel x:Name="Assistant" Visibility="Collapsed" AutomationProperties.Name="LocalPilot's answer">
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+              <vs:Image Source="KnownMonikers.CommentSparkle" />
+              <TextBlock Text="LocalPilot" FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center" />
+            </StackPanel>
+            <ItemsControl ItemsSource="{Binding Blocks}" ItemTemplate="{StaticResource BlockTemplate}" Focusable="False" />
+            <ProgressBar x:Name="Streaming" IsIndeterminate="True" Height="2" Margin="0,6,0,0" Visibility="Collapsed"
+                         AutomationProperties.Name="LocalPilot is writing" />
+            <Button x:Name="AnswerRetry" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,6,0,0"
+                    Command="{Binding RetryCommand}" AutomationProperties.Name="Retry">
+              <StackPanel Orientation="Horizontal">
+                <vs:Image Source="KnownMonikers.Refresh" />
+                <AccessText Text="_Retry" Margin="4,0,0,0" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
           <!-- thinking, collapsed -->
-          <Expander x:Name="Thought" Visibility="Collapsed" Header="Thinking" IsExpanded="False" Opacity="0.75"
-                    Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}">
-            <TextBox Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" FontStyle="Italic" Margin="16,2,0,2" />
+          <Expander x:Name="Thought" Visibility="Collapsed" IsExpanded="False"
+                    Foreground="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}">
+            <Expander.Header>
+              <TextBlock Text="Thinking" Style="{StaticResource Secondary}" />
+            </Expander.Header>
+            <TextBox Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" FontStyle="Italic" Margin="16,2,0,2"
+                     Foreground="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}" />
           </Expander>
-          <!-- tool call -->
+          <!-- tool call: status icon, title, state, Open -->
           <Expander x:Name="Tool" Visibility="Collapsed" IsExpanded="False"
                     Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}">
             <Expander.Header>
-              <StackPanel Orientation="Horizontal">
-                <TextBlock x:Name="ToolGlyph" Text="{Binding Glyph}" Width="16" />
-                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                <Button Content="Open" Command="{Binding OpenCommand}" Margin="8,0,0,0" Padding="4,0" FontSize="11" />
-              </StackPanel>
+              <DockPanel>
+                <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Center" />
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding OpenCommand}"
+                        ToolTip="Open the file" AutomationProperties.Name="Open the file this step used">
+                  <vs:Image Source="KnownMonikers.OpenFile" />
+                </Button>
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Glyph}" Style="{StaticResource Secondary}" Margin="8,0,4,0" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="{Binding Title}" />
+              </DockPanel>
             </Expander.Header>
-            <TextBox Style="{StaticResource CodeText}" Text="{Binding Detail, Mode=OneWay}" MaxHeight="240" VerticalScrollBarVisibility="Auto" Margin="16,2,0,2" />
+            <TextBox Style="{StaticResource CodeText}" Text="{Binding Detail, Mode=OneWay}" MaxHeight="240" VerticalScrollBarVisibility="Auto" Margin="22,4,0,2"
+                     Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}" AutomationProperties.Name="Step output" />
           </Expander>
           <!-- approval card -->
-          <Border x:Name="Approval" Visibility="Collapsed" BorderThickness="1" CornerRadius="4" Padding="10,8"
-                  BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}">
+          <Border x:Name="Approval" Visibility="Collapsed" BorderThickness="1" Padding="10,8"
+                  BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}"
+                  AutomationProperties.Name="Approval request">
             <StackPanel>
-              <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
-              <TextBox Style="{StaticResource CodeText}" Text="{Binding Detail, Mode=OneWay}" MaxHeight="220" VerticalScrollBarVisibility="Auto" Margin="0,6" />
-              <ItemsControl x:Name="ApprovalButtons" ItemsSource="{Binding Options}" Visibility="Collapsed">
+              <DockPanel>
+                <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,6,0" />
+                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+              </DockPanel>
+              <TextBox Style="{StaticResource CodeText}" Text="{Binding Detail, Mode=OneWay}" MaxHeight="220" VerticalScrollBarVisibility="Auto" Margin="0,6"
+                       Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}" AutomationProperties.Name="What LocalPilot wants to do" />
+              <ItemsControl x:Name="ApprovalButtons" ItemsSource="{Binding Options}" Visibility="Collapsed" Focusable="False">
                 <ItemsControl.ItemsPanel>
                   <ItemsPanelTemplate>
                     <WrapPanel />
@@ -124,15 +204,25 @@
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
-                    <Button Content="{Binding Label}" ToolTip="{Binding Tooltip}" Command="{Binding Command}" Margin="0,4,6,0" />
+                    <Button ToolTip="{Binding Tooltip}" Command="{Binding Command}" Margin="0,4,6,0"
+                            AutomationProperties.Name="{Binding AutomationName}">
+                      <AccessText Text="{Binding Label}" />
+                    </Button>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
-              <TextBlock Text="{Binding Status}" Opacity="0.7" Margin="0,4,0,0" />
+              <TextBlock Text="{Binding Status}" Style="{StaticResource Secondary}" Margin="0,4,0,0" />
             </StackPanel>
           </Border>
-          <!-- notice -->
-          <TextBlock x:Name="Notice" Visibility="Collapsed" Text="{Binding Text}" TextWrapping="Wrap" Opacity="0.75" FontStyle="Italic" />
+          <!-- notice: icon, text, Retry on errors -->
+          <DockPanel x:Name="Notice" Visibility="Collapsed">
+            <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,6,0" />
+            <Button x:Name="NoticeRetry" DockPanel.Dock="Right" Visibility="Collapsed" VerticalAlignment="Top"
+                    Command="{Binding RetryCommand}" AutomationProperties.Name="Retry">
+              <AccessText Text="_Retry" />
+            </Button>
+            <TextBlock x:Name="NoticeText" Text="{Binding Text}" TextWrapping="Wrap" Style="{StaticResource Secondary}" />
+          </DockPanel>
         </Grid>
         <DataTemplate.Triggers>
           <DataTrigger Binding="{Binding Kind}" Value="user">
@@ -141,6 +231,16 @@
           <DataTrigger Binding="{Binding Kind}" Value="assistant">
             <Setter TargetName="Assistant" Property="Visibility" Value="Visible" />
           </DataTrigger>
+          <DataTrigger Binding="{Binding IsStreaming}" Value="True">
+            <Setter TargetName="Streaming" Property="Visibility" Value="Visible" />
+          </DataTrigger>
+          <MultiDataTrigger>
+            <MultiDataTrigger.Conditions>
+              <Condition Binding="{Binding Kind}" Value="assistant" />
+              <Condition Binding="{Binding IsError}" Value="True" />
+            </MultiDataTrigger.Conditions>
+            <Setter TargetName="AnswerRetry" Property="Visibility" Value="Visible" />
+          </MultiDataTrigger>
           <DataTrigger Binding="{Binding Kind}" Value="thought">
             <Setter TargetName="Thought" Property="Visibility" Value="Visible" />
           </DataTrigger>
@@ -152,7 +252,7 @@
           </DataTrigger>
           <DataTrigger Binding="{Binding IsPending}" Value="True">
             <Setter TargetName="ApprovalButtons" Property="Visibility" Value="Visible" />
-            <Setter TargetName="Approval" Property="BorderBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemHighlightBrushKey}}" />
+            <Setter TargetName="Approval" Property="BorderBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.AccentMediumBrushKey}}" />
           </DataTrigger>
           <DataTrigger Binding="{Binding Kind}" Value="notice">
             <Setter TargetName="Notice" Property="Visibility" Value="Visible" />
@@ -162,15 +262,9 @@
               <Condition Binding="{Binding Kind}" Value="notice" />
               <Condition Binding="{Binding IsError}" Value="True" />
             </MultiDataTrigger.Conditions>
-            <Setter TargetName="Notice" Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.VizSurfaceRedMediumBrushKey}}" />
-            <Setter TargetName="Notice" Property="FontStyle" Value="Normal" />
+            <Setter TargetName="NoticeText" Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowValidationErrorTextBrushKey}}" />
+            <Setter TargetName="NoticeRetry" Property="Visibility" Value="Visible" />
           </MultiDataTrigger>
-          <DataTrigger Binding="{Binding Status}" Value="failed">
-            <Setter TargetName="ToolGlyph" Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.VizSurfaceRedMediumBrushKey}}" />
-          </DataTrigger>
-          <DataTrigger Binding="{Binding Status}" Value="completed">
-            <Setter TargetName="ToolGlyph" Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.VizSurfaceGreenMediumBrushKey}}" />
-          </DataTrigger>
         </DataTemplate.Triggers>
       </DataTemplate>
     </Grid.Resources>
@@ -178,42 +272,183 @@
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
-    <!-- Connection status: starting / ready / error with the CLI's stderr tail and Restart. -->
-    <DockPanel Grid.Row="0" Margin="10,6,10,4">
-      <Ellipse x:Name="StatusDot" Width="8" Height="8" Margin="0,0,6,0" VerticalAlignment="Center" DockPanel.Dock="Left"
-               Fill="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}" />
-      <TextBlock Text="{Binding StatusText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Opacity="0.85" />
-    </DockPanel>
-    <Border x:Name="ErrorPanel" Grid.Row="1" Visibility="Collapsed" Margin="10,0,10,6" Padding="8" BorderThickness="1" CornerRadius="4"
-            BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.VizSurfaceRedMediumBrushKey}}">
-      <StackPanel>
-        <TextBox Style="{StaticResource CodeText}" Text="{Binding StatusDetail, Mode=OneWay}" TextWrapping="Wrap" MaxHeight="200" VerticalScrollBarVisibility="Auto" Background="Transparent" Padding="0" />
-        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-          <Button Content="Restart" Command="{Binding RestartCommand}" />
-          <Button x:Name="GetNode" Content="Download Node.js" Command="{Binding GetNodeCommand}" Visibility="Collapsed" />
-          <Button Content="Help" Command="{Binding OpenOptionsHelpCommand}" />
+    <!-- 0. Status strip: connection state, working folder, Chats. -->
+    <Border Grid.Row="0" Padding="12,6,8,6" BorderThickness="0,0,0,1"
+            BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}">
+      <DockPanel>
+        <ToggleButton DockPanel.Dock="Right" Style="{StaticResource {x:Static styles:VsResourceKeys.ThemedDialogToggleButtonStyleKey}}"
+                      IsChecked="{Binding ShowThreads, Mode=OneWay}" Command="{Binding ToggleThreadsCommand}" Padding="6,2"
+                      ToolTip="Chats in this folder" AutomationProperties.Name="Show chats">
+          <StackPanel Orientation="Horizontal">
+            <vs:Image Source="KnownMonikers.History" />
+            <AccessText Text="C_hats" Margin="4,0,0,0" VerticalAlignment="Center" />
+          </StackPanel>
+        </ToggleButton>
+        <Ellipse x:Name="StatusDot" Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center" DockPanel.Dock="Left"
+                 Fill="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}" />
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="{Binding StatusText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding StatusText}"
+                     AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="{Binding StatusText}" />
+          <DockPanel>
+            <vs:Image x:Name="FolderIcon" Source="{Binding FolderIcon}" DockPanel.Dock="Left" Margin="0,1,4,0" VerticalAlignment="Top" />
+            <TextBlock x:Name="FolderLine" Text="{Binding FolderText}" Style="{StaticResource Secondary}" TextWrapping="NoWrap"
+                       TextTrimming="CharacterEllipsis" ToolTip="{Binding FolderText}" />
+          </DockPanel>
         </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- 1. Setup info bar: what is wrong and the action that fixes it. -->
+    <Border x:Name="SetupBar" Grid.Row="1" Visibility="Collapsed" Padding="10,8" BorderThickness="0,0,0,1"
+            Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipBrushKey}}"
+            BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipBorderBrushKey}}"
+            TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipTextBrushKey}}"
+            AutomationProperties.Name="{Binding SetupTitle}" AutomationProperties.LiveSetting="Assertive">
+      <DockPanel>
+        <vs:Image x:Name="SetupIcon" Source="{Binding SetupIcon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" VerticalAlignment="Top" Command="{Binding DismissSetupCommand}"
+                ToolTip="Close" AutomationProperties.Name="Close this message">
+          <vs:Image Source="KnownMonikers.Close" />
+        </Button>
+        <StackPanel>
+          <TextBlock Text="{Binding SetupTitle}" FontWeight="SemiBold" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding SetupMessage}" TextWrapping="Wrap" Margin="0,2,0,0" />
+          <Expander x:Name="SetupDetails" Visibility="Collapsed" Margin="0,4,0,0" Header="Details">
+            <TextBox Style="{StaticResource CodeText}" Text="{Binding StatusDetail, Mode=OneWay}" MaxHeight="160" VerticalScrollBarVisibility="Auto"
+                     Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipTextBrushKey}}" AutomationProperties.Name="Error details" />
+          </Expander>
+          <WrapPanel Margin="0,6,0,0">
+            <Button x:Name="SetupGetNode" Visibility="Collapsed" Command="{Binding GetNodeCommand}" Margin="0,0,6,4">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Download" /><AccessText Text="_Download Node.js" Margin="4,0,0,0" /></StackPanel>
+            </Button>
+            <Button x:Name="SetupStartOllama" Visibility="Collapsed" Command="{Binding StartOllamaCommand}" Margin="0,0,6,4"
+                    ToolTip="Runs ollama serve if Ollama is installed, otherwise opens its download page">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Run" /><AccessText Text="Start _Ollama" Margin="4,0,0,0" /></StackPanel>
+            </Button>
+            <Button x:Name="SetupSettings" Visibility="Collapsed" Command="{Binding OpenSettingsCommand}" Margin="0,0,6,4">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Settings" /><AccessText Text="Open _settings" Margin="4,0,0,0" /></StackPanel>
+            </Button>
+            <Button x:Name="SetupRetry" Visibility="Collapsed" Command="{Binding RetryCommand}" Margin="0,0,6,4">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Refresh" /><AccessText Text="_Retry" Margin="4,0,0,0" /></StackPanel>
+            </Button>
+            <Button x:Name="SetupRestart" Visibility="Collapsed" Command="{Binding RestartCommand}" Margin="0,0,6,4">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Restart" /><AccessText Text="Re_start LocalPilot" Margin="4,0,0,0" /></StackPanel>
+            </Button>
+            <Button x:Name="SetupHelp" Command="{Binding OpenOptionsHelpCommand}" Margin="0,0,6,4">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.StatusHelp" /><AccessText Text="_Help" Margin="4,0,0,0" /></StackPanel>
+            </Button>
+          </WrapPanel>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- 2. A solution opened while this chat has a conversation: offer to move. -->
+    <Border x:Name="FolderSwitchBar" Grid.Row="2" Padding="10,8" BorderThickness="0,0,0,1"
+            Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipBrushKey}}"
+            BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipBorderBrushKey}}"
+            TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipTextBrushKey}}">
+      <DockPanel>
+        <vs:Image Source="KnownMonikers.StatusInformation" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" VerticalAlignment="Top" Command="{Binding DismissFolderSwitchCommand}"
+                ToolTip="Keep chatting here" AutomationProperties.Name="Keep chatting in the current folder">
+          <vs:Image Source="KnownMonikers.Close" />
+        </Button>
+        <StackPanel>
+          <TextBlock TextWrapping="Wrap" Text="A solution is open. Start a new chat in its folder so LocalPilot can read and edit it?" />
+          <TextBlock Text="{Binding FolderSwitchPath}" Style="{StaticResource Secondary}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding FolderSwitchPath}" />
+          <Button HorizontalAlignment="Left" Margin="0,6,0,0" Command="{Binding SwitchFolderCommand}">
+            <AccessText Text="Start a new chat _there" />
+          </Button>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- 3. Chats in this folder (session/load reopens one). -->
+    <Border x:Name="ThreadsPanel" Grid.Row="3" Padding="8,6" BorderThickness="0,0,0,1"
+            Visibility="{Binding ShowThreads, Converter={StaticResource BoolToVisibility}}"
+            BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}">
+      <StackPanel>
+        <DockPanel Margin="4,0,0,4">
+          <Button DockPanel.Dock="Right" Command="{Binding NewChatCommand}" Margin="0">
+            <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Add" /><AccessText Text="_New chat" Margin="4,0,0,0" /></StackPanel>
+          </Button>
+          <TextBlock Text="Chats in this folder" FontWeight="SemiBold" VerticalAlignment="Center" />
+        </DockPanel>
+        <TextBlock x:Name="NoThreads" Text="No saved chats yet. Chats you start here are listed so you can come back to them." Style="{StaticResource Secondary}" Margin="4,0" Visibility="Collapsed" />
+        <ScrollViewer MaxHeight="220" Style="{StaticResource Scroller}">
+          <ItemsControl ItemsSource="{Binding Threads}" Focusable="False">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Button Command="{Binding OpenCommand}" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" Margin="0,1" Padding="6,4"
+                        Background="Transparent" BorderThickness="0" AutomationProperties.Name="{Binding Title}">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding When}" Style="{StaticResource Secondary}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <vs:Image x:Name="CurrentMark" Source="KnownMonikers.Checkmark" DockPanel.Dock="Left" Margin="0,0,6,0" Visibility="Hidden" />
+                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" HorizontalAlignment="Left" />
+                  </DockPanel>
+                </Button>
+                <DataTemplate.Triggers>
+                  <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                    <Setter TargetName="CurrentMark" Property="Visibility" Value="Visible" />
+                  </DataTrigger>
+                </DataTemplate.Triggers>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
       </StackPanel>
     </Border>
 
-    <!-- The conversation. -->
-    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel>
-        <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource RowTemplate}" />
-        <TextBlock x:Name="Working" Text="Working…" Margin="12,4" Opacity="0.6" Visibility="Collapsed" />
+    <!-- 4. The conversation, or the welcome screen while it is empty. -->
+    <ScrollViewer x:Name="Conversation" Grid.Row="4" Style="{StaticResource Scroller}" AutomationProperties.Name="Conversation">
+      <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource RowTemplate}" Focusable="False" Margin="0,4" />
+    </ScrollViewer>
+    <ScrollViewer x:Name="Welcome" Grid.Row="4" Visibility="Collapsed" Style="{StaticResource Scroller}" AutomationProperties.Name="Welcome">
+      <StackPanel Margin="16,20,16,12" MaxWidth="520">
+        <vs:Image Source="KnownMonikers.CommentSparkle" HorizontalAlignment="Left" />
+        <TextBlock Text="Ask LocalPilot" Style="{StaticResource Heading}" Margin="0,8,0,4" />
+        <TextBlock TextWrapping="Wrap" Text="An AI coding agent that runs on your machine. It reads your solution, edits files through the editor and runs builds and tests, asking before every change. Models come from Ollama, LM Studio, llama.cpp or your own cloud key." />
+        <StackPanel x:Name="FallbackNote" Orientation="Horizontal" Margin="0,10,0,0" Visibility="{Binding IsFallbackFolder, Converter={StaticResource BoolToVisibility}}">
+          <vs:Image Source="KnownMonikers.StatusInformation" VerticalAlignment="Top" Margin="0,1,6,0" />
+          <TextBlock Text="{Binding FolderText}" TextWrapping="Wrap" Style="{StaticResource Secondary}" MaxWidth="460" />
+        </StackPanel>
+        <TextBlock Text="Try" FontWeight="SemiBold" Margin="0,16,0,6" />
+        <ItemsControl ItemsSource="{Binding Suggestions}" Focusable="False">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Button Command="{Binding Command}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,0,0,6" Padding="10,6"
+                      AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Detail}">
+                <DockPanel>
+                  <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+                  <StackPanel>
+                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" />
+                  </StackPanel>
+                </DockPanel>
+              </Button>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock Style="{StaticResource Secondary}" Margin="0,10,0,0"
+                   Text="Right-click code for Ask LocalPilot or Add Selection to Chat. Type #file:path to add a file. Ctrl+\, Ctrl+L opens this window." />
       </StackPanel>
     </ScrollViewer>
 
-    <!-- Plan and changed files. -->
-    <StackPanel Grid.Row="3" Margin="10,4,10,0">
-      <Expander x:Name="PlanPanel" Header="Plan" IsExpanded="True"
+    <!-- 5. Plan and the changes to review. -->
+    <StackPanel Grid.Row="5" Margin="12,0,12,0">
+      <Expander x:Name="PlanPanel" IsExpanded="True" Margin="0,4,0,0"
                 Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}">
-        <ItemsControl ItemsSource="{Binding Plan}" Margin="16,2,0,4">
+        <Expander.Header>
+          <TextBlock Text="Plan" FontWeight="SemiBold" />
+        </Expander.Header>
+        <ItemsControl ItemsSource="{Binding Plan}" Margin="18,2,0,4" Focusable="False">
           <ItemsControl.ItemTemplate>
             <DataTemplate>
               <DockPanel>
@@ -224,65 +459,125 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </Expander>
-      <Expander x:Name="FilesPanel" Header="Changed files" IsExpanded="True"
+      <Expander x:Name="FilesPanel" IsExpanded="True" Margin="0,4,0,0"
                 Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}">
-        <ItemsControl ItemsSource="{Binding ChangedFiles}" Margin="16,2,0,4">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate>
-              <DockPanel Margin="0,1">
-                <Button Content="Open diff" Command="{Binding OpenDiffCommand}" DockPanel.Dock="Right" Padding="4,0" FontSize="11" />
-                <Button Content="Open" Command="{Binding OpenCommand}" DockPanel.Dock="Right" Padding="4,0" FontSize="11" />
-                <TextBlock Text="{Binding Summary}" Opacity="0.6" Margin="6,0" DockPanel.Dock="Right" />
-                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-              </DockPanel>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
+        <Expander.Header>
+          <DockPanel>
+            <TextBlock Text="Changes to review" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </DockPanel>
+        </Expander.Header>
+        <StackPanel Margin="18,2,0,4">
+          <ItemsControl ItemsSource="{Binding ChangedFiles}" Focusable="False">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <DockPanel Margin="0,1">
+                  <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding UndoCommand}" ToolTip="Undo LocalPilot's changes to this file"
+                          AutomationProperties.Name="Undo changes to this file">
+                    <vs:Image Source="KnownMonikers.Undo" />
+                  </Button>
+                  <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding KeepCommand}" ToolTip="Keep the changes"
+                          AutomationProperties.Name="Keep changes to this file">
+                    <vs:Image Source="KnownMonikers.Checkmark" />
+                  </Button>
+                  <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding OpenDiffCommand}" ToolTip="Compare with the text before LocalPilot's changes"
+                          AutomationProperties.Name="Show the diff">
+                    <vs:Image Source="KnownMonikers.Diff" />
+                  </Button>
+                  <TextBlock DockPanel.Dock="Right" Text="{Binding Summary}" Style="{StaticResource Secondary}" Margin="6,0" VerticalAlignment="Center" />
+                  <Button Command="{Binding OpenCommand}" Background="Transparent" BorderThickness="0" Padding="0" Margin="0" HorizontalContentAlignment="Left"
+                          ToolTip="{Binding Folder}" AutomationProperties.Name="{Binding Name}">
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Folder}" Style="{StaticResource Secondary}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="6,0,0,0" />
+                    </StackPanel>
+                  </Button>
+                </DockPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+            <Button Command="{Binding KeepAllCommand}">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Checkmark" /><AccessText Text="_Keep all" Margin="4,0,0,0" /></StackPanel>
+            </Button>
+            <Button Command="{Binding UndoAllCommand}">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Undo" /><AccessText Text="_Undo all" Margin="4,0,0,0" /></StackPanel>
+            </Button>
+          </StackPanel>
+        </StackPanel>
       </Expander>
     </StackPanel>
 
-    <!-- Composer: attachments, prompt, mode, model, Send / Stop, New chat. -->
-    <Border Grid.Row="4" Margin="10,6,10,10" Padding="6" BorderThickness="1" CornerRadius="4"
+    <!-- 6. Composer: context chips, prompt, attach, mode, model, Send / Stop. -->
+    <Border Grid.Row="6" Margin="12,6,12,12" Padding="6" BorderThickness="1"
             BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}">
       <StackPanel>
-        <ItemsControl ItemsSource="{Binding Attachments}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <WrapPanel />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate>
-              <Border CornerRadius="3" Padding="6,1" Margin="0,0,4,4"
-                      Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTabMouseOverBackgroundBeginBrushKey}}">
-                <StackPanel Orientation="Horizontal">
-                  <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
-                  <Button Content="✕" Command="{Binding RemoveCommand}" ToolTip="Remove" Margin="4,0,0,0" Padding="2,0" BorderThickness="0" />
-                </StackPanel>
-              </Border>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <TextBox x:Name="PromptBox" Text="{Binding Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                 Style="{StaticResource {x:Static styles:VsResourceKeys.TextBoxStyleKey}}"
-                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="48" MaxHeight="200" VerticalScrollBarVisibility="Auto"
-                 ToolTip="Ask LocalPilot. Ctrl+Enter sends.">
-          <TextBox.InputBindings>
-            <KeyBinding Key="Return" Modifiers="Control" Command="{Binding SendCommand}" />
-          </TextBox.InputBindings>
-        </TextBox>
+        <WrapPanel>
+          <CheckBox x:Name="CurrentFileChip" IsChecked="{Binding IncludeCurrentFile, Mode=TwoWay}" Margin="0,0,8,4" VerticalAlignment="Center"
+                    ToolTip="Send the file you are working on with your message" AutomationProperties.Name="Include the current file">
+            <StackPanel Orientation="Horizontal">
+              <vs:Image Source="KnownMonikers.Document" />
+              <TextBlock Text="{Binding CurrentFileName}" Margin="4,0,0,0" />
+            </StackPanel>
+          </CheckBox>
+          <ItemsControl ItemsSource="{Binding Attachments}" Focusable="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border Padding="6,1,2,1" Margin="0,0,4,4" BorderThickness="1"
+                        BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}"
+                        Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}">
+                  <StackPanel Orientation="Horizontal">
+                    <vs:Image Source="KnownMonikers.Attach" />
+                    <TextBlock Text="{Binding Label}" VerticalAlignment="Center" Margin="4,0,0,0" />
+                    <Button Style="{StaticResource IconButton}" Command="{Binding RemoveCommand}" ToolTip="Remove" AutomationProperties.Name="Remove attachment"
+                            Background="Transparent" BorderThickness="0" Margin="4,0,0,0">
+                      <vs:Image Source="KnownMonikers.Close" />
+                    </Button>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </WrapPanel>
+        <Grid>
+          <TextBox x:Name="PromptBox" Text="{Binding Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                   Style="{StaticResource {x:Static styles:VsResourceKeys.TextBoxStyleKey}}"
+                   AcceptsReturn="True" TextWrapping="Wrap" MinHeight="52" MaxHeight="200" VerticalScrollBarVisibility="Auto" Padding="4"
+                   AutomationProperties.Name="Message to LocalPilot" AutomationProperties.HelpText="{Binding Placeholder}" ToolTip="{Binding Placeholder}">
+            <TextBox.InputBindings>
+              <!-- Enter sends (the parameter is the text as typed, so nothing is lost to binding latency); Shift+Enter adds a line. -->
+              <KeyBinding Key="Return" Command="{Binding SendCommand}" CommandParameter="{Binding Prompt}" />
+              <KeyBinding Key="Return" Modifiers="Control" Command="{Binding SendCommand}" CommandParameter="{Binding Prompt}" />
+            </TextBox.InputBindings>
+          </TextBox>
+          <TextBlock x:Name="PromptHint" Text="{Binding Placeholder}" IsHitTestVisible="False" Margin="7,5,7,0" TextWrapping="Wrap" Visibility="Collapsed"
+                     Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ControlEditHintTextBrushKey}}" />
+        </Grid>
         <DockPanel Margin="0,6,0,0">
           <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-            <Button x:Name="SendButton" Content="Send" Command="{Binding SendCommand}" ToolTip="Send (Ctrl+Enter)" Margin="0" />
-            <Button x:Name="StopButton" Content="Stop" Command="{Binding StopCommand}" Visibility="Collapsed" Margin="0" />
+            <Button x:Name="SendButton" Command="{Binding SendCommand}" CommandParameter="{Binding Prompt}" IsEnabled="{Binding CanSend}"
+                    ToolTip="Send (Enter)" AutomationProperties.Name="Send" Margin="0" IsDefault="False">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Send" /><AccessText Text="_Send" Margin="4,0,0,0" /></StackPanel>
+            </Button>
+            <Button x:Name="StopButton" Command="{Binding StopCommand}" Visibility="Collapsed" ToolTip="Stop (Esc)" AutomationProperties.Name="Stop" Margin="0">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Stop" /><AccessText Text="S_top" Margin="4,0,0,0" /></StackPanel>
+            </Button>
           </StackPanel>
-          <StackPanel Orientation="Horizontal">
+          <WrapPanel VerticalAlignment="Center">
+            <Button Style="{StaticResource IconButton}" Command="{Binding AttachFileCommand}" ToolTip="Add files to the message" AutomationProperties.Name="Add files" Margin="0,0,6,0">
+              <vs:Image Source="KnownMonikers.AddAttachment" />
+            </Button>
             <ComboBox ItemsSource="{Binding Modes}" DisplayMemberPath="Name" SelectedValuePath="Id"
-                      SelectedValue="{Binding ModeId, Mode=TwoWay}" MinWidth="80" Margin="0,0,6,0" ToolTip="Mode" />
+                      SelectedValue="{Binding ModeId, Mode=TwoWay}" MinWidth="80" Margin="0,0,6,0"
+                      ToolTip="Mode: Agent edits and runs commands, Ask and Plan only read" AutomationProperties.Name="Mode" />
             <ComboBox x:Name="ModelPicker" ItemsSource="{Binding Models}" DisplayMemberPath="Name" SelectedValuePath="Id"
-                      SelectedValue="{Binding ModelId, Mode=TwoWay}" MinWidth="120" MaxWidth="220" Margin="0,0,6,0" ToolTip="Model" />
-            <Button Content="New chat" Command="{Binding NewChatCommand}" />
-          </StackPanel>
+                      SelectedValue="{Binding ModelId, Mode=TwoWay}" MinWidth="110" MaxWidth="220" Margin="0,0,6,0"
+                      ToolTip="Model" AutomationProperties.Name="Model" />
+          </WrapPanel>
         </DockPanel>
       </StackPanel>
     </Border>
@@ -296,15 +591,55 @@
     </DataTrigger>
     <DataTrigger Binding="{Binding Status}" Value="error">
       <Setter TargetName="StatusDot" Property="Fill" Value="{DynamicResource {x:Static colors:EnvironmentColors.VizSurfaceRedMediumBrushKey}}" />
-      <Setter TargetName="ErrorPanel" Property="Visibility" Value="Visible" />
     </DataTrigger>
-    <DataTrigger Binding="{Binding NodeMissing}" Value="True">
-      <Setter TargetName="GetNode" Property="Visibility" Value="Visible" />
+    <!-- Setup bar: which actions fit which problem. -->
+    <DataTrigger Binding="{Binding SetupKind}" Value="nodeMissing">
+      <Setter TargetName="SetupBar" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupGetNode" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupRestart" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupDetails" Property="Visibility" Value="Visible" />
     </DataTrigger>
-    <DataTrigger Binding="{Binding IsBusy}" Value="True">
+    <DataTrigger Binding="{Binding SetupKind}" Value="cliMissing">
+      <Setter TargetName="SetupBar" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupDetails" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding SetupKind}" Value="agentFailed">
+      <Setter TargetName="SetupBar" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupRestart" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupSettings" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupDetails" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding SetupKind}" Value="noModelServer">
+      <Setter TargetName="SetupBar" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupStartOllama" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupSettings" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupRetry" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding SetupKind}" Value="noModels">
+      <Setter TargetName="SetupBar" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupStartOllama" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupSettings" Property="Visibility" Value="Visible" />
+      <Setter TargetName="SetupRetry" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding FolderSwitchPath}" Value="">
+      <Setter TargetName="FolderSwitchBar" Property="Visibility" Value="Collapsed" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Threads.Count}" Value="0">
+      <Setter TargetName="NoThreads" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Rows.Count}" Value="0">
+      <Setter TargetName="Conversation" Property="Visibility" Value="Collapsed" />
+      <Setter TargetName="Welcome" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding ShowStop}" Value="True">
       <Setter TargetName="SendButton" Property="Visibility" Value="Collapsed" />
       <Setter TargetName="StopButton" Property="Visibility" Value="Visible" />
-      <Setter TargetName="Working" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Prompt}" Value="">
+      <Setter TargetName="PromptHint" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding CurrentFileName}" Value="">
+      <Setter TargetName="CurrentFileChip" Property="Visibility" Value="Collapsed" />
     </DataTrigger>
     <DataTrigger Binding="{Binding Plan.Count}" Value="0">
       <Setter TargetName="PlanPanel" Property="Visibility" Value="Collapsed" />

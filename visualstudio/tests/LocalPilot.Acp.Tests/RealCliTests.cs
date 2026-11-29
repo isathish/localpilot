@@ -153,6 +153,21 @@ public sealed class RealCliTests : IAsyncLifetime
         Assert.NotEqual(firstSession, this.host.Chat.SessionId);
         Assert.Empty(this.host.Chat.Items);
         Assert.Empty(this.host.Files.Changes);
+
+        // Reopening the first chat (the Chats list): session/load replays it into the rows, then mode and models apply.
+        await this.host.LoadChatAsync(firstSession);
+        Assert.Equal(firstSession, this.host.Chat.SessionId);
+        var replayed = this.host.Chat.Items;
+        foreach (var i in replayed)
+        {
+            this.output.WriteLine($"replayed {Describe(i)}");
+        }
+
+        Assert.Contains(replayed, i => i is UserItem u && u.Text.Contains("Rewrite hello.txt", StringComparison.Ordinal));
+        Assert.Contains(replayed, i => i is AssistantItem a && a.Text.StartsWith("All done.", StringComparison.Ordinal));
+        Assert.False(this.host.Chat.IsBusy);
+        Assert.Contains(this.host.Chat.Models, m => m.Id == "fake/coder");
+        Assert.Contains(this.host.Chat.Modes, m => m.Id == "agent");
     }
 
     [Fact]

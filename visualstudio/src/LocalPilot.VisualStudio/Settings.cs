@@ -49,4 +49,10 @@ internal static class LocalPilotSettings
     {
         Description = "%LocalPilot.Settings.OpenEditedFiles.Description%",
     };
+
+    [VisualStudioContribution]
+    internal static Setting.Boolean ShowOnStartup { get; } = new("showOnStartup", "%LocalPilot.Settings.ShowOnStartup%", Category, defaultValue: true)
+    {
+        Description = "%LocalPilot.Settings.ShowOnStartup.Description%",
+    };
 }

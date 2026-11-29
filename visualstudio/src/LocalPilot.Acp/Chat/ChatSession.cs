@@ -184,6 +184,22 @@ public sealed class ChatSession
         }
     }
 
+    /// <summary>
+    /// Takes a loaded session's modes and models without clearing the rows (<c>session/load</c> replays the conversation
+    /// before it returns its state).
+    /// </summary>
+    public void SetState(SessionState state)
+    {
+        lock (this.gate)
+        {
+            this.Modes = state.Modes;
+            this.Models = state.Models;
+            this.CurrentModeId = state.CurrentModeId ?? this.CurrentModeId;
+            this.CurrentModelId = state.CurrentModelId ?? this.CurrentModelId;
+            this.StateChanged?.Invoke();
+        }
+    }
+
     /// <summary>The user sent a prompt: their row is added and the turn runs.</summary>
     public UserItem BeginTurn(string text)
     {
