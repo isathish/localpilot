@@ -41,11 +41,17 @@
   <ItemGroup>
     <!-- Marketplace and Extension Manager assets. -->
     <Content Include="..\..\..\media\logo.png" Link="Images\logo.png" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
-    <Content Include="..\..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+    <!-- The manifest names LICENSE.txt: the VSIX packager ignores a Link rename (VSSDK1310), so a real LICENSE.txt is
+         copied next to the project before the build (git-ignored; the repo LICENSE stays the only source). -->
+    <Content Include="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
     <Content Include="..\..\overview.md" Link="overview.md" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
     <!-- The bundled CLI (copied by visualstudio/build/copy-cli.mjs). -->
     <Content Include="cli\**\*" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
   </ItemGroup>
+
+  <Target Name="LocalPilotCopyLicense" BeforeTargets="Build;PrepareForBuild">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\..\LICENSE" DestinationFiles="$(MSBuildProjectDirectory)\LICENSE.txt" SkipUnchangedFiles="true" />
+  </Target>
 
   <!-- A VSIX without the agent would install but never start: fail the Release build instead. -->
   <Target Name="LocalPilotCheckCli" BeforeTargets="Build" Condition="'$(Configuration)' == 'Release' And '$(CreateVsixContainer)' != 'false' And !Exists('cli\dist\cli.js')">
