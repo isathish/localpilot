@@ -37,8 +37,8 @@ suite('Team inbox watchers and ACP approvals', () => {
   test('watchInbox: stops when a subagent-style run is disposed; the next run with the same owner gets the messages', async () => {
     const root = tmp('lp-inbox-');
     const me = 'me@here · session inbox001';
+    const upstream = new AbortController();
     try {
-      const upstream = new AbortController();
       const first = new RunControl('s_inbox001', undefined, upstream.signal);
       watchInbox(root, me, first, upstream.signal, 20);
       first.dispose(); // finished without aborting, as subagents and ACP prompts do
@@ -61,7 +61,9 @@ suite('Team inbox watchers and ACP approvals', () => {
       assert.strictEqual(unread, 0);
       assert.strictEqual((await mail.inbox(me)).length, 0);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      // Stop every watcher, then retry the removal: on Windows a last read-mark write can still hold the folder (ENOTEMPTY).
+      upstream.abort();
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
@@ -79,7 +81,7 @@ suite('Team inbox watchers and ACP approvals', () => {
       await mail.markRead('bob', a.seen);
       assert.strictEqual((await mail.inbox('bob')).length, 0);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
