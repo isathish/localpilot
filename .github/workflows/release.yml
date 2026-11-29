@@ -402,8 +402,11 @@ jobs:
           $nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
           $publisher = Get-ChildItem (Join-Path $nuget 'microsoft.vssdk.buildtools') -Recurse -Filter VsixPublisher.exe | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $publisher) { Write-Error "VsixPublisher.exe not found in Microsoft.VSSDK.BuildTools"; exit 1 }
-          & $publisher.FullName publish -payload "localpilot-visualstudio-$env:VERSION.vsix" -publishManifest visualstudio/publishManifest.json -personalAccessToken $env:VSCE_PAT -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02"
-          if ($LASTEXITCODE -ne 0) { "status=failed" >> $env:GITHUB_OUTPUT; exit $LASTEXITCODE }
+          $out = & $publisher.FullName publish -payload "localpilot-visualstudio-$env:VERSION.vsix" -publishManifest visualstudio/publishManifest.json -personalAccessToken $env:VSCE_PAT -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02" 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          # VsixPublisher can crash in its own telemetry after a successful upload (exit 1); its upload message is the truth.
+          if ($code -ne 0 -and -not ($out -match 'VsixPub0038')) { "status=failed" >> $env:GITHUB_OUTPUT; exit $code }
           "status=published" >> $env:GITHUB_OUTPUT
       - name: Summary
         if: always()
