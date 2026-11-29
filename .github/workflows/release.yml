@@ -338,7 +338,8 @@ jobs:
           if (-not $version.StartsWith($env:VERSION)) { Write-Error "VSIX carries $version, expected $env:VERSION"; exit 1 }
           Copy-Item $vsix.FullName "localpilot-visualstudio-$env:VERSION.vsix"
           $hash = (Get-FileHash "localpilot-visualstudio-$env:VERSION.vsix" -Algorithm SHA256).Hash.ToLower()
-          "$hash  localpilot-visualstudio-$env:VERSION.vsix" | Out-File -Encoding ascii SHA256SUMS-visualstudio.txt
+          # LF, not Out-File's CRLF: the publish job checks it with sha256sum, which would read the name with a trailing \r.
+          [IO.File]::WriteAllText("$PWD/SHA256SUMS-visualstudio.txt", "$hash  localpilot-visualstudio-$env:VERSION.vsix`n")
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: release-visualstudio-${{ needs.prepare.outputs.version }}
@@ -378,6 +379,7 @@ jobs:
       - name: Attach the VSIX to the GitHub Release
         shell: bash
         run: |
+          sed -i 's/\r$//' SHA256SUMS-visualstudio.txt   # tolerate a CRLF file from an older run
           sha256sum -c SHA256SUMS-visualstudio.txt
           gh release upload "$TAG" "localpilot-visualstudio-$VERSION.vsix" SHA256SUMS-visualstudio.txt --clobber --repo "$GITHUB_REPOSITORY"
       - name: Publish to the Visual Studio Marketplace
@@ -470,6 +472,12 @@ jobs:
           if [ -z "$VSCE_PAT" ]; then
             echo "::warning::VSCE_PAT secret is not set; skipped the VS Code Marketplace. Add it and run 'Publish to Marketplace' for $TAG."
             echo "status=skipped" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Re-running a release (e.g. to publish the Visual Studio extension) must not fail on a version already published.
+          if npx @vscode/vsce show "$(node -p "require('./package.json').publisher").$(node -p "require('./package.json').name")" --json 2>/dev/null \
+            | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{process.exit(JSON.parse(d).versions.some(v=>v.version===process.env.VERSION)?0:1)}catch{process.exit(1)}})'; then
+            echo "::notice::$VERSION is already on the VS Code Marketplace; not publishing it again."
+            echo "status=already published" >> "$GITHUB_OUTPUT"; exit 0
           fi
           npx @vscode/vsce publish --no-dependencies --packagePath "localpilot-$VERSION.vsix"
           echo "status=published" >> "$GITHUB_OUTPUT"
