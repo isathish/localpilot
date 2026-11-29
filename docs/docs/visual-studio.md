@@ -55,7 +55,15 @@ Context goes with your message:
 - **A selection**: right-click code, **LocalPilot > Ask LocalPilot** (focuses the chat) or **Add Selection to Chat** (stays in the editor).
 - **Files**: **Add files** (the paper clip) opens a file picker, **Add File to LocalPilot Chat** in Solution Explorer adds the selected file, and `#file:src/Program.cs` (or `#file:"My Folder/a.md"`) in your message adds a file by its path from the working folder.
 
-Your messages appear on the right, LocalPilot's answers on the left with a progress line while they stream. Each code block has **Copy** and **Insert at cursor** (replaces the selection in the editor you last used, one <kbd>Ctrl+Z</kbd>). Below the answer you see:
+Your messages appear on the right, LocalPilot's answers on the left with a progress line while they stream. The list follows the newest text while the answer streams; scroll up to read and it stays where you are, with **Jump to latest** to catch up (and follow again). Each code block has:
+
+- **Copy**.
+- **Insert at cursor**: replaces the selection in the editor you last used, one <kbd>Ctrl+Z</kbd>.
+- **Apply to *file***, when the block names a file (```` ```ts src/a.ts ````, a path on the line before it, or a `// src/a.ts` comment on its first line, the same rules as VS Code). LocalPilot works out whether the block is the whole file or a part of it (a part replaces the function it matches), shows the change in Visual Studio's diff viewer and writes it after you confirm. The file then waits in **Changes to review** with Diff, Keep and Undo. A part it cannot place offers **Ask LocalPilot to merge it** or **Replace all**. **Apply…** on a block that names no file asks for the active file or a file you pick.
+
+**Slash commands**: type `/` in the box to list the commands LocalPilot offers (`/compact`, `/cost`, `/context`, `/clear`, `/mode`, `/model`, `/skills`, `/memory`, your skills and custom commands…). <kbd>Up</kbd>/<kbd>Down</kbd> move, <kbd>Enter</kbd> or <kbd>Tab</kbd> picks, <kbd>Esc</kbd> closes. A picked command becomes a chip in front of the box: type its input (for example what `/compact` should keep) and press <kbd>Enter</kbd>. `/cost` and the other reports answer at once, without a model request. They work as in the terminal.
+
+Below the answer you see:
 
 - **Thinking**: the model's reasoning, collapsed. Click it to expand.
 - **Steps**: one row per tool call (*Read Program.cs*, *Edit Program.cs*, *$ dotnet build*…) with a status icon and Waiting / Running / Done / Failed. Expand a row for the output, or use the open button to open its file.
@@ -65,7 +73,7 @@ Your messages appear on the right, LocalPilot's answers on the left with a progr
 
 Below the box are **Mode** (**Agent** reads, edits and runs commands; **Ask** gives read-only answers; **Plan** is read-only and writes a plan; **Debug** reproduces a bug and proves the fix; **Multitask** splits work across background workers) and **Model** (any model of your providers, for this chat).
 
-**Chats** (top right) lists the chats you started in this folder, newest first. Pick one to reopen it with its messages, or choose **New chat**. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
+**Chats** (top right) lists the chats of this folder, newest first, from the same store as the CLI and VS Code. Pick one to reopen it with its messages, **Rename** it, **Delete** it (after a confirmation), or choose **New chat**. With an older LocalPilot CLI that cannot list chats, the list shows the chats started in this window, without Rename and Delete. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
 
 The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot** and **Open LocalPilot Settings**. Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends), and every icon button has a name for screen readers.
 
@@ -139,6 +147,6 @@ Everything else (providers, models, approvals, MCP servers, rules, memory) is Lo
 
 **Diff does nothing**: it uses Visual Studio's `vsDiffMerge.exe`, which ships with Visual Studio. A minimal installation without the Team Explorer component may not have it; open the file and use Git's diff instead.
 
-**The chat does not scroll to the newest message**: Visual Studio's out-of-process UI cannot scroll a list from the extension; scroll down to follow a long answer.
+**The chat stopped following the answer**: you scrolled up, so it keeps your place. Press **Jump to latest** (or send a message with the **Send** button) and it follows again.
 
 Report problems at [GitHub issues](https://github.com/isathish/localpilot/issues) with the **Output > LocalPilot** log.

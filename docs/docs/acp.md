@@ -67,5 +67,17 @@ CodeCompanion.nvim and other ACP clients work the same way: point them at `local
 - **Context.** Text, files the editor embeds, file links and images are passed to the agent.
 - **Editor buffers.** When the editor offers its file system (`fs.readTextFile` / `fs.writeTextFile`), the agent reads files through it, unsaved changes included, and saves its edits through it, so they land in the editor's buffer and its undo history.
 - **Cancel.** Stopping in the editor stops the run, as Ctrl+C does in the terminal.
+- **Slash commands.** After `session/new` and `session/load` the agent sends `available_commands_update` with the commands it handles: `/mode`, `/model`, `/compact`, `/cost`, `/context`, `/clear`, `/skills`, `/agents`, `/memory`, `/mcp`, `/commands`, `/skill`, `/agent`, then your skills, custom commands and MCP prompts, each with its input hint. A prompt that starts with one of them works as in the terminal: `/cost` and the other reports come back as the answer without a model request, `/mode` and `/model` switch the chat (the editor's pickers follow through `config_option_update`), and skills and custom commands run a turn with their prompt, model and allowed tools. Any other `/word` is sent as typed.
+
+### LocalPilot extensions
+
+The agent also serves a few extension methods (ACP reserves names starting with `_`). Clients can check for them in `agentCapabilities._meta.localpilot.methods` in the `initialize` result:
+
+| Method | Params | Result |
+|---|---|---|
+| `_localpilot/session/list` | `cwd` | `sessions`: `sessionId`, `title`, `updatedAt` (ms), `messageCount`, `pinned` |
+| `_localpilot/session/rename` | `sessionId`, `cwd`, `title` | `{}` |
+| `_localpilot/session/delete` | `sessionId`, `cwd` | `{}` (a chat that is running a prompt is refused) |
+| `_localpilot/code/plan` | `code`, `current` (the file's text, absent for a new file) | `kind`: `create`, `replace`, `merge` (with `text`, `from`, `to`), `partial` or `same`; the same rules as **Apply** on a code block in VS Code |
 
 The usual CLI options apply: `-C <dir>` for the default folder, `-m <provider/model>`, `--no-mcp`, `--trust-workspace`, `--data-dir`. Logs go to stderr and to the CLI log file (`localpilot doctor log`); stdout carries protocol messages only.

@@ -8,7 +8,8 @@ It is the same agent as [LocalPilot for VS Code](https://marketplace.visualstudi
 
 - **Right where Copilot Chat would be**: the LocalPilot chat docks next to Solution Explorer and opens when Visual Studio starts, with or without a solution. Open it from **View > LocalPilot Chat**, the Standard toolbar, **Extensions** or <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+L</kbd>.
 - **Works with no code open**: without a solution it chats in `%USERPROFILE%\LocalPilot`, and moves to your solution's folder when you open one.
-- **A real chat**: suggestions to start from, Enter to send, streamed answers with **Copy** and **Insert at cursor** on every code block, the model's reasoning (collapsed), every step with its status, the agent's plan, **Retry** on errors, and your past chats under **Chats**.
+- **A real chat**: suggestions to start from, Enter to send, streamed answers that the list follows (with **Jump to latest** when you scroll up), **Copy**, **Insert at cursor** and **Apply to file** on every code block, the model's reasoning (collapsed), every step with its status, the agent's plan, **Retry** on errors, and your chats under **Chats** with Rename and Delete.
+- **Slash commands**: type `/` for `/compact`, `/cost`, `/context`, `/mode`, `/model`, your skills and custom commands, as in the CLI.
 - **Context like Copilot**: the current file, **Ask LocalPilot** and **Add Selection to Chat** in the editor, **Add File to LocalPilot Chat** in Solution Explorer, a file picker, and `#file:path` in your message.
 - **Modes and models**: Agent, Ask, Plan, Debug and Multitask; pick any model of your providers.
 - **Approvals**: every edit, command, network call and MCP tool waits for **Allow once**, **Allow for this chat** or **Deny**.
