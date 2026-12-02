@@ -71,6 +71,10 @@ export const MANAGED_SETTINGS: Record<string, (v: unknown) => boolean> = {
   maxIterations: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 5 && v <= 500,
   'memory.enabled': (v) => typeof v === 'boolean',
   'telemetry.enabled': (v) => typeof v === 'boolean',
+  // Shared with VS Code (localpilot.appearance.*), Visual Studio and SSMS: each editor shows the chat this way.
+  'appearance.density': (v) => ['comfortable', 'compact'].includes(String(v)),
+  'appearance.textSize': (v) => ['small', 'default', 'large'].includes(String(v)),
+  'appearance.motion': (v) => ['system', 'reduced'].includes(String(v)),
 };
 
 /** Names older clients sent for a setting (Visual Studio 1.x sent `memoryEnabled`, which nothing reads). */
@@ -152,6 +156,8 @@ function settingsSnapshot(): Json {
     maxIterations: Math.max(5, Math.min(500, Math.floor(Number(saved('maxIterations', 40)) || 40))),
     memoryEnabled: saved('memory.enabled', true) !== false,
     telemetryEnabled: saved('telemetry.enabled', true) !== false,
+    // The chat's look, shared by every editor (as getConfig() reads it: unknown values fall back to the defaults).
+    appearance: { ...cfg.appearance },
     configFile: CLI_SETTINGS_PATH,
     // Only the panel's keys: what the organization locks, and the values it refuses.
     locked: Object.fromEntries(Object.entries(locks?.locked ?? {}).filter(([k]) => k in MANAGED_SETTINGS)),
@@ -493,7 +499,11 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
   return methods;
 }
 
-/** Pure: a command line as an argv (double and single quotes group, backslash escapes). */
+/**
+ * Pure: a command line as an argv (double and single quotes group). A backslash escapes only a quote or a space
+ * (`a\ b`, `\"`): anywhere else it is a Windows path separator (`C:\tools\server.js`, `\\host\share`), which the
+ * Visual Studio settings page sends as typed.
+ */
 export function splitCommandLine(line: string): string[] {
   const out: string[] = [];
   let cur = '';
@@ -501,7 +511,7 @@ export function splitCommandLine(line: string): string[] {
   let any = false;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
-    if (c === '\\' && i + 1 < line.length && quote !== "'") {
+    if (c === '\\' && i + 1 < line.length && quote !== "'" && /["'\s]/.test(line[i + 1])) {
       cur += line[++i];
       any = true;
     } else if (quote) {

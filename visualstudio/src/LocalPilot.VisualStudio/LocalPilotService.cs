@@ -5,6 +5,7 @@ using LocalPilot.Acp.Hosting;
 using LocalPilot.Acp.Protocol;
 using LocalPilot.Acp.Workspace;
 using LocalPilot.VisualStudio.Editor;
+using LocalPilot.VisualStudio.Native;
 using LocalPilot.VisualStudio.ToolWindows;
 using Microsoft.VisualStudio.Extensibility;
 using Microsoft.VisualStudio.Extensibility.Documents;
@@ -23,7 +24,7 @@ namespace LocalPilot.VisualStudio;
 /// carries out what the tool window and the commands ask for (send, stop, new chat, saved chats, restart, approvals,
 /// review, code-block actions, settings).
 /// </summary>
-internal sealed class LocalPilotService : System.IAsyncDisposable
+internal sealed partial class LocalPilotService : System.IAsyncDisposable
 {
     public const string DocsUrl = "https://isathish.github.io/localpilot/docs/visual-studio/";
     public const string SettingsDocsUrl = "https://isathish.github.io/localpilot/docs/terminal-and-cli/#settings";
@@ -44,6 +45,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     private readonly DateTime loadedAt = DateTime.UtcNow;
     private SettingsViewModel? settingsViewModel;
     private int watching;
+    private int updateChecked;
 
     public LocalPilotService(VisualStudioExtensibility extensibility, TraceSource trace)
     {
@@ -52,6 +54,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         var files = new VsFileSystem(extensibility, ct => this.ReadSettingAsync(LocalPilotSettings.OpenEditedFiles, true, ct));
         this.host = new AgentHost(this.LaunchAsync, files, typeof(LocalPilotService).Assembly.GetName().Version?.ToString(3) ?? "0.0.0");
         this.host.Log += line => _ = this.LogAsync(line);
+        this.Activity = new AgentActivityMonitor(this.host, this.LogAsync);
         this.host.StatusChanged += () =>
         {
             this.trace.TraceInformation($"LocalPilot: {this.host.Status} {this.host.StatusDetail}");
@@ -81,9 +84,15 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             vm.SetCurrentFile(this.Editors.CurrentFile);
             return vm;
         });
+
+        // Chat position and appearance (LocalPilotService.Layout.cs).
+        this.InitializeLayout();
     }
 
     public ChatViewModel ViewModel => this.viewModel.Value;
+
+    /// <summary>What the agent is doing, for the native surfaces (toolbar status, Task Status Center, Output).</summary>
+    public AgentActivityMonitor Activity { get; }
 
     /// <summary>The LocalPilot Settings page's data context.</summary>
     public SettingsViewModel Settings => this.settingsViewModel ??= new SettingsViewModel(this);
@@ -122,7 +131,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     public Task ShowChatAsync(bool activate, CancellationToken cancellationToken)
     {
         this.ShowRequested = true;
-        return this.extensibility.Shell().ShowToolWindowAsync<ChatToolWindow>(activate, cancellationToken);
+        return this.ShowChatWindowAsync(activate, cancellationToken);
     }
 
     private async Task RevealForApprovalAsync()
@@ -180,6 +189,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
             await this.ApplyDefaultModeAsync(CancellationToken.None);
             await this.CheckFolderAsync(CancellationToken.None);
+            this.AnnounceUpdate();
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -191,7 +201,12 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     {
         if (this.host.Chat.IsBusy)
         {
-            this.host.Chat.AddNotice("LocalPilot is still working on the previous message. Press Stop first.");
+            // A message for the running turn (read at its next step) or the next one; an older agent: say so.
+            if (!await this.host.SteerOrQueueAsync(text, context, display, afterTurn: false, cancellationToken) || !this.host.Supports(AcpMethods.SessionSteer))
+            {
+                this.host.Chat.AddNotice("LocalPilot is still working on the previous message. It sends yours when it finishes.");
+            }
+
             return;
         }
 
@@ -213,10 +228,12 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             async ct =>
             {
                 using var stop = ct.Register(() => _ = this.host.StopTurnAsync());
-                await this.host.SendAsync(text, context, display, CancellationToken.None);
+                // Then the messages queued while it ran, one turn each.
+                await this.host.SendAndDrainAsync(text, context, display, CancellationToken.None);
             },
             cancellationToken,
-            cancellable: true);
+            cancellable: true,
+            trackTurn: true);
     }
 
     public Task StopAsync() => this.host.StopTurnAsync();
@@ -289,7 +306,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     /// The Chats list: the agent's saved chats for the folder when it serves <c>_localpilot/session/list</c> (managed:
     /// rename and delete work), else the chats this window started.
     /// </summary>
-    public async Task<(IReadOnlyList<ChatThread> Threads, bool Managed)> ListThreadsAsync(CancellationToken cancellationToken)
+    public async Task<(IReadOnlyList<ChatThread> Threads, bool Managed)> ListThreadsAsync(string filter, CancellationToken cancellationToken)
     {
         string? cwd = this.host.WorkingDirectory;
         if (this.IsReady && this.host.Supports(AcpMethods.SessionList) && cwd is not null)
@@ -297,7 +314,8 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             try
             {
                 var chats = await this.host.ListChatsAsync(cancellationToken);
-                return (chats.Where(c => c.MessageCount > 0 || c.SessionId == this.CurrentSessionId).Select(c => new ChatThread(c.SessionId, c.Title, cwd, c.UpdatedAt)).ToList(), true);
+                var all = chats.Where(c => c.MessageCount > 0 || c.SessionId == this.CurrentSessionId).Select(c => new ChatThread(c.SessionId, c.Title, cwd, c.UpdatedAt) { Pinned = c.Pinned }).ToList();
+                return (await this.FilterThreadsAsync(all, filter, cancellationToken), true);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -305,7 +323,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             }
         }
 
-        return (this.Threads.For(cwd), false);
+        return (ChatSearch.ByTitle(this.Threads.For(cwd), filter), false);
     }
 
     public async Task RenameThreadAsync(string sessionId, string title, CancellationToken cancellationToken)
@@ -409,11 +427,16 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         }
 
         string text = plan.Text ?? code;
+        // The answer's path may be absolute or climb out of the folder (`../../x`): the question then names the whole
+        // path, so a file outside the working folder is never written under a familiar-looking name.
+        string rootPrefix = root is null ? string.Empty : Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        bool inside = root is not null && Path.GetFullPath(full).StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase);
+        string target = inside ? name : $"{Path.GetFullPath(full)} (outside {root ?? "the working folder"})";
         string question = plan.Kind switch
         {
-            "create" => $"Create {name} from this code block?",
-            "merge" => $"Replace lines {plan.From + 1}-{plan.To + 1} of {name} with this code block?",
-            _ => $"Replace the contents of {name} with this code block?",
+            "create" => $"Create {target} from this code block?",
+            "merge" => $"Replace lines {plan.From + 1}-{plan.To + 1} of {target} with this code block?",
+            _ => $"Replace the contents of {target} with this code block?",
         };
         if (current is not null)
         {
@@ -589,8 +612,11 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
         try
         {
-            await this.host.Files.RevertAsync(path, cancellationToken);
-            this.host.Chat.AddNotice($"Undid LocalPilot's changes to {Path.GetFileName(path)}.");
+            // False: the file already left the review list (kept, or undone by an earlier click), so nothing was written.
+            if (await this.host.Files.RevertAsync(path, cancellationToken))
+            {
+                this.host.Chat.AddNotice($"Undid LocalPilot's changes to {Path.GetFileName(path)}.");
+            }
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -942,7 +968,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     }
 
     /// <summary>Runs work with a Task Status Center entry (the standard progress UI); cancelling it cancels the work.</summary>
-    private async Task WithProgressAsync(string title, Func<CancellationToken, Task> work, CancellationToken cancellationToken, bool cancellable = false)
+    private async Task WithProgressAsync(string title, Func<CancellationToken, Task> work, CancellationToken cancellationToken, bool cancellable = false, bool trackTurn = false)
     {
         ProgressReporter? progress = null;
         try
@@ -957,6 +983,8 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
         try
         {
+            // A turn's entry follows it: "Waiting for your approval: Run npm test" while an approval card is open.
+            using var tracked = trackTurn ? this.Activity.TrackTurn(progress) : null;
             using var linked = progress is null
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
                 : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, progress.CancellationToken);
@@ -1011,7 +1039,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         try
         {
             this.log ??= await this.extensibility.Views().Output.CreateOutputChannelAsync("LocalPilot", CancellationToken.None);
-            await this.log.WriteLineAsync(line);
+            await this.log.WriteLineAsync(AgentActivities.Stamp(DateTime.Now, line));
         }
         catch (Exception e)
         {
@@ -1023,11 +1051,32 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Once after an update, a notice in the chat says so and points to the release notes (no telemetry: the last
+    /// version is kept in %LOCALAPPDATA%\LocalPilot\visualstudio-version.txt).
+    /// </summary>
+    private void AnnounceUpdate()
+    {
+        if (Interlocked.Exchange(ref this.updateChecked, 1) == 1)
+        {
+            return;
+        }
+
+        string version = typeof(LocalPilotService).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+        string state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalPilot", "visualstudio-version.txt");
+        if (WhatsNew.CheckAndRecord(state, version))
+        {
+            this.host.Chat.AddNotice($"{WhatsNew.Notice(version)} See Extensions > What's New in LocalPilot.");
+            _ = this.LogAsync(WhatsNew.Notice(version) + " Release notes: " + WhatsNew.ReleaseNotesUrl);
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         // The token source is not disposed: the solution watch may still be reading its token as it winds down.
         await this.disposed.CancelAsync();
         await this.host.DisposeAsync();
         this.log?.Dispose();
+        this.appearanceSubscription?.Dispose();
     }
 }

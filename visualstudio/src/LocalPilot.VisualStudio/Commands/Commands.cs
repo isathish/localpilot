@@ -33,6 +33,15 @@ internal static class Placements
             MenuChild.Command<AskAboutSelectionCommand>(),
             MenuChild.Command<AddSelectionToChatCommand>(),
             MenuChild.Separator,
+            MenuChild.Command<CompleteHereCommand>(),
+            MenuChild.Command<EditWithLocalPilotCommand>(),
+            MenuChild.Separator,
+            MenuChild.Command<ExplainSelectionCommand>(),
+            MenuChild.Command<FixSelectionCommand>(),
+            MenuChild.Command<RefactorSelectionCommand>(),
+            MenuChild.Command<GenerateTestsCommand>(),
+            MenuChild.Command<GenerateDocsCommand>(),
+            MenuChild.Separator,
             MenuChild.Command<ExplainEditorFileCommand>(),
             MenuChild.Command<FixEditorErrorsCommand>(),
             MenuChild.Separator,
@@ -96,13 +105,17 @@ internal sealed class AskAboutSelectionCommand(LocalPilotService service) : Comm
     }
 }
 
-/// <summary>Editor context menu: adds the selection to the chat without moving focus away from the editor.</summary>
+/// <summary>
+/// Editor context menu and Ctrl+\, Ctrl+' (VS Code's Ctrl+'; Visual Studio gives Ctrl+' to Team Explorer search): adds
+/// the selection to the chat without moving focus away from the editor.
+/// </summary>
 [VisualStudioContribution]
 internal sealed class AddSelectionToChatCommand(LocalPilotService service) : Command
 {
     public override CommandConfiguration CommandConfiguration => new("%LocalPilot.AddSelectionToChat%")
     {
         Icon = new(ImageMoniker.KnownValues.AddAttachment, IconSettings.IconAndText),
+        Shortcuts = [new CommandShortcutConfiguration(ModifierKey.Control, Key.VK_OEM_5, ModifierKey.Control, Key.VK_OEM_7, EditorShortcuts.TextEditor)],
         VisibleWhen = ActivationConstraint.ClientContext(ClientContextKey.Shell.ActiveEditorContentType, ".+"),
     };
 

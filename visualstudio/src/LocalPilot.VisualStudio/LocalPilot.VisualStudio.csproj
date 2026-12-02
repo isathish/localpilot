@@ -38,6 +38,10 @@
     <Page Remove="ToolWindows\ChatControl.xaml" />
     <EmbeddedResource Include="ToolWindows\SettingsControl.xaml" LogicalName="$(RootNamespace).ToolWindows.SettingsControl.xaml" />
     <Page Remove="ToolWindows\SettingsControl.xaml" />
+    <EmbeddedResource Include="Editor\CodeLensActionsControl.xaml" LogicalName="$(RootNamespace).Editor.CodeLensActionsControl.xaml" />
+    <Page Remove="Editor\CodeLensActionsControl.xaml" />
+    <EmbeddedResource Include="Editor\ReviewBarControl.xaml" LogicalName="$(RootNamespace).Editor.ReviewBarControl.xaml" />
+    <Page Remove="Editor\ReviewBarControl.xaml" />
   </ItemGroup>
 
   <ItemGroup>

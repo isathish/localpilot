@@ -17,7 +17,7 @@ namespace LocalPilot.VisualStudio.ToolWindows;
 /// non-concurrent synchronization context, so rows never update out of order.
 /// </summary>
 [DataContract]
-internal sealed class ChatViewModel : NotifyPropertyChangedObject
+internal sealed partial class ChatViewModel : NotifyPropertyChangedObject
 {
     private readonly LocalPilotService service;
     private readonly Dictionary<int, ChatRowViewModel> rows = new();
@@ -88,18 +88,50 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             this.ShowThreads = !this.ShowThreads;
             if (this.ShowThreads)
             {
+                this.ShowCheckpoints = false;
                 this.RefreshThreads();
             }
         }));
         // Slash-command list keys: they only act while the list (or a picked command) is showing, so otherwise
         // Up/Down/Tab/Esc keep their usual meaning in the text box (a KeyBinding whose command cannot execute lets the
         // key through).
-        this.SlashMoveCommand = new AsyncCommand((p, _) => this.OnUiAsync(() => this.MoveSlash(p as string == "-1" ? -1 : 1))) { CanExecute = false };
-        this.SlashPickCommand = new AsyncCommand((p, _) => this.OnUiAsync(() => this.PickSlash(p as SlashCommandViewModel))) { CanExecute = false };
-        this.SlashCloseCommand = new AsyncCommand((_, _) => this.OnUiAsync(this.CloseSlash)) { CanExecute = false };
+        this.SlashMoveCommand = new AsyncCommand((p, _) => this.OnUiAsync(() =>
+        {
+            if (this.ShowMentionMenu)
+            {
+                this.MoveMention(p as string == "-1" ? -1 : 1);
+            }
+            else
+            {
+                this.MoveSlash(p as string == "-1" ? -1 : 1);
+            }
+        })) { CanExecute = false };
+        this.SlashPickCommand = new AsyncCommand((p, _) => this.OnUiAsync(() =>
+        {
+            if (this.ShowMentionMenu)
+            {
+                this.PickMention(null);
+            }
+            else
+            {
+                this.PickSlash(p as SlashCommandViewModel);
+            }
+        })) { CanExecute = false };
+        this.SlashCloseCommand = new AsyncCommand((_, _) => this.OnUiAsync(() =>
+        {
+            if (this.ShowMentionMenu)
+            {
+                this.CloseMention();
+            }
+            else
+            {
+                this.CloseSlash();
+            }
+        })) { CanExecute = false };
         this.ClearPendingCommand = new AsyncCommand((_, _) => this.OnUiAsync(() => this.SetPending(null)));
         this.ScrollOffsetCommand = new AsyncCommand((p, _) => this.OnUiAsync(() => this.Scrolled(offset: p as double? ?? AsDouble(p), max: null)));
         this.ScrollMaxCommand = new AsyncCommand((p, _) => this.OnUiAsync(() => this.Scrolled(offset: null, max: p as double? ?? AsDouble(p))));
+        this.InitExtras();
         foreach (var (title, detail, icon, text) in SuggestionPrompts)
         {
             this.Suggestions.Add(new SuggestionViewModel(title, detail, icon, this.Guarded("Send", (_, ct) => this.SendTextAsync(text, ct))));
@@ -118,6 +150,10 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
     ];
 
     public SynchronizationContext Ui { get; }
+
+    /// <summary>Chat position and appearance (Tools > Options > LocalPilot): sizes ChatControl.xaml binds as Appearance.*.</summary>
+    [DataMember]
+    public AppearanceViewModel Appearance => this.service.Appearance;
 
     [DataMember]
     public ObservableList<ChatRowViewModel> Rows { get; } = new();
@@ -153,6 +189,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             {
                 this.UpdateComposer();
                 this.UpdateSlash();
+                this.UpdateMention();
             }
         }
     }
@@ -482,8 +519,11 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             {
                 this.Plan.Add(new PlanEntryViewModel(e.Content, e.Status));
             }
+
+            this.SyncPlanTitle();
         });
         chat.StateChanged += () => this.Post(() => this.SyncState(chat, host));
+        this.AttachExtras(host);
         chat.CommandsChanged += () => this.Post(this.UpdateSlash);
         host.StatusChanged += () => this.Post(() => this.SyncStatus(host));
         host.Files.FileChanged += change => this.Post(() => this.FileChanged(change, host.WorkingDirectory));
@@ -501,7 +541,9 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         });
     }
 
-    public void AddAttachment(string label, string path, string? text) => this.Post(() =>
+    public void AddAttachment(string label, string path, string? text) => this.Post(() => this.AddAttachmentNow(label, path, text));
+
+    private void AddAttachmentNow(string label, string path, string? text)
     {
         if (this.Attachments.Any(a => a.Label == label && string.Equals(a.Path, path, StringComparison.OrdinalIgnoreCase)))
         {
@@ -516,7 +558,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         })));
         this.Attachments.Add(vm);
         this.UpdateComposer();
-    });
+    }
 
     /// <summary>Shows the session's mode and model again (a picker change the agent did not take).</summary>
     public void Resync() => this.Post(() =>
@@ -566,9 +608,10 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         int version = Interlocked.Increment(ref this.threadsVersion);
         IReadOnlyList<ChatThread> list;
         bool managed;
+        string filter = this.ThreadFilter.Trim();
         try
         {
-            (list, managed) = await this.service.ListThreadsAsync(CancellationToken.None);
+            (list, managed) = await this.service.ListThreadsAsync(filter, CancellationToken.None);
         }
         catch (Exception e)
         {
@@ -586,10 +629,12 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
 
             this.CanManageChats = managed;
             this.Threads.Clear();
-            foreach (var t in list)
+            // Favourites first, then newest first.
+            foreach (var t in list.OrderByDescending(t => t.Pinned).ThenByDescending(t => t.Updated))
             {
                 string id = t.SessionId;
                 string title = t.Title;
+                bool pinned = t.Pinned;
                 this.Threads.Add(new ThreadViewModel(
                     id,
                     title,
@@ -602,7 +647,11 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
                         await this.service.OpenThreadAsync(id, ct);
                     }),
                     this.Guarded("Rename the chat", (_, ct) => this.service.RenameThreadAsync(id, title, ct)),
-                    this.Guarded("Delete the chat", (_, ct) => this.service.DeleteThreadAsync(id, title, ct))));
+                    this.Guarded("Delete the chat", (_, ct) => this.service.DeleteThreadAsync(id, title, ct)),
+                    pinned,
+                    t.Snippet,
+                    managed && this.service.SupportsAgentMethod(AcpMethods.SessionPin) ? this.Guarded("Favourite the chat", (_, ct) => this.service.PinThreadAsync(id, !pinned, ct)) : null,
+                    managed && this.service.SupportsAgentMethod(AcpMethods.SessionExport) ? this.Guarded("Export the chat", (_, ct) => this.service.ExportThreadAsync(id, title, ct)) : null));
             }
         });
     });
@@ -618,8 +667,15 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
 
     private Task SendTextAsync(string text, CancellationToken cancellationToken) => this.SendAsync(text, cancellationToken, fromComposer: false);
 
-    private async Task SendAsync(string? parameter, CancellationToken cancellationToken, bool fromComposer = true)
+    private async Task SendAsync(string? parameter, CancellationToken cancellationToken, bool fromComposer = true, bool afterTurn = false)
     {
+        if (fromComposer && this.ShowMentionMenu && this.mentionIndex >= 0)
+        {
+            // Enter while the @ menu is open picks the highlighted entry.
+            await this.OnUiAsync(() => this.PickMention(null));
+            return;
+        }
+
         // The command parameter is the text box's text at the moment of the key press or click (no binding race).
         string typed = (parameter ?? this.Prompt).Trim();
         bool exactNoInput = this.SlashMatches.Any(m => string.Equals(m.Name, typed, StringComparison.OrdinalIgnoreCase) && m.Hint.Length == 0);
@@ -641,7 +697,9 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         // A slash command goes as typed: attachments stay for the next message (they would become its arguments).
         bool isCommand = text.StartsWith('/');
         var attachments = fromComposer && !isCommand ? this.Attachments.ToList() : new List<AttachmentViewModel>();
-        if ((text.Length == 0 && attachments.Count == 0) || this.IsBusy)
+        // While a turn runs, a message joins it (or waits for the next turn) when the agent takes them.
+        bool busy = this.IsBusy;
+        if ((text.Length == 0 && attachments.Count == 0) || (busy && !this.CanQueue))
         {
             return;
         }
@@ -665,8 +723,8 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         var labels = new List<string>();
         foreach (var a in attachments)
         {
-            blocks.Add(a.Text is null ? ContentBlocks.Link(a.Path) : ContentBlocks.Resource(a.Path, a.Text));
-            labels.Add(a.Label);
+            blocks.Add(a.ImageData is not null ? ContentBlocks.Image(a.ImageMime!, a.ImageData) : a.Text is null ? ContentBlocks.Link(a.Path) : ContentBlocks.Resource(a.Path, a.Text));
+            labels.Add(a.ImageData is not null ? $"🖼 {a.Label}" : $"📎 {a.Label}");
         }
 
         foreach (var f in isCommand ? Array.Empty<string>() : PromptReferences.Files(text, this.service.WorkingDirectory, File.Exists))
@@ -674,21 +732,29 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             if (!attachments.Any(a => a.Text is null && string.Equals(a.Path, f, StringComparison.OrdinalIgnoreCase)))
             {
                 blocks.Add(ContentBlocks.Link(f));
-                labels.Add(Path.GetFileName(f));
+                labels.Add($"📎 {Path.GetFileName(f)}");
             }
         }
 
         string? current = this.currentFilePath;
-        // The current file goes with suggestions too ("Write unit tests for the file you are working on" needs it).
-        if (!isCommand && this.IncludeCurrentFile && current is not null && File.Exists(current)
+        // The current file goes with suggestions too ("Write unit tests for the file you are working on" needs it);
+        // not with a message for the running turn, which already has it.
+        if (!isCommand && !busy && this.IncludeCurrentFile && current is not null && File.Exists(current)
             && !attachments.Any(a => string.Equals(a.Path, current, StringComparison.OrdinalIgnoreCase)))
         {
             blocks.Add(ContentBlocks.Link(current));
-            labels.Add(Path.GetFileName(current));
+            labels.Add($"📎 {Path.GetFileName(current)}");
         }
 
-        string display = labels.Count == 0 ? text : $"{text}\n{string.Join("  ", labels.Select(l => $"📎 {l}"))}".Trim();
-        string sent = text.Length > 0 ? text : "Explain this.";
+        string display = labels.Count == 0 ? text : $"{text}\n{string.Join("  ", labels)}".Trim();
+        string sent = text.Length > 0 ? text : attachments.Any(a => a.ImageData is not null) ? "Look at this image." : "Explain this.";
+        if (busy)
+        {
+            // A slash command never steers (it is not a message for the model): it waits for the turn to end.
+            await this.service.SteerOrQueueAsync(sent, blocks, display, afterTurn || isCommand, cancellationToken);
+            return;
+        }
+
         this.lastRequest = (sent, blocks, display);
         await this.service.SendAsync(sent, blocks, display, cancellationToken);
     }
@@ -760,12 +826,14 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
 
     private void UpdateComposer()
     {
-        var state = Composer.Compute(this.agentStatus, this.IsBusy, this.Prompt.Trim().Length > 0 || this.PendingCommand.Length > 0, this.Attachments.Count);
+        var state = Composer.Compute(this.agentStatus, this.IsBusy, this.Prompt.Trim().Length > 0 || this.PendingCommand.Length > 0, this.Attachments.Count, this.CanQueue);
         this.CanSend = state.CanSend;
         this.ShowStop = state.ShowStop;
         this.Placeholder = this.PendingCommand.Length > 0 && !state.ShowStop
             ? (this.PendingHint.Length > 0 ? $"{this.PendingCommand} {this.PendingHint}. Enter runs it, Esc removes it." : $"{this.PendingCommand}: press Enter to run it, Esc to remove it.")
-            : state.Placeholder;
+            : this.CanQueue && !state.ShowStop && state.CanEdit && this.agentStatus != AgentStatus.Starting
+                ? "Ask LocalPilot. Type @ to mention a file, / for commands. Enter sends, Shift+Enter adds a line."
+                : state.Placeholder;
     }
 
     private void SyncState(ChatSession chat, AgentHost host)
@@ -784,6 +852,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             this.syncing = false;
         }
 
+        this.SyncCapabilities();
         this.UpdateComposer();
         this.SyncStatus(host);
     }
@@ -886,6 +955,8 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             ThoughtItem => new ChatRowViewModel(item.Id, "thought"),
             ToolCallItem => new ChatRowViewModel(item.Id, "tool"),
             PermissionItem => new ChatRowViewModel(item.Id, "approval"),
+            UsageItem => new ChatRowViewModel(item.Id, "usage"),
+            PlanCardItem => new ChatRowViewModel(item.Id, "plan"),
             _ => new ChatRowViewModel(item.Id, "notice"),
         };
         if (item is PermissionItem p)
@@ -909,6 +980,15 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             vm.OpenCommand = this.Guarded("Open the file", (_, ct) => this.service.OpenToolLocationAsync(id, ct));
         }
 
+        if (item is PlanCardItem plan)
+        {
+            int id = plan.Id;
+            string file = plan.File;
+            vm.Icon = "KnownMonikers.CheckBoxList";
+            vm.BuildCommand = this.Guarded("Build", (_, ct) => this.service.BuildPlanAsync(id, ct));
+            vm.OpenPlanCommand = file.Length > 0 ? this.Guarded("Open the plan", (_, ct) => this.service.OpenFileAsync(file, ct)) : null;
+        }
+
         this.rows[item.Id] = vm;
         this.Rows.Add(vm);
         this.Refresh(item);
@@ -925,6 +1005,21 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         {
             case UserItem u:
                 vm.Text = u.Text;
+                vm.IsSteer = u.IsSteer;
+                break;
+            case UsageItem usage:
+                vm.Text = usage.Text;
+                break;
+            case PlanCardItem plan:
+                vm.Title = plan.Title;
+                vm.Text = plan.Summary;
+                vm.Detail = string.Join("\n", plan.Steps.Select((step, i) => $"{i + 1}. {step}"));
+                vm.Status = plan.Built ? "Building: LocalPilot switched to Agent mode and is running the plan." : "Build switches to Agent mode and runs this checklist.";
+                if (plan.Built)
+                {
+                    vm.BuildCommand = null;
+                }
+
                 break;
             case AssistantItem a:
                 BlockViewModel.Render(vm.Blocks, a.Text, this.InitBlock);
@@ -933,6 +1028,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
                 {
                     vm.IsError = true;
                     vm.RetryCommand ??= this.RetryCommand;
+                    this.FillRetryModels(vm);
                     if (SetupProblems.IsModelServerDown(a.Text))
                     {
                         this.setupDismissed = false;
@@ -964,6 +1060,17 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
                 vm.IsError = c.Status == "failed";
                 vm.Detail = c.Output ?? string.Empty;
                 vm.HasLocation = c.Locations.Count > 0;
+                vm.Badge = c.Details?.Badge ?? string.Empty;
+                vm.BadgeIsError = c.Details is { } d && ((d.ExitCode is int code && code != 0) || d.Failed > 0);
+                if (c.Details is { Failures.Count: > 0 } withFailures && !vm.Detail.StartsWith("Failing tests:", StringComparison.Ordinal))
+                {
+                    vm.Detail = $"Failing tests:\n{string.Join("\n", withFailures.Failures.Select(f => $"  ✗ {f}"))}\n\n{vm.Detail}";
+                }
+
+                if (c.Command is { } command && c.Status is "completed" or "failed" && vm.RerunCommand is null)
+                {
+                    vm.RerunCommand = this.Guarded("Re-run", (_, ct) => this.service.RerunCommandAsync(command, ct));
+                }
                 break;
             case PermissionItem p:
                 vm.Title = p.Request.Title;
@@ -980,6 +1087,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
                     if (n.CanRetry)
                     {
                         vm.RetryCommand ??= this.RetryCommand;
+                        this.FillRetryModels(vm);
                     }
 
                     if (SetupProblems.IsModelServerDown(n.Text))
@@ -1027,9 +1135,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         }
 
         this.ShowSlashMenu = this.SlashMatches.Count > 0;
-        this.SlashMoveCommand.CanExecute = this.ShowSlashMenu;
-        this.SlashPickCommand.CanExecute = this.ShowSlashMenu;
-        this.SlashCloseCommand.CanExecute = this.ShowSlashMenu || this.PendingCommand.Length > 0;
+        this.UpdateListKeys();
     }
 
     private void MoveSlash(int delta)

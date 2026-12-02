@@ -73,6 +73,42 @@ export function extractCode(text: string): string | undefined {
   return undefined;
 }
 
+/** What an in-place edit asks the model: the code to rewrite, the code around it and the user's instruction. */
+export interface InlineEditRequest {
+  language: string;
+  /** The file's workspace-relative path. */
+  file: string;
+  /** Up to 40 lines before the edited code, and after it. */
+  before: string;
+  after: string;
+  /** The code to rewrite (whole lines). */
+  target: string;
+  instruction: string;
+  /** The project rules that apply to the file. */
+  rules?: string;
+  /** The editor's name, for the system prompt. */
+  editor: string;
+}
+
+/**
+ * The messages of an in-place edit (VS Code's Edit with LocalPilot and the editors that ask the CLI over ACP:
+ * `_localpilot/edit`): the model returns the replacement in one fenced block.
+ */
+export function inlineEditMessages(r: InlineEditRequest): ChatMessage[] {
+  return [
+    {
+      role: 'system',
+      content: `You are an expert ${r.language} programmer performing a precise in-place code edit inside ${r.editor}.
+Rewrite ONLY the code between <edit> tags according to the instruction. Preserve indentation style, surrounding behaviour and imports unless asked.
+Return the replacement code in a single fenced code block and nothing else — no explanations.${r.rules ? `\n\nProject rules:\n${r.rules}` : ''}`,
+    },
+    {
+      role: 'user',
+      content: `File: ${r.file}\n\n<before>\n${r.before}\n</before>\n<edit>\n${r.target}\n</edit>\n<after>\n${r.after}\n</after>\n\nInstruction: ${r.instruction}`,
+    },
+  ];
+}
+
 /**
  * Cursor ⌘K / Copilot inline-chat style edit: describe a change, the model rewrites the selection
  * (or the enclosing region) in place. Changes are tracked so Keep/Undo and highlights work.
@@ -107,18 +143,7 @@ export async function inlineEdit(providers: ProviderRegistry, tracker: ChangeTra
   const after = doc.getText(new vscode.Range(range.end, doc.lineAt(afterLine).range.end));
   // The edited file brings in its conditional rules (`paths:` / `globs:` front matter).
   const rules = await workspace.loadInstructions(4000, workspace.contextPaths('', [vscode.workspace.asRelativePath(doc.uri, false)]));
-  const messages: ChatMessage[] = [
-    {
-      role: 'system',
-      content: `You are an expert ${doc.languageId} programmer performing a precise in-place code edit inside VS Code.
-Rewrite ONLY the code between <edit> tags according to the instruction. Preserve indentation style, surrounding behaviour and imports unless asked.
-Return the replacement code in a single fenced code block and nothing else — no explanations.${rules ? `\n\nProject rules:\n${rules}` : ''}`,
-    },
-    {
-      role: 'user',
-      content: `File: ${vscode.workspace.asRelativePath(doc.uri)}\n\n<before>\n${before}\n</before>\n<edit>\n${target}\n</edit>\n<after>\n${after}\n</after>\n\nInstruction: ${instruction}`,
-    },
-  ];
+  const messages = inlineEditMessages({ language: doc.languageId, file: vscode.workspace.asRelativePath(doc.uri), before, target, after, instruction, rules, editor: 'VS Code' });
 
   // The progress covers generation only; applying and the Keep/Undo prompt happen after it closes.
   const code = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'LocalPilot: editing…', cancellable: true }, async (progress, token) => {
@@ -274,8 +299,13 @@ export function singleLine(block: string, sep: string): string | undefined {
 /** Quick-fix / refactor light-bulb actions. */
 export class LocalPilotCodeActions implements vscode.CodeActionProvider {
   // Explaining changes nothing, so it is not a refactoring; it gets its own kind instead of Refactor > Extract.
-  static readonly explainKind = vscode.CodeActionKind.Empty.append('localpilot.explain');
-  static readonly kinds = [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.RefactorRewrite, LocalPilotCodeActions.explainKind];
+  // Getters, not static fields: the CLI bundles this module (acpEditor.ts) with a `vscode` shim that has no CodeActionKind.
+  static get explainKind(): vscode.CodeActionKind {
+    return vscode.CodeActionKind.Empty.append('localpilot.explain');
+  }
+  static get kinds(): vscode.CodeActionKind[] {
+    return [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.RefactorRewrite, LocalPilotCodeActions.explainKind];
+  }
 
   provideCodeActions(doc: vscode.TextDocument, range: vscode.Range | vscode.Selection, ctx: vscode.CodeActionContext): vscode.CodeAction[] {
     const actions: vscode.CodeAction[] = [];

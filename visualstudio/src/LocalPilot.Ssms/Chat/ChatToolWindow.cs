@@ -18,4 +18,12 @@ public sealed class ChatToolWindow : ToolWindowPane
     }
 
     public ChatControl Control { get; }
+
+    /// <summary>The frame exists: position and appearance (Tools > Options > LocalPilot > Chat position and appearance).</summary>
+    public override void OnToolWindowCreated()
+    {
+        base.OnToolWindowCreated();
+        ThreadHelper.ThrowIfNotOnUIThread();
+        SsmsChatLayout.Current?.Attach(this);
+    }
 }

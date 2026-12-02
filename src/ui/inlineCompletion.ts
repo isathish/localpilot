@@ -108,29 +108,19 @@ export class InlineCompletionProvider implements vscode.InlineCompletionItemProv
       this.inflight = abort;
       const sub = token.onCancellationRequested(() => abort.abort());
       try {
-        // Routing picks the configured completion model, else the smallest FIM-capable model that fits this machine.
-        const { provider, model, fallback } = await this.providers.route({ role: 'completion' });
-        modelId = model.id;
-        // Ghost text asks on every pause in typing: it goes to a cloud model only when one is chosen for it explicitly.
-        if (abort.signal.aborted || gen !== this.generation || (model.remote && (fallback || !getConfig().inlineCompletion.model))) {
+        // A newer keystroke aborts this request (it supersedes it), so an aborted signal is also a stale generation.
+        completion = await completeFim(this.providers, {
+          file: vscode.workspace.asRelativePath(document.uri),
+          language,
+          prefix,
+          suffix,
+          lineSuffix,
+          signal: abort.signal,
+          onModel: (id) => (modelId = id),
+        });
+        if (completion === undefined || gen !== this.generation) {
           return;
         }
-        const header = `// File: ${vscode.workspace.asRelativePath(document.uri)} (${document.languageId})\n`;
-        // Metered as `completion` (ghost text belongs to no chat).
-        const raw = await meteredComplete(provider, {
-          model: model.modelId,
-          prompt: header + prefix,
-          suffix,
-          // Mid-line requests only ever show one line, so do not pay for more.
-          maxTokens: lineSuffix.trim() ? Math.min(cfg.maxTokens, 48) : cfg.maxTokens,
-          temperature: 0.1,
-          stop: ['\n\n\n', '<|endoftext|>', '<|fim_pad|>', '<|file_sep|>', '</s>'],
-          keepAlive: getConfig().keepAlive || undefined,
-          // Same window (num_ctx) as chat and prewarm, so switching between chat and completions never reloads the model.
-          contextWindow: effectiveContextWindow(model, getConfig().contextWindow),
-          signal: abort.signal,
-        }, { purpose: 'completion', model, owner: null });
-        completion = postProcess(raw, lineSuffix);
         this.remember(key, completion);
       } catch (e) {
         if (!abort.signal.aborted && !token.isCancellationRequested) {
@@ -182,6 +172,58 @@ export class InlineCompletionProvider implements vscode.InlineCompletionItemProv
       this.cache.delete(oldest.value);
     }
   }
+}
+
+/** One fill-in-the-middle request: the code around the cursor in, the text to insert out. */
+export interface FimRequest {
+  /** The file's workspace-relative path (shown to the model in a header comment). */
+  file: string;
+  language: string;
+  /** The text before the cursor (the caller keeps it to a window of lines). */
+  prefix: string;
+  /** The text after the cursor. */
+  suffix: string;
+  /** The rest of the cursor's line: a mid-line completion is one line and must not repeat it. */
+  lineSuffix: string;
+  signal?: AbortSignal;
+  /**
+   * The user asked for this one completion (a command, not a pause in typing), so it may go to the cloud model routing
+   * picks. Ghost text asks on every pause in typing: it goes to a cloud model only when one is chosen for it explicitly.
+   */
+  explicit?: boolean;
+  /** Told the model's id as soon as routing picks it. */
+  onModel?: (id: string) => void;
+}
+
+/**
+ * Asks the completion model (routing: the configured completion model, else the smallest FIM-capable model that fits
+ * this machine) to fill in the middle, and post-processes the answer for insertion at the cursor. Undefined when the
+ * request is skipped (aborted, or a cloud model ghost text may not use). Shared by VS Code's ghost text and the editors
+ * that ask the CLI over ACP (`_localpilot/complete`: Visual Studio's Complete Here).
+ */
+export async function completeFim(providers: ProviderRegistry, req: FimRequest): Promise<string | undefined> {
+  const cfg = getConfig().inlineCompletion;
+  const { provider, model, fallback } = await providers.route({ role: 'completion' });
+  req.onModel?.(model.id);
+  if (req.signal?.aborted || (!req.explicit && model.remote && (fallback || !cfg.model))) {
+    return undefined;
+  }
+  const header = `// File: ${req.file} (${req.language})\n`;
+  // Metered as `completion` (a completion belongs to no chat).
+  const raw = await meteredComplete(provider, {
+    model: model.modelId,
+    prompt: header + req.prefix,
+    suffix: req.suffix,
+    // Mid-line requests only ever show one line, so do not pay for more.
+    maxTokens: req.lineSuffix.trim() ? Math.min(cfg.maxTokens, 48) : cfg.maxTokens,
+    temperature: 0.1,
+    stop: ['\n\n\n', '<|endoftext|>', '<|fim_pad|>', '<|file_sep|>', '</s>'],
+    keepAlive: getConfig().keepAlive || undefined,
+    // Same window (num_ctx) as chat and prewarm, so switching between chat and completions never reloads the model.
+    contextWindow: effectiveContextWindow(model, getConfig().contextWindow),
+    signal: req.signal,
+  }, { purpose: 'completion', model, owner: null });
+  return postProcess(raw, req.lineSuffix);
 }
 
 /**

@@ -4,6 +4,69 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+### Added
+- **SQL Server Management Studio: the full chat and LocalPilot Settings.** The SSMS window now has what the Visual Studio chat has:
+  - A status strip with the model and the working folder, plus **Chats** (open, **Rename**, **Delete**), **New chat**, Settings and **Restart**.
+  - A setup bar for a missing Node.js, a model server that does not answer (**Start Ollama**), no models, or an agent that stopped.
+  - A welcome screen with four T-SQL starters.
+  - Slash commands with a `/` list.
+  - Context chips: the query window you are in goes with your message, and **Add files**, **Add the query** and `#file:` add more.
+  - **Retry** on errors, and **Jump to latest** when you scroll up.
+  - **Apply** on code blocks: to the file the block names, or to the active query window, after SSMS's diff viewer shows the change. <kbd>Ctrl+Z</kbd> takes it back.
+  - **Changes to review**, with **Diff**, **Keep** and **Undo** for each file and for all. A file open in SSMS is changed in its window as one Undo step.
+  - The window comes forward when an approval waits.
+
+  **LocalPilot Settings** opens as a tab with the Visual Studio sections: Dashboard, Providers, Models, Model gallery, Agent & approvals, Skills & subagents, MCP servers, Secrets, Memory & history and Advanced. **Tools > LocalPilot** has Settings, **New Chat**, **Stop** and **Restart LocalPilot**, which you can bind to keys. **Tools > Options > LocalPilot** adds **Open edited files** and **Show the chat for approvals**. Everything uses SSMS's own colours, icons and control styles in the Light, Dark and Blue themes, with access keys and screen-reader names.
+
+- **SQL Server Management Studio: SQL commands.** A **LocalPilot SQL** menu in the query window's right-click menu and in Tools:
+  - **Write SQL with LocalPilot…** turns a request in plain words into T-SQL, inserted at the cursor for you to review (never run).
+  - **Optimize Query** suggests rewrites and indexes with their reasons.
+  - **Explain Execution Plan** works from a plan's XML, or from an estimated plan (`SET SHOWPLAN_XML`, compiled and not run) of a read-only `SELECT`.
+  - **Explain Error…** works from the Messages tab's text, taken from the clipboard.
+  - **Format SQL** is applied only when the model changed nothing but layout.
+  - **Database Object…** explains or documents a table, view, procedure or function, writes tSQLt tests for it, or generates SELECT and INSERT scripts from its metadata.
+
+  With your consent, prompts carry the schema of the tables the query uses: columns, keys, indexes and row counts, from the catalog views. By default this happens only for a model on your machine or network. LocalPilot's own connection uses .NET Framework's SqlClient and runs only statements that pass a read-only check, in a transaction that is always rolled back, with a timeout and a row cap. A SQL login's password stays in memory only. The new **Tools > Options > LocalPilot > SQL** page can turn database queries off entirely. See [SQL commands](https://isathish.github.io/localpilot/docs/visual-studio/#sql-commands).
+
+- **Visual Studio: Complete Here.** <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+Enter</kbd> (or **LocalPilot > Complete Here** in the editor's menu) asks the completion model for what comes next at the cursor and inserts it as one edit, so <kbd>Ctrl+Z</kbd> takes it out. It is the same request as VS Code's gray-text completions; Visual Studio has no inline-suggestion API for extensions, so it runs when you ask instead of as you type.
+- **Visual Studio: Edit with LocalPilot.** <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+I</kbd> asks what to change, rewrites the selected lines (or the code around the cursor) with VS Code's inline-edit prompt, shows the change in the diff viewer and applies it through the editor after you confirm. The file joins **Changes to review**, so **Undo** puts it back.
+- **Visual Studio: code actions in the editor.** The editor's **LocalPilot** menu adds **Explain Selection**, **Fix Selection**, **Refactor Selection**, **Generate Tests** and **Generate Docs** with VS Code's prompts, and a **LocalPilot** CodeLens above C# and Visual Basic methods opens the same actions plus **Edit...** and **Add to chat** for that method. **Add Selection to Chat** gets <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+'</kbd>.
+- **Visual Studio: Generate Commit Message.** <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+G</kbd> (Extensions and Tools menus) writes a commit message for the solution's staged changes (or all changes) following your project's commit rules, and copies it for the Git Changes commit box.
+- **Visual Studio: see what the agent changed in the editor.** In a file still in **Changes to review**, the lines the agent added or changed are highlighted, and the editor's bottom bar shows how many lines changed with **Diff**, **Keep** and **Undo**.
+- **Tools > Options > LocalPilot** gains **Highlight the lines LocalPilot changed**, **Show the review bar in edited files**, **Show the LocalPilot CodeLens** and **Preview Edit with LocalPilot in the diff viewer**.
+- **CLI: editor methods over ACP.** `localpilot --acp` serves `_localpilot/complete`, `_localpilot/edit` and `_localpilot/commitMessage` (advertised in `agentCapabilities._meta.localpilot.methods`), using the same completion, inline-edit and commit-message code as VS Code.
+
+- **Visual Studio: the chat catches up with VS Code's.**
+  - **Modes**: the picker adds **Auto** (each message picks Ask, Plan, Agent, Debug or a specialist, and the chat says which and why) and the specialists **Architect**, **Review**, **Test**, **Refactor**, **Explain**, **Terminal** and **Project**.
+  - **Plan card with Build**: a Plan-mode checklist is saved to `.localpilot/plans/` and shown as a card. **Build** switches to Agent mode and runs it; **Open plan** opens the file.
+  - **Workers**: Multitask and parallel subagents get a panel with one lane per worker, showing what it is doing, with **Stop** for each.
+  - **Typing while LocalPilot works**: <kbd>Enter</kbd> adds your message to the running turn (the agent reads it at its next step); <kbd>Alt+Enter</kbd> sends it after the turn. Queued messages show above the box with **Edit** and **Remove**, and **Stop** puts them back in the box.
+  - **Images**: **Add images** (PNG, JPEG, GIF, WebP) and **Paste image** (<kbd>Ctrl+Shift+V</kbd>, for screenshots), sent to models that see images.
+  - **`@` menu**: type `@` for files and folders of the solution, `@codebase`, `@workspace`, `@git` and web pages (`@https://…`, fetched after your approval).
+  - **Command cards**: `run_command` output streams live; the card shows the exit code, a test run's passed and failed counts with the failing tests, and **Re-run**.
+  - **Usage and context**: a line under each answer with tokens, cost, time and model; a context meter with **Compact** and the chat's totals in the strip at the top.
+  - **Checkpoints**: restore the files, the conversation or both to before any message; the message goes back in the box.
+  - **Retry with another model** on errors.
+  - **Chats**: search titles and messages, mark favourites (listed first) and **Export** a chat as Markdown.
+  - Notes in the conversation for compaction, saved memory, a fallback model, retries, spending limits and self-healing (updated in place).
+- **ACP: chat extensions for full chat clients.** Clients that set `clientCapabilities._meta.localpilot.events` receive `_localpilot/session/event` notifications (context, usage, workers, plan ready, steering, compaction, memory, fallbacks, retries, budget, self-healing); finished tool calls carry `_meta.localpilot` (exit code, duration, test counts); running commands stream their output. New methods: `_localpilot/session/steer`, `unsteer`, `stopWorker`, `turns`, `rewind`, `pin`, `export`, `search` and `_localpilot/mentions/search`. `session/set_mode` takes `auto` and the specialists. Other ACP clients see no change.
+
+- **Visual Studio: native integration.** **View > Toolbars > LocalPilot** adds a status button that shows what the agent is doing and the current model (for example **LocalPilot: Waiting for your approval**). Click it to open the chat. The toolbar also has the chat commands. Solution Explorer has a **LocalPilot** menu on the solution, projects and folders (**Ask LocalPilot**, **Explain with LocalPilot**, **Add to LocalPilot Chat**), and so does the document tab. While an approval is open, the turn's Task Status Center entry says **Waiting for your approval:** and what it is for. **Output > LocalPilot** lines have times and record when turns start and end. **Extensions > What's New in LocalPilot** opens the release notes, and the first chat after an update shows a one-line notice. The version check is local and sends no telemetry. Command names for **Tools > Options > Keyboard** are listed in the [Visual Studio guide](https://isathish.github.io/localpilot/docs/visual-studio/#keyboard-shortcuts).
+- **SSMS: native integration.** The status bar shows the agent's state and model, with an animation while it works. **View > Toolbars > LocalPilot** has a status button and the LocalPilot commands. InfoBars show setup problems on the chat window with the fix, and show an approval waiting while the chat is hidden and the first start after an update on the main window. Turns appear in the Task Status Center, where cancelling one stops it. **Fix Errors with LocalPilot** in the Error List's context menu sends its errors and warnings, with the query, to the chat. The query commands are also on the document tab, and **Tools** has **LocalPilot Output** and **What's New in LocalPilot**.
+
+- **Visual Studio: choose where the chat goes.** **Tools > Options > LocalPilot > Chat position and appearance** has **Chat position**: beside Solution Explorer (as before), right or left of the editor in a pane of its own, at the bottom with Output and Error List, an editor tab, or a floating window. **Window > Move LocalPilot Chat To** (also in **Extensions > LocalPilot**) and the chat toolbar's new **Move Chat** button move an open chat and save the choice; **Reset Chat Position** puts it back beside Solution Explorer. Visual Studio still remembers where you drag the window.
+- **Visual Studio: chat appearance.** The same page sets **Density**, **Text size** (Visual Studio's 90%, 100% or 111% environment font size, also in LocalPilot Settings), **Motion** (System follows Windows' animation setting, Reduced shows a still progress bar), **Chat font** and **Code font**, **Message width** (full, readable or narrow, centred), the welcome **Suggestions**, **Tool steps** (collapsed, expanded or hidden), a **Compact message box**, the **Accent colour** for your messages and **Rounded corners**. Changes apply to the open chat at once, and colours stay your theme's.
+- **SSMS: the same position and appearance options.** **Tools > Options > LocalPilot > Chat position and appearance** and **Window > Move LocalPilot Chat To** dock the chat, tab it with Output, make it a document tab or float it (SSMS moves its window frame directly), with **Reset Chat Position**. Density, text size, fonts, message width, tool steps, the message box, accent and corners apply when you click OK.
+- **Shared appearance settings.** Density, text size and motion are now `appearance.density`, `appearance.textSize` and `appearance.motion` in `~/.localpilot/config.json` for Visual Studio and SSMS: the agent's `_localpilot/settings/get` returns them and `_localpilot/settings/set` accepts VS Code's values. Each editor saves what you changed there since the agent last started and takes what changed elsewhere, including VS Code's `localpilot.appearance.*` user settings.
+
+### Fixed
+- **Plan and Ask stay read-only.** `watch '…'`, `flock … -c '…'`, `strace`/`ltrace` with option values, `strace -o file` and `sh -ce '…'` could run a writing command in a read-only mode; their scripts are now checked like any other command. `bash --version` and `sh --help` are allowed again.
+- **Searching for SQL is not "destructive".** `grep 'DROP TABLE'` or `git log -S 'drop table'` was refused in Ask mode and asked for approval elsewhere; a `DROP` statement now counts only when a SQL client (psql, mysql, sqlite3, sqlcmd…) runs it. `sh -ce 'rm -rf /'` now always asks.
+- **Visual Studio: MCP servers with Windows paths.** A server added from Settings with a command like `node C:\tools\server.js` lost its backslashes and never started.
+- **Visual Studio: Apply names files outside the solution in full,** so a code block aimed at, say, `C:\Users\me\.ssh\config` cannot pass as a project file. Undo says it undid a file only when it did.
+- **SQL Server Management Studio: opening the chat no longer freezes SSMS** while it looks for Node.js.
+- **Browser tools:** `index.html` or `report.pdf` in the workspace opens the file, not `https://index.html`.
+
 ## 1.13.0 — 2026-12-02
 
 ### Added

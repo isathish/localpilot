@@ -34,6 +34,9 @@ public sealed class AcpClient : IAsyncDisposable
     /// <summary>A <c>session/update</c> notification, in arrival order.</summary>
     public event Action<SessionUpdate>? Update;
 
+    /// <summary>A LocalPilot chat event (<c>_localpilot/session/event</c>), in arrival order.</summary>
+    public event Action<ChatEvent>? ChatEvent;
+
     /// <summary>The agent's output ended.</summary>
     public event Action<Exception?>? Disconnected;
 
@@ -56,6 +59,8 @@ public sealed class AcpClient : IAsyncDisposable
             {
                 ["fs"] = new JsonObject { ["readTextFile"] = true, ["writeTextFile"] = true },
                 ["terminal"] = false,
+                // LocalPilot's chat events (context meter, usage, workers…): only sent to clients that ask.
+                ["_meta"] = new JsonObject { ["localpilot"] = new JsonObject { ["events"] = true } },
             },
             ["clientInfo"] = new JsonObject { ["name"] = "localpilot-visualstudio", ["title"] = "LocalPilot for Visual Studio", ["version"] = clientVersion },
         }, cancellationToken).ConfigureAwait(false);
@@ -134,11 +139,63 @@ public sealed class AcpClient : IAsyncDisposable
     public Task DeleteSessionAsync(string sessionId, string cwd, CancellationToken cancellationToken = default) =>
         this.rpc.RequestAsync(AcpMethods.SessionDelete, new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd }, cancellationToken);
 
+    /// <summary><c>_localpilot/session/steer</c>: a message for the running prompt; null when no prompt runs (send it normally).</summary>
+    public async Task<string?> SteerAsync(string sessionId, string text, IReadOnlyList<string>? images = null, CancellationToken cancellationToken = default)
+    {
+        var p = new JsonObject { ["sessionId"] = sessionId, ["text"] = text };
+        if (images is { Count: > 0 })
+        {
+            p["images"] = new JsonArray(images.Select(i => (JsonNode)JsonValue.Create(i)!).ToArray());
+        }
+
+        var r = await this.rpc.RequestAsync(AcpMethods.SessionSteer, p, cancellationToken).ConfigureAwait(false);
+        return Json.Bool(r?["queued"]) == true ? Json.Str(r?["id"]) : null;
+    }
+
+    /// <summary><c>_localpilot/session/unsteer</c>: withdraws a steering message the loop has not read; false when it was read.</summary>
+    public async Task<bool> UnsteerAsync(string sessionId, string id, CancellationToken cancellationToken = default) =>
+        Json.Bool((await this.rpc.RequestAsync(AcpMethods.SessionUnsteer, new JsonObject { ["sessionId"] = sessionId, ["id"] = id }, cancellationToken).ConfigureAwait(false))?["removed"]) == true;
+
+    /// <summary><c>_localpilot/session/stopWorker</c>: stops one background worker of the running prompt.</summary>
+    public async Task<bool> StopWorkerAsync(string sessionId, string childId, CancellationToken cancellationToken = default) =>
+        Json.Bool((await this.rpc.RequestAsync(AcpMethods.SessionStopWorker, new JsonObject { ["sessionId"] = sessionId, ["childId"] = childId }, cancellationToken).ConfigureAwait(false))?["stopped"]) == true;
+
+    /// <summary><c>_localpilot/session/turns</c>: the chat's turns and their checkpoints, oldest first.</summary>
+    public async Task<IReadOnlyList<ChatTurn>> TurnsAsync(string sessionId, CancellationToken cancellationToken = default) =>
+        Json.Items((await this.rpc.RequestAsync(AcpMethods.SessionTurns, new JsonObject { ["sessionId"] = sessionId }, cancellationToken).ConfigureAwait(false))?["turns"]).Select(ChatTurn.Parse).Where(t => t.Index >= 0).ToList();
+
+    /// <summary><c>_localpilot/session/rewind</c>: restores the chat (<c>task</c>), the files (<c>workspace</c>) or <c>both</c> to before a turn.</summary>
+    public async Task<RewindResult> RewindAsync(string sessionId, string cwd, int index, string type, CancellationToken cancellationToken = default) =>
+        RewindResult.Parse(await this.rpc.RequestAsync(AcpMethods.SessionRewind, new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd, ["index"] = index, ["type"] = type }, cancellationToken).ConfigureAwait(false));
+
+    /// <summary><c>_localpilot/session/pin</c>: marks a saved chat as a favourite (pinned chats list first).</summary>
+    public Task PinAsync(string sessionId, string cwd, bool pinned, CancellationToken cancellationToken = default) =>
+        this.rpc.RequestAsync(AcpMethods.SessionPin, new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd, ["pinned"] = pinned }, cancellationToken);
+
+    /// <summary><c>_localpilot/session/export</c>: the chat as Markdown, with its title.</summary>
+    public async Task<(string Title, string Markdown)> ExportAsync(string sessionId, string cwd, CancellationToken cancellationToken = default)
+    {
+        var r = await this.rpc.RequestAsync(AcpMethods.SessionExport, new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd }, cancellationToken).ConfigureAwait(false);
+        return (Json.Str(r?["title"]) ?? "Chat", Json.Str(r?["markdown"]) ?? string.Empty);
+    }
+
+    /// <summary><c>_localpilot/session/search</c>: chats whose title or messages contain <paramref name="query"/>.</summary>
+    public async Task<IReadOnlyList<ChatSearchHit>> SearchAsync(string cwd, string query, CancellationToken cancellationToken = default) =>
+        Json.Items((await this.rpc.RequestAsync(AcpMethods.SessionSearch, new JsonObject { ["cwd"] = cwd, ["query"] = query }, cancellationToken).ConfigureAwait(false))?["sessions"]).Select(ChatSearchHit.Parse).Where(h => h.SessionId.Length > 0).ToList();
+
+    /// <summary><c>_localpilot/mentions/search</c>: the <c>@</c> menu for what is typed after <c>@</c>.</summary>
+    public async Task<IReadOnlyList<MentionItem>> MentionsAsync(string cwd, string query, CancellationToken cancellationToken = default) =>
+        Json.Items((await this.rpc.RequestAsync(AcpMethods.MentionsSearch, new JsonObject { ["cwd"] = cwd, ["query"] = query }, cancellationToken).ConfigureAwait(false))?["items"]).Select(MentionItem.Parse).Where(m => m.Ref.Length > 0).ToList();
+
     private void OnNotification(string method, JsonNode? parameters)
     {
         if (method == AcpMethods.SessionUpdate)
         {
             this.Update?.Invoke(SessionUpdate.Parse(parameters));
+        }
+        else if (method == AcpMethods.SessionEvent)
+        {
+            this.ChatEvent?.Invoke(Protocol.ChatEvent.Parse(parameters));
         }
     }
 

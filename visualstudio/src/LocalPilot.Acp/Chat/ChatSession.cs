@@ -27,6 +27,9 @@ public sealed class UserItem : ChatItem
 
     /// <summary>The turn this prompt started (0 for replayed and streamed user rows).</summary>
     public int Turn { get; internal set; }
+
+    /// <summary>Sent while the agent worked (a steering message it read at its next step).</summary>
+    public bool IsSteer { get; internal set; }
 }
 
 /// <summary>Streamed answer text (markdown).</summary>
@@ -67,6 +70,12 @@ public sealed class ToolCallItem : ChatItem
     public string? Output { get; internal set; }
 
     public IReadOnlyList<string> Locations { get; internal set; } = Array.Empty<string>();
+
+    /// <summary>The command line of a <c>run_command</c> call (from its input), for Re-run; null for other tools.</summary>
+    public string? Command { get; internal set; }
+
+    /// <summary>Exit code, duration and a test run's counts, once the call finished (LocalPilot's <c>_meta</c>).</summary>
+    public ToolDetails? Details { get; internal set; }
 }
 
 public enum PermissionState
@@ -103,9 +112,12 @@ public sealed class NoticeItem : ChatItem
         this.IsError = isError;
     }
 
-    public string Text { get; }
+    public string Text { get; internal set; }
 
-    public bool IsError { get; }
+    public bool IsError { get; internal set; }
+
+    /// <summary>A row updated in place by later events with the same key (a self-healing card); null for one-off notes.</summary>
+    public string? Key { get; init; }
 
     /// <summary>Retry (re-sending the last prompt) fits this row: the turn failed, not some other action.</summary>
     public bool CanRetry { get; init; }
@@ -116,7 +128,7 @@ public sealed class NoticeItem : ChatItem
 /// notifications, the plan, the mode and model, whether a turn runs, and open permission requests. Pure state: no I/O,
 /// no UI. Thread-safe; events are raised in order under a lock, so handlers must only queue work.
 /// </summary>
-public sealed class ChatSession
+public sealed partial class ChatSession
 {
     private readonly object gate = new();
     private readonly List<ChatItem> items = new();
@@ -198,6 +210,7 @@ public sealed class ChatSession
             this.items.Clear();
             this.calls.Clear();
             this.plan = Array.Empty<PlanEntry>();
+            this.ResetExtrasLocked();
             this.SessionId = state.SessionId;
             this.Modes = state.Modes;
             this.Models = state.Models;
@@ -239,6 +252,7 @@ public sealed class ChatSession
 
             var item = new UserItem(text) { Turn = ++this.turn };
             this.AddLocked(item);
+            this.BeginTurnExtrasLocked();
             this.IsBusy = true;
             this.StateChanged?.Invoke();
             return item;
@@ -560,6 +574,16 @@ public sealed class ChatSession
         if (info.Locations.Count > 0)
         {
             call.Locations = info.Locations;
+        }
+
+        if (info.Details is not null)
+        {
+            call.Details = info.Details;
+        }
+
+        if (info.RawInput?["command"] is System.Text.Json.Nodes.JsonValue cmd && cmd.TryGetValue(out string? line) && !string.IsNullOrWhiteSpace(line))
+        {
+            call.Command = line;
         }
     }
 }
