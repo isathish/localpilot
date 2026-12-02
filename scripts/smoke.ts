@@ -87,7 +87,7 @@ import { chatUxSmoke } from './smokeChatUx';
 import { providersSmoke } from './smokeProviders';
 import { orgPolicySmoke } from './smokeOrgPolicy';
 import { cliParity } from './smokeCliParity';
-import { editorIntegration } from './smokeEditorIntegration';
+import { acpEditorSmoke, editorIntegration } from './smokeEditorIntegration';
 import { commandRuns } from './smokeCommandRun';
 import { mentions } from './smokeMentions';
 import { workspaceRoots } from './smokeWorkspaceRoots';
@@ -2707,6 +2707,7 @@ async function healingSmokes() {
   await orgPolicySmoke(check);
   cliParity(check);
   editorIntegration(check);
+  await acpEditorSmoke(check);
   await commandRuns(check);
   await mentions(check);
   await workspaceRoots(check);

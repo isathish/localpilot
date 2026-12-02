@@ -92,6 +92,7 @@ import { teamPrompt } from '../agent/teamBrief';
 import { sessionSlash } from './slash/sessions';
 import { infoSlash } from './slash/info';
 import { manageMethods } from './acpManage';
+import { editorMethods } from './acpEditor';
 import { ModelManager } from '../providers/modelManager';
 import { createCompleter } from './completer';
 import { exitSummary, gitState, nextMode, statusLineText } from './statusLine';
@@ -2173,17 +2174,21 @@ async function cmdAcp(args: Args): Promise<number> {
     },
     commands: async () => acpCommands(core),
     // Settings and management for editors with a settings page (Visual Studio): the CLI's own commands, as JSON.
-    extensions: manageMethods({
-      version: VERSION,
-      providers: core.providers,
-      telemetry: core.telemetry,
-      memory: core.memory,
-      workspace: core.workspace,
-      models: new ModelManager(core.providers, core.log),
-      skills: core.skills,
-      cwd: () => args.cwd,
-      mcp: () => ({ pluginServers: pluginSource(core.plugins).mcpServers() }),
-    }),
+    // Editor features (complete, edit, commit message) for editors that cannot run VS Code's providers: acpEditor.ts.
+    extensions: {
+      ...manageMethods({
+        version: VERSION,
+        providers: core.providers,
+        telemetry: core.telemetry,
+        memory: core.memory,
+        workspace: core.workspace,
+        models: new ModelManager(core.providers, core.log),
+        skills: core.skills,
+        cwd: () => args.cwd,
+        mcp: () => ({ pluginServers: pluginSource(core.plugins).mcpServers() }),
+      }),
+      ...editorMethods({ providers: core.providers, workspace: core.workspace, cwd: () => args.cwd }),
+    },
     slash: (r) => acpSlash(core, r, storeFor, async (title, detail) => !!server && (await server.approve(r.session.id, title, detail, 'terminal')) === true),
     listSessions: async (cwd) => (await storeFor(cwd)).list().map((x) => ({ sessionId: x.id, title: x.title, updatedAt: x.updatedAt, messageCount: x.messageCount, ...(x.pinned ? { pinned: true } : {}) })),
     renameSession: async (id, cwd, title) => {
