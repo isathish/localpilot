@@ -18,6 +18,16 @@ on:
 permissions:
   contents: read
 
+# One publish at a time (also against itself re-run for the same tag).
+concurrency:
+  group: marketplace-publish
+  cancel-in-progress: false
+
+env:
+  # Same pinned publishing CLIs as release.yml.
+  VSCE: '@vscode/vsce@4.1.1'
+  OVSX: 'ovsx@1.4.0'
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -38,9 +48,12 @@ jobs:
 
       - name: Resolve release and download VSIX
         id: rel
+        env:
+          # Through the environment, never spliced into the script: the input is free text.
+          TAG: ${{ github.event.inputs.tag }}
         run: |
-          TAG="${{ github.event.inputs.tag }}"
           if [ -z "$TAG" ]; then TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName); fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::Tag must look like v1.2.3"; exit 1; fi
           VERSION="${TAG#v}"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "localpilot-$VERSION.vsix" --pattern SHA256SUMS.txt
           sha256sum -c --ignore-missing SHA256SUMS.txt
@@ -61,12 +74,16 @@ jobs:
         if: (github.event.inputs.target == 'marketplace' || github.event.inputs.target == 'both')
         run: |
           if [ -z "$VSCE_PAT" ]; then echo "::error::VSCE_PAT secret is not set. Create a PAT with 'Marketplace > Manage' scope at https://dev.azure.com and add it under Settings > Secrets > Actions."; exit 1; fi
-          npx @vscode/vsce publish --packagePath "${{ steps.rel.outputs.file }}"
+          # --skip-duplicate: publishing a version that is already there (a retry) succeeds without changing it.
+          npx --yes "$VSCE" publish --no-dependencies --skip-duplicate --packagePath "${{ steps.rel.outputs.file }}"
           echo "::notice::Published ${{ steps.rel.outputs.tag }} to https://marketplace.visualstudio.com/items?itemName=localpilot.localpilot-agent"
 
       - name: Publish to Open VSX
         if: (github.event.inputs.target == 'openvsx' || github.event.inputs.target == 'both')
         run: |
           if [ -z "$OVSX_PAT" ]; then echo "::warning::OVSX_PAT secret is not set; skipping Open VSX."; exit 0; fi
-          npx ovsx publish "${{ steps.rel.outputs.file }}" -p "$OVSX_PAT"
+          # The token comes from OVSX_PAT (never the command line); the namespace is created on the first publish.
+          PUB=$(node -p "require('./package.json').publisher")
+          npx --yes "$OVSX" verify-pat "$PUB" >/dev/null 2>&1 || npx --yes "$OVSX" create-namespace "$PUB" || true
+          npx --yes "$OVSX" publish "${{ steps.rel.outputs.file }}" --skip-duplicate
           echo "::notice::Published ${{ steps.rel.outputs.tag }} to https://open-vsx.org/extension/localpilot/localpilot-agent"

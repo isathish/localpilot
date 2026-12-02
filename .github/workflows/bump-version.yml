@@ -62,7 +62,12 @@ jobs:
           HEAD_SHA=$(git rev-parse HEAD)
           # A minute of slack for clock skew between the runner and GitHub.
           SINCE=$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)
-          gh workflow run release.yml --ref main
+          # The dispatch API sometimes answers HTTP 500; without a retry the release commit stays on main unreleased.
+          for i in 1 2 3 4 5; do
+            gh workflow run release.yml --ref main && break
+            if [ "$i" = 5 ]; then echo "::error::Could not start the Release workflow; run it from the Actions tab to release v${version}."; exit 1; fi
+            sleep $((i * 10))
+          done
           # Link only the run this dispatch started: a workflow_dispatch run on the release commit, created after it
           # (a push-triggered run or another dispatch must not be mistaken for it).
           RUN=""

@@ -66,7 +66,7 @@ jobs:
         run: npm test
       - name: Package VSIX
         if: runner.os == 'Linux'
-        run: npx @vscode/vsce package --no-dependencies --readme-path MARKETPLACE.md --out localpilot.vsix
+        run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies --readme-path MARKETPLACE.md --out localpilot.vsix
       - name: Upload VSIX artifact
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -103,24 +103,8 @@ jobs:
         run: dotnet build visualstudio/src/LocalPilot.VisualStudio -c Release
       - name: Check the VSIX
         shell: pwsh
-        run: |
-          $vsix = Get-ChildItem visualstudio/src/LocalPilot.VisualStudio/bin/Release -Recurse -Filter *.vsix | Select-Object -First 1
-          if (-not $vsix) { Write-Error "No .vsix was produced"; exit 1 }
-          $want = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [System.IO.Compression.ZipFile]::OpenRead($vsix.FullName)
-          try {
-            $names = $zip.Entries | ForEach-Object { $_.FullName }
-            $manifest = New-Object System.IO.StreamReader(($zip.Entries | Where-Object FullName -eq 'extension.vsixmanifest').Open())
-            $xml = [xml]$manifest.ReadToEnd(); $manifest.Dispose()
-          } finally { $zip.Dispose() }
-          $version = $xml.PackageManifest.Metadata.Identity.Version
-          if (-not $version.StartsWith($want)) { Write-Error "VSIX carries $version, expected $want"; exit 1 }
-          foreach ($f in 'cli/dist/cli.js', 'cli/dist/sqljs/sql-wasm.wasm', 'cli/skills/', 'LocalPilot.VisualStudio.dll', 'LocalPilot.Acp.dll', 'Images/logo.png', 'LICENSE.txt') {
-            if (-not ($names | Where-Object { $_.Replace('\', '/').StartsWith($f) })) { Write-Error "$f is missing from the VSIX"; exit 1 }
-          }
-          Copy-Item $vsix.FullName localpilot-visualstudio.vsix
-          "VSIX $version, $([math]::Round($vsix.Length / 1MB, 1)) MB, $($names.Count) files"
+        # Version and contents (the CLI and its runtime files, licences, overview, images): visualstudio/build/check-vsix.ps1.
+        run: ./visualstudio/build/check-vsix.ps1 -Out localpilot-visualstudio.vsix
       - name: Install the VSIX into the runner's Visual Studio
         # What a user's "double-click the .vsix" does: Visual Studio 2026's own installer validates the manifest, the
         # supported products and versions and the payload, and selects the extension as a component to install.
