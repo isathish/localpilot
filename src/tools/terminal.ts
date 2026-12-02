@@ -58,7 +58,7 @@ export const runCommandTool: Tool = {
     const root = ctx.workspaceRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
     // Models often pass the workspace root itself (absolute) as cwd; joining that onto root gave a nonexistent path.
     let cwd = typeof args.cwd === 'string' && args.cwd.trim() ? path.resolve(root, args.cwd.trim()) : root;
-    if (ctx.workspaceRoot && cwd !== root) {
+    if ((ctx.workspaceRoot || vscode.workspace.workspaceFolders?.length) && cwd !== root) {
       // Isolated worktree: the real checkout maps onto the copy; either way never run outside the workspace.
       try {
         cwd = resolveWorkspacePath(cwd, ctx).fsPath;

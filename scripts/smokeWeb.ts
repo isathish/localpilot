@@ -61,6 +61,8 @@ export async function webTools(check: Check): Promise<void> {
     const started = Date.now();
     const big = await fetchReadable(`${base}/endless`, 1000);
     check('web_fetch: a huge body is read only up to the byte cap, then cut', !big.error && big.text.length < 1200 && /truncated/.test(big.text) && endlessSent < 64 * 1024 * 1024 && Date.now() - started < 15_000, { len: big.text.length, sent: endlessSent, cap: fetchByteCap(1000) });
+    const bogus = await fetchReadable(`${base}/endless`, Number('lots'));
+    check('web_fetch: a non-numeric max_chars falls back to the default instead of lifting the byte cap', !bogus.error && bogus.text.length < 20_200 && /truncated/.test(bogus.text) && fetchByteCap(NaN) === fetchByteCap(20_000), { len: bogus.text.length });
     const limited = await duckduckgo('x', 5, signal, `${base}/limited`).then(() => '', (e: Error) => e.message);
     check('web_search: DuckDuckGo rate limiting is an error naming the HTTP status, not "no results"', /HTTP 429 \(rate limited or blocked\)/.test(limited), limited);
     const bot = await duckduckgo('x', 5, signal, `${base}/bot`).then(() => '', (e: Error) => e.message);
