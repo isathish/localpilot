@@ -152,8 +152,12 @@ public sealed class ChatPaneViewModel : Observable, IDisposable
         {
             this.RunOnUi(async () =>
             {
-                await this.host.StartAsync().ConfigureAwait(true);
-                await this.ApplyDefaultModeAsync().ConfigureAwait(true);
+                // The options page is created here, on the UI thread; the start itself runs in the background: finding
+                // Node.js runs `node --version` (up to 10 s per candidate) and starting the agent must not freeze SSMS.
+                _ = this.services.Options;
+                await TaskScheduler.Default;
+                await this.host.StartAsync().ConfigureAwait(false);
+                await this.ApplyDefaultModeAsync().ConfigureAwait(false);
             });
         }
     }

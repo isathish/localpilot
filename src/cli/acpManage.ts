@@ -493,7 +493,11 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
   return methods;
 }
 
-/** Pure: a command line as an argv (double and single quotes group, backslash escapes). */
+/**
+ * Pure: a command line as an argv (double and single quotes group). A backslash escapes only a quote or a space
+ * (`a\ b`, `\"`): anywhere else it is a Windows path separator (`C:\tools\server.js`, `\\host\share`), which the
+ * Visual Studio settings page sends as typed.
+ */
 export function splitCommandLine(line: string): string[] {
   const out: string[] = [];
   let cur = '';
@@ -501,7 +505,7 @@ export function splitCommandLine(line: string): string[] {
   let any = false;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
-    if (c === '\\' && i + 1 < line.length && quote !== "'") {
+    if (c === '\\' && i + 1 < line.length && quote !== "'" && /["'\s]/.test(line[i + 1])) {
       cur += line[++i];
       any = true;
     } else if (quote) {

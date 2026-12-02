@@ -1,4 +1,5 @@
 import * as cp from 'child_process';
+import { existsSync } from 'fs';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -229,7 +230,9 @@ const VIEWABLE_FILE = /\.(html?|xhtml|svg|pdf|png|jpe?g|gif|webp|txt|json|md)$/i
 export function toolUrl(raw: unknown, ctx: ToolContext, open = false): string {
   const text = String(raw ?? '').trim();
   const root = ctx.workspaceRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  const bare = !!text && !/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^localhost(:\d+)?(\/|$)/i.test(text) && !/^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(text) && !/^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(text);
+  // A name that looks like a host (`index.html`, `report.pdf`) is still a file when the workspace has one by that name.
+  const isFile = !!text && !!root && !path.isAbsolute(text) && !/^[a-z][a-z0-9+.-]*:/i.test(text) && existsSync(path.join(root, text));
+  const bare = isFile || (!!text && !/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^localhost(:\d+)?(\/|$)/i.test(text) && !/^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(text) && !/^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(text));
   const url = normalizeUrl(bare && root && !path.isAbsolute(text) ? path.join(root, text) : text);
   if (!url.startsWith('file:')) {
     return url;

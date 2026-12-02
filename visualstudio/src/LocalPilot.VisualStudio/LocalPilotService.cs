@@ -409,11 +409,16 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         }
 
         string text = plan.Text ?? code;
+        // The answer's path may be absolute or climb out of the folder (`../../x`): the question then names the whole
+        // path, so a file outside the working folder is never written under a familiar-looking name.
+        string rootPrefix = root is null ? string.Empty : Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        bool inside = root is not null && Path.GetFullPath(full).StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase);
+        string target = inside ? name : $"{Path.GetFullPath(full)} (outside {root ?? "the working folder"})";
         string question = plan.Kind switch
         {
-            "create" => $"Create {name} from this code block?",
-            "merge" => $"Replace lines {plan.From + 1}-{plan.To + 1} of {name} with this code block?",
-            _ => $"Replace the contents of {name} with this code block?",
+            "create" => $"Create {target} from this code block?",
+            "merge" => $"Replace lines {plan.From + 1}-{plan.To + 1} of {target} with this code block?",
+            _ => $"Replace the contents of {target} with this code block?",
         };
         if (current is not null)
         {
@@ -589,8 +594,11 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
         try
         {
-            await this.host.Files.RevertAsync(path, cancellationToken);
-            this.host.Chat.AddNotice($"Undid LocalPilot's changes to {Path.GetFileName(path)}.");
+            // False: the file already left the review list (kept, or undone by an earlier click), so nothing was written.
+            if (await this.host.Files.RevertAsync(path, cancellationToken))
+            {
+                this.host.Chat.AddNotice($"Undid LocalPilot's changes to {Path.GetFileName(path)}.");
+            }
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
