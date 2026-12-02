@@ -209,7 +209,7 @@ export function isAzureUrl(url: string): boolean {
 
 /** Model ids cloud APIs list next to their chat models (embeddings, speech, images, moderation…) that cannot chat. */
 export function isNonChatModel(id: string): boolean {
-  return /embed|rerank|whisper|tts|transcribe|dall-e|image|imagen|veo|moderation|audio|realtime|davinci|babbage|guard|aqa|computer-use|search-preview|sora|-ocr/i.test(id);
+  return /embed|rerank|whisper|tts|transcribe|dall-e|image|imagen|veo|moderation|audio|realtime|davinci|babbage|guard|aqa|computer-use|search-preview|sora|-ocr|(^|[-/])live([-.]|$)/i.test(id);
 }
 
 /**

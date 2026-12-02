@@ -41,7 +41,7 @@ interface AnthropicEvent {
 }
 
 /** HTTP status equivalent of an error event sent inside the stream, so it is retried like the same error sent as a response. */
-const STREAM_ERROR_STATUS: Record<string, number> = { overloaded_error: 529, api_error: 500, rate_limit_error: 429, request_too_large: 413, authentication_error: 401, permission_error: 403, billing_error: 402, invalid_request_error: 400 };
+const STREAM_ERROR_STATUS: Record<string, number> = { overloaded_error: 529, api_error: 500, rate_limit_error: 429, request_too_large: 413, authentication_error: 401, permission_error: 403, billing_error: 402, invalid_request_error: 400, not_found_error: 404, timeout_error: 504 };
 
 /**
  * How a Claude model takes the `thinking` option:
@@ -173,6 +173,10 @@ export class AnthropicProvider implements LLMProvider {
     let wroteText = false;
     let limits: RateLimitInfo | undefined;
     for await (const ev of this.stream(body, messages, opts.signal, (h) => (limits = parseRateLimit(h)))) {
+      // An error a proxy sent in another shape (`event: error` without Anthropic's envelope).
+      if (ev.error && ev.type !== 'error') {
+        ev.type = 'error';
+      }
       switch (ev.type) {
         case 'error':
           throw new HttpError(STREAM_ERROR_STATUS[ev.error?.type ?? ''] ?? 500, JSON.stringify(ev.error ?? { message: 'provider error' }), `${this.baseUrl}/messages`);
@@ -329,8 +333,13 @@ export class AnthropicProvider implements LLMProvider {
         }
         continue;
       }
-      for (let r = first; !r.done; r = await it.next()) {
-        yield r.value;
+      try {
+        for (let r = first; !r.done; r = await it.next()) {
+          yield r.value;
+        }
+      } finally {
+        // Stopped early by the consumer: close the response so the server stops generating.
+        await it.return?.(undefined);
       }
       return;
     }
@@ -338,7 +347,21 @@ export class AnthropicProvider implements LLMProvider {
 
   /** Adjusts the request for a rejected option; false when the error is not one LocalPilot can work around. */
   private recover(error: string, body: Record<string, unknown>, messages: Turn[]): boolean {
-    const thinking = body.thinking as { type?: string; display?: string } | undefined;
+    const thinking = body.thinking as { type?: string; display?: string; budget_tokens?: number } | undefined;
+    // "max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for …" (a model that was not
+    // listed, such as Claude on Azure): ask for what it allows, and remember it for the model.
+    const cap = Number(/max_tokens:\s*\d+\s*>\s*(\d+)/.exec(error)?.[1]);
+    if (Number.isInteger(cap) && cap > 0 && Number(body.max_tokens) > cap) {
+      body.max_tokens = cap;
+      this.maxOutputOf.set(String(body.model), cap);
+      if (thinking?.budget_tokens && thinking.budget_tokens >= cap) {
+        thinking.budget_tokens = Math.max(1024, cap - ANSWER_ROOM);
+        if (thinking.budget_tokens >= cap) {
+          delete body.thinking;
+        }
+      }
+      return true;
+    }
     if (thinking?.display && /display/.test(error)) {
       this.unsupported.add('display');
       body.thinking = { type: thinking.type };

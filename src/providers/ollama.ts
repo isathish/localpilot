@@ -180,15 +180,31 @@ export class OllamaProvider implements LLMProvider {
       body.keep_alive = opts.keepAlive;
     }
     withExtraBody(body, this.cfg.extraBody);
-    try {
-      yield* this.streamChat(body, opts.signal);
-    } catch (e) {
-      if (!('think' in body) || !/does not support thinking/i.test(e instanceof Error ? e.message : String(e))) {
-        throw e;
+    // A model that cannot think, or call tools, says so before streaming anything: the option is dropped and the
+    // request sent again (without tools the agent switches to the text tool protocol).
+    for (let attempt = 0; ; attempt++) {
+      let started = false;
+      try {
+        for await (const ev of this.streamChat(body, opts.signal)) {
+          started = true;
+          yield ev;
+        }
+        return;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (started || attempt >= 2 || opts.signal?.aborted) {
+          throw e;
+        }
+        if ('think' in body && /does not support thinking/i.test(msg)) {
+          this.noThink.add(opts.model);
+          delete body.think;
+        } else if (body.tools && /does not support tools/i.test(msg)) {
+          delete body.tools;
+          yield { type: 'tools_unsupported', reason: msg.replace(/^HTTP \d+ from \S+:\s*/, '').replace(/\s+/g, ' ').slice(0, 200) };
+        } else {
+          throw e;
+        }
       }
-      this.noThink.add(opts.model);
-      delete body.think;
-      yield* this.streamChat(body, opts.signal);
     }
   }
 
