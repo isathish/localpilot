@@ -55,4 +55,28 @@ internal static class LocalPilotSettings
     {
         Description = "%LocalPilot.Settings.ShowOnStartup.Description%",
     };
+
+    [VisualStudioContribution]
+    internal static Setting.Boolean HighlightChanges { get; } = new("highlightChanges", "%LocalPilot.Settings.HighlightChanges%", Category, defaultValue: true)
+    {
+        Description = "%LocalPilot.Settings.HighlightChanges.Description%",
+    };
+
+    [VisualStudioContribution]
+    internal static Setting.Boolean ShowReviewBar { get; } = new("showReviewBar", "%LocalPilot.Settings.ShowReviewBar%", Category, defaultValue: true)
+    {
+        Description = "%LocalPilot.Settings.ShowReviewBar.Description%",
+    };
+
+    [VisualStudioContribution]
+    internal static Setting.Boolean ShowCodeLens { get; } = new("showCodeLens", "%LocalPilot.Settings.ShowCodeLens%", Category, defaultValue: true)
+    {
+        Description = "%LocalPilot.Settings.ShowCodeLens.Description%",
+    };
+
+    [VisualStudioContribution]
+    internal static Setting.Boolean PreviewEdits { get; } = new("previewEdits", "%LocalPilot.Settings.PreviewEdits%", Category, defaultValue: true)
+    {
+        Description = "%LocalPilot.Settings.PreviewEdits.Description%",
+    };
 }

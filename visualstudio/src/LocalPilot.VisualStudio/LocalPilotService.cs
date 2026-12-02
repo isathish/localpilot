@@ -23,7 +23,7 @@ namespace LocalPilot.VisualStudio;
 /// carries out what the tool window and the commands ask for (send, stop, new chat, saved chats, restart, approvals,
 /// review, code-block actions, settings).
 /// </summary>
-internal sealed class LocalPilotService : System.IAsyncDisposable
+internal sealed partial class LocalPilotService : System.IAsyncDisposable
 {
     public const string DocsUrl = "https://isathish.github.io/localpilot/docs/visual-studio/";
     public const string SettingsDocsUrl = "https://isathish.github.io/localpilot/docs/terminal-and-cli/#settings";

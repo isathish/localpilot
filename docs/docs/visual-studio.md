@@ -105,6 +105,13 @@ The agent reads and writes files through Visual Studio, not behind its back:
 - **Undo**: put the file back the way it was before the agent changed it (through the editor, so <kbd>Ctrl+Z</kbd> brings the change back); a file the agent created is deleted.
 - **Keep all** / **Undo all** for every file at once (Undo all asks first).
 
+In the editor, a file that is still in Changes to review shows what changed:
+
+- The lines the agent added or changed are highlighted until you keep or undo the change. The color is **Highlighted Written Reference** in Tools > Options > Environment > Fonts and Colors.
+- The editor's bottom bar, next to the line and column, says how many lines changed, with **Diff**, **Keep** and **Undo**.
+
+Both can be turned off in Tools > Options > LocalPilot.
+
 Commands the agent runs (`dotnet build`, `dotnet test`, `npm test`…) run in the solution folder on your machine, after your approval.
 
 ## Context menu commands
@@ -114,11 +121,30 @@ Right-click in the editor and open **LocalPilot**, or right-click a file in Solu
 | Command | Where | What it does |
 |---|---|---|
 | **Ask LocalPilot** | editor | Attaches the selected lines (or the whole file when nothing is selected) to the chat box and focuses it; type your question and send. |
-| **Add Selection to Chat** | editor | The same, but focus stays in the editor so you can collect several pieces. |
+| **Add Selection to Chat** (<kbd>Ctrl+\</kbd>, <kbd>Ctrl+'</kbd>) | editor | The same, but focus stays in the editor so you can collect several pieces. |
+| **Complete Here** (<kbd>Ctrl+\</kbd>, <kbd>Ctrl+Enter</kbd>) | editor | The completion model writes what comes next at the cursor (the same request as VS Code's gray-text completions) and it is inserted as one edit: <kbd>Ctrl+Z</kbd> takes it out. Mid-line it adds one line and stops before the text after the cursor. |
+| **Edit with LocalPilot...** (<kbd>Ctrl+\</kbd>, <kbd>Ctrl+I</kbd>) | editor | Describe a change ("add error handling", "convert to async/await"). LocalPilot rewrites the selected lines, or 15 lines on each side of the cursor, opens the change in the diff viewer and asks before applying it. The edit goes through the editor and joins Changes to review, so **Undo** puts the file back. |
+| **Explain Selection**, **Fix Selection**, **Refactor Selection**, **Generate Tests**, **Generate Docs** | editor | Sends the selected code (or the file) to the chat with VS Code's prompt for the task. Explain changes nothing; the others edit files, so a chat in Ask or Plan mode switches to Agent mode first. |
 | **Explain with LocalPilot** | editor, Solution Explorer | Asks the agent to explain the file and how it fits into the project, without changing anything. |
 | **Fix Errors with LocalPilot** | editor, Solution Explorer | Asks the agent to fix the file's errors and warnings. Extensions cannot read the Error List, so the agent builds or type-checks the project to see them, fixes them and builds again to confirm. |
 | **Add File to LocalPilot Chat** | Solution Explorer | Adds the file to the chat box. |
 | **LocalPilot Chat** | editor | Opens the chat. |
+
+The shortcuts are scoped to the text editor; change them in Tools > Options > Environment > Keyboard (search for `LocalPilot`).
+
+**CodeLens.** In languages whose CodeLens lists methods (C#, Visual Basic), a **LocalPilot** CodeLens sits above each method and constructor. Click it for **Explain**, **Fix**, **Edit...**, **Generate tests**, **Generate docs** and **Add to chat** on that method. CodeLens must be on (Tools > Options > Text Editor > All Languages > CodeLens).
+
+**Generate Commit Message with LocalPilot** (<kbd>Ctrl+\</kbd>, <kbd>Ctrl+G</kbd>, in the Extensions and Tools menus) writes a commit message for the solution's repository, in one model call: for the staged changes, or for all changes when nothing is staged, following the commit rules in your project's instruction files (Conventional Commits otherwise). Git Changes has no API for extensions, so the message is copied to the clipboard and shown: paste it into the commit box.
+
+What Visual Studio does not let an out-of-process extension do, and what LocalPilot does instead:
+
+| VS Code | Visual Studio |
+|---|---|
+| Gray-text completions as you type | **Complete Here** on a shortcut. Visual Studio's inline suggestions have no API for extensions. |
+| Light-bulb actions (<kbd>Ctrl+.</kbd>) | The **LocalPilot** CodeLens and the editor's **LocalPilot** menu. There is no light-bulb API for out-of-process extensions. |
+| Inline chat box in the editor | **Edit with LocalPilot...** asks in a dialog and shows the result in the diff viewer. |
+| Fix a problem from the Problems panel | **Fix Errors with LocalPilot**: extensions cannot read the Error List, so the agent builds to see the errors. |
+| Commit message in the Source Control box | **Generate Commit Message** copies it for Git Changes. |
 
 ## Settings
 
@@ -146,6 +172,12 @@ Right-click in the editor and open **LocalPilot**, or right-click a file in Solu
 | **Default mode** | Agent | The mode a new chat starts in. |
 | **Show the chat when Visual Studio starts** | on | Open the chat next to Solution Explorer at startup, with or without a solution. |
 | **Open edited files in the editor** | on | Edits go through the editor (with Undo) by opening each file the agent changes. Off: files that are not open are written on disk. |
+| **Highlight the lines LocalPilot changed** | on | Highlight the added and changed lines of files still in Changes to review. |
+| **Show the review bar in edited files** | on | The line count with **Diff**, **Keep** and **Undo** in the editor's bottom bar. |
+| **Show the LocalPilot CodeLens** | on | The **LocalPilot** CodeLens above methods. |
+| **Preview Edit with LocalPilot in the diff viewer** | on | Open the proposed change in the diff viewer before **Edit with LocalPilot** asks to apply it. |
+
+Complete Here, Edit with LocalPilot and Generate Commit Message use the models of your LocalPilot settings: completions go to the completion model (`inlineCompletion.model`, else the smallest code model that fits your machine), the others to the default model. Because you run them yourself, one request at a time, Complete Here may use a cloud model when that is what routing picks; VS Code's gray text never does unless you choose one for it.
 
 Anything the page does not cover is in `%USERPROFILE%\.localpilot\config.json` (**Open settings file** in Advanced). The keys are listed in [Terminal & CLI](terminal-and-cli.md#settings). After a change that affects how the agent starts, press **Restart LocalPilot**.
 

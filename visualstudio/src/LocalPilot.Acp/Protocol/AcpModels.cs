@@ -23,6 +23,11 @@ public static class AcpMethods
     public const string SessionRename = "_localpilot/session/rename";
     public const string SessionDelete = "_localpilot/session/delete";
     public const string CodePlan = "_localpilot/code/plan";
+
+    /// <summary>Editor features the CLI serves for editors (src/cli/acpEditor.ts): see <see cref="Editor.EditorRequests"/>.</summary>
+    public const string Complete = "_localpilot/complete";
+    public const string Edit = "_localpilot/edit";
+    public const string CommitMessage = "_localpilot/commitMessage";
 }
 
 /// <summary>What the agent said about itself in <c>initialize</c>.</summary>

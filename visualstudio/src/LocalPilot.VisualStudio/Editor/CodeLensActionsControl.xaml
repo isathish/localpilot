@@ -1,0 +1,25 @@
+<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:styles="clr-namespace:Microsoft.VisualStudio.Shell;assembly=Microsoft.VisualStudio.Shell.15.0"
+              xmlns:colors="clr-namespace:Microsoft.VisualStudio.PlatformUI;assembly=Microsoft.VisualStudio.Shell.15.0">
+  <!-- The LocalPilot CodeLens popup: VS Code's light-bulb actions on the method the lens sits on (Editor/CodeLens.cs). -->
+  <StackPanel Margin="8" MinWidth="220"
+              TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}"
+              TextElement.FontFamily="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontFamilyKey}}"
+              TextElement.FontSize="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontSizeKey}}">
+    <StackPanel.Resources>
+      <Style TargetType="Button" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ButtonStyleKey}}">
+        <Setter Property="Margin" Value="0,2" />
+        <Setter Property="Padding" Value="8,3" />
+        <Setter Property="HorizontalContentAlignment" Value="Left" />
+      </Style>
+    </StackPanel.Resources>
+    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,0,6" />
+    <Button Command="{Binding ExplainCommand}" ToolTip="Explain what this code does (Ask mode: nothing changes)" AutomationProperties.Name="Explain"><AccessText Text="_Explain" /></Button>
+    <Button Command="{Binding FixCommand}" ToolTip="Find and fix bugs in this code (Agent mode)" AutomationProperties.Name="Fix"><AccessText Text="_Fix" /></Button>
+    <Button Command="{Binding EditCommand}" ToolTip="Describe a change; LocalPilot rewrites this code and shows the diff first" AutomationProperties.Name="Edit with LocalPilot"><AccessText Text="E_dit..." /></Button>
+    <Button Command="{Binding TestsCommand}" ToolTip="Write unit tests for this code with the project's test framework" AutomationProperties.Name="Generate tests"><AccessText Text="Generate _tests" /></Button>
+    <Button Command="{Binding DocsCommand}" ToolTip="Add documentation comments to this code" AutomationProperties.Name="Generate docs"><AccessText Text="Generate d_ocs" /></Button>
+    <Button Command="{Binding AddToChatCommand}" ToolTip="Attach this code to the chat and type your own question" AutomationProperties.Name="Add to chat"><AccessText Text="_Add to chat" /></Button>
+  </StackPanel>
+</DataTemplate>
