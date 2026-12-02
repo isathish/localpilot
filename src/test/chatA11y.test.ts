@@ -412,6 +412,16 @@ suite('Chat: live regions, focus and labels that follow state', () => {
     assert.strictEqual((chat.match(/form\.onkeydown = \(ev\) => \{ if \(ev\.key === 'Escape'\) \{ ev\.preventDefault\(\); ev\.stopPropagation\(\); form\.remove\(\); b\.focus\(\); \} \};/g) || []).length, 2, 'Continue with guidance and the recovery card\'s Retry with guidance');
   });
 
+  test('Esc that closes a dialog or a confirm row does not also stop the run', () => {
+    const chat = read('media/chat.js');
+    const at = chat.indexOf("e.preventDefault(); post({ type: 'stop', sessionId: s.id }); srAnnounce('Stopping the agent');");
+    assert.ok(at > 0);
+    const handler = chat.slice(chat.lastIndexOf("  document.addEventListener('keydown', (e) => {", at), chat.indexOf('\n  });', at) + 6);
+    assert.match(handler, /e\.defaultPrevented/);
+    assert.match(handler, /\[role="dialog"\]/, 'the prompt library, trace and continuity pages close on Esc by themselves');
+    assert.ok(handler.trimEnd().endsWith('});'), 'bubble phase: handlers that answer Esc themselves run first');
+  });
+
   test('a same-session refresh mid-run keeps focus on the live turn\'s control', () => {
     const chat = read('media/chat.js');
     const render = cutChat('  function renderSession() {', '  /** Continue / Discard changes under a turn');

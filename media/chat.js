@@ -6565,11 +6565,14 @@
     if (e.key !== 'Escape' || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) { return; }
     if (ctxMode) { e.preventDefault(); hideCtxCard(); return; }
     if (menuState || els.approvals.children.length || e.target === els.input || (els.tabs.contains(e.target) && state.selected.size)) { return; }
-    if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"], .popover')) { return; }
+    // Esc in a dialog (prompt library, trace, continuity pages, the image viewer) closes that dialog only.
+    if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"], .popover, [role="dialog"]')) { return; }
     const lb = document.getElementById('lightbox'); if (lb && !lb.classList.contains('hidden')) { return; }
     const s = state.session; if (!s || !state.running.has(s.id)) { return; }
     e.preventDefault(); post({ type: 'stop', sessionId: s.id }); srAnnounce('Stopping the agent');
-  }, true);
+    // Bubble phase: a control that handles its own Esc (Reject all's confirm row, the context card, a sheet) has
+    // already called preventDefault or stopped it, so closing that never stops the run as well.
+  });
   // Collapsing a group (a finished thought, an explore group) must not leave a reader who was following the end behind.
   els.messages.addEventListener('toggle', (e) => { if (!e.target.open && stickToBottom) { requestAnimationFrame(() => scrollToBottom(false)); } }, true);
 
