@@ -340,11 +340,37 @@ jobs:
           $hash = (Get-FileHash "localpilot-visualstudio-$env:VERSION.vsix" -Algorithm SHA256).Hash.ToLower()
           # LF, not Out-File's CRLF: the publish job checks it with sha256sum, which would read the name with a trailing \r.
           [IO.File]::WriteAllText("$PWD/SHA256SUMS-visualstudio.txt", "$hash  localpilot-visualstudio-$env:VERSION.vsix`n")
+      - name: Build, name and check the SSMS VSIX
+        # LocalPilot for SQL Server Management Studio 21/22 (in-process VSSDK package; Visual Studio's MSBuild). SSMS has
+        # no Marketplace, so this VSIX is only attached to the GitHub Release.
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -prerelease -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { Write-Error "No MSBuild on this runner"; exit 1 }
+          & $msbuild visualstudio/src/LocalPilot.Ssms/LocalPilot.Ssms.csproj -restore -p:Configuration=Release -v:minimal -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vsix = Get-ChildItem visualstudio/src/LocalPilot.Ssms/bin/Release -Recurse -Filter *.vsix | Select-Object -First 1
+          if (-not $vsix) { Write-Error "No SSMS .vsix was produced"; exit 1 }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($vsix.FullName)
+          try {
+            $reader = New-Object System.IO.StreamReader(($zip.Entries | Where-Object FullName -eq 'extension.vsixmanifest').Open())
+            $xml = [xml]$reader.ReadToEnd(); $reader.Dispose()
+          } finally { $zip.Dispose() }
+          $version = $xml.PackageManifest.Metadata.Identity.Version
+          if (-not $version.StartsWith($env:VERSION)) { Write-Error "SSMS VSIX carries $version, expected $env:VERSION"; exit 1 }
+          Copy-Item $vsix.FullName "localpilot-ssms-$env:VERSION.vsix"
+          $hash = (Get-FileHash "localpilot-ssms-$env:VERSION.vsix" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::AppendAllText("$PWD/SHA256SUMS-visualstudio.txt", "$hash  localpilot-ssms-$env:VERSION.vsix`n")
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: release-visualstudio-${{ needs.prepare.outputs.version }}
           path: |
             localpilot-visualstudio-${{ needs.prepare.outputs.version }}.vsix
+            localpilot-ssms-${{ needs.prepare.outputs.version }}.vsix
             SHA256SUMS-visualstudio.txt
           retention-days: 30
           if-no-files-found: error
@@ -381,7 +407,7 @@ jobs:
         run: |
           sed -i 's/\r$//' SHA256SUMS-visualstudio.txt   # tolerate a CRLF file from an older run
           sha256sum -c SHA256SUMS-visualstudio.txt
-          gh release upload "$TAG" "localpilot-visualstudio-$VERSION.vsix" SHA256SUMS-visualstudio.txt --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" "localpilot-visualstudio-$VERSION.vsix" "localpilot-ssms-$VERSION.vsix" SHA256SUMS-visualstudio.txt --clobber --repo "$GITHUB_REPOSITORY"
       - name: Publish to the Visual Studio Marketplace
         id: vsmarketplace
         continue-on-error: true

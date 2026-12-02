@@ -164,11 +164,31 @@ internal static class NetFrameworkPolyfills
 
     public static Task WriteAsync(this Stream stream, byte[] buffer) => stream.WriteAsync(buffer, 0, buffer.Length);
 
-    public static Task<string?> ReadLineAsync(this TextReader reader, CancellationToken cancellationToken)
+    /// <summary>
+    /// .NET Framework cannot cancel a pending read, so cancelling stops the wait instead (the abandoned read ends when the
+    /// agent's stdout closes). Without this, disposing the connection would wait for the agent to exit, which only happens
+    /// after the connection is disposed.
+    /// </summary>
+    public static async Task<string?> ReadLineAsync(this TextReader reader, CancellationToken cancellationToken)
     {
-        // .NET Framework cannot cancel a pending read; the read loop ends when the stream closes.
         cancellationToken.ThrowIfCancellationRequested();
-        return reader.ReadLineAsync()!;
+        var read = reader.ReadLineAsync();
+        if (!cancellationToken.CanBeCanceled)
+        {
+            return await read.ConfigureAwait(false);
+        }
+
+        var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (cancellationToken.Register(() => cancelled.TrySetResult(true)))
+        {
+            if (await Task.WhenAny(read, cancelled.Task).ConfigureAwait(false) != read)
+            {
+                _ = read.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+                throw new OperationCanceledException(cancellationToken);
+            }
+        }
+
+        return await read.ConfigureAwait(false);
     }
 
     public static Task WaitForExitAsync(this Process process, CancellationToken cancellationToken)
