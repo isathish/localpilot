@@ -1,8 +1,9 @@
 import * as path from 'path';
 import * as readline from 'readline';
-import { AgentEvent, ALL_MODES, ApprovalDecision, ApprovalOptions, Session, TodoItem } from '../types';
+import { AgentEvent, ApprovalDecision, ApprovalOptions, Session, TodoItem } from '../types';
 import { useClientFiles } from './acpFs';
 import { planCodeApply } from '../agent/codeApplyPlan';
+import { ACP_EVENT_METHOD, ACP_MODE_IDS, acpModes, applyModeId, chatEvent, LiveOutput, modeIdOf, toolMeta } from './acpChatExtra';
 
 /**
  * `localpilot --acp`: the agent behind the Agent Client Protocol (JSON-RPC 2.0, one message per line on stdio), so
@@ -46,6 +47,8 @@ export interface AcpRunRequest {
   modelRef?: string;
   /** A custom command's `allowed-tools` rules for this turn. */
   permissionAllow?: string[];
+  /** Sends a chat event (`_localpilot/session/event`) for this session, to clients that asked for them. */
+  notify?(event: Json): void;
 }
 
 /** A slash command as ACP's `available_commands_update` lists it (the name has no `/`). */
@@ -118,7 +121,7 @@ export interface AcpHost {
 
 /** The commands the server itself serves in every chat. */
 const SERVER_COMMANDS: AcpCommand[] = [
-  { name: 'mode', description: 'Switch the mode of this chat', input: { hint: 'agent | ask | plan | debug | multitask' } },
+  { name: 'mode', description: 'Switch the mode of this chat', input: { hint: 'agent | ask | plan | debug | multitask | auto | a specialist' } },
   { name: 'model', description: 'Switch the model of this chat', input: { hint: 'model id or name' } },
 ];
 
@@ -135,14 +138,6 @@ interface Live {
 }
 
 type Json = Record<string, unknown>;
-
-const MODE_INFO: Record<string, { name: string; description: string }> = {
-  agent: { name: 'Agent', description: 'Reads, edits and runs commands to finish the task' },
-  multitask: { name: 'Multitask', description: 'Splits the task and hands the pieces to background workers' },
-  debug: { name: 'Debug', description: 'Reproduces the bug, fixes its cause and proves the fix' },
-  plan: { name: 'Plan', description: 'Read-only: investigates and writes a plan' },
-  ask: { name: 'Ask', description: 'Read-only: answers questions about the code' },
-};
 
 /** Pure: the ACP tool kind of a LocalPilot tool. */
 export function toolKind(name: string): 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'other' {
@@ -266,6 +261,10 @@ const CLIENT_READ_TIMEOUT_MS = 15_000;
 export class AcpServer {
   private readonly sessions = new Map<string, Live>();
   private nextId = 1;
+  /** The client asked for chat events (`clientCapabilities._meta.localpilot.events`). */
+  private events = false;
+  /** Output of running commands, streamed as tool call content. */
+  private readonly liveOutput = new LiveOutput();
   /** Requests to the client awaiting an answer, with the session they belong to (session/cancel settles those). */
   private readonly pending = new Map<number, { method: string; sessionId?: string; settle: (r: { result?: unknown; error?: unknown }) => void }>();
 
@@ -388,6 +387,7 @@ export class AcpServer {
     switch (method) {
       case 'initialize': {
         const fsCaps = (((params.clientCapabilities ?? {}) as Json).fs ?? {}) as Json;
+        this.events = ((((params.clientCapabilities ?? {}) as Json)._meta as Json | undefined)?.localpilot as Json | undefined)?.events === true;
         const read = fsCaps.readTextFile === true;
         const write = fsCaps.writeTextFile === true;
         if (read || write) {
@@ -577,10 +577,10 @@ export class AcpServer {
     const { name, arg } = parsed;
     if (name === 'mode') {
       if (!arg) {
-        return { reply: `Mode: **${l.session.mode}**. Use \`/mode ${ALL_MODES.join('|')}\`.` };
+        return { reply: `Mode: **${modeIdOf(l.session)}**. Use \`/mode ${ACP_MODE_IDS.join('|')}\`.` };
       }
-      if (!(ALL_MODES as readonly string[]).includes(arg)) {
-        return { reply: `Unknown mode "${arg}". Modes: ${ALL_MODES.join(', ')}.` };
+      if (!ACP_MODE_IDS.includes(arg)) {
+        return { reply: `Unknown mode "${arg}". Modes: ${ACP_MODE_IDS.join(', ')}.` };
       }
       this.setMode(l, arg);
       await this.configChanged(l);
@@ -605,22 +605,30 @@ export class AcpServer {
   }
 
   private setMode(l: Live, mode: string): void {
-    if (!(ALL_MODES as readonly string[]).includes(mode)) {
-      this.fail(-32602, `Unknown mode "${mode}" (${ALL_MODES.join(', ')})`);
+    // Auto and the specialists (Review, Test…) as well as the core modes: a specialist runs in its base mode.
+    if (!applyModeId(l.session, mode)) {
+      this.fail(-32602, `Unknown mode "${mode}" (${ACP_MODE_IDS.join(', ')})`);
     }
-    l.session.mode = mode as Session['mode'];
-    this.update(l.session.id, { sessionUpdate: 'current_mode_update', currentModeId: mode });
+    this.update(l.session.id, { sessionUpdate: 'current_mode_update', currentModeId: modeIdOf(l.session) });
+  }
+
+  /** A chat event for clients that asked for them (context meter, usage, workers…; see acpChatExtra.ts). */
+  private chatEventOut(sessionId: string, event: Json): void {
+    if (this.events) {
+      this.notify(ACP_EVENT_METHOD, { sessionId, event });
+    }
   }
 
   private async sessionState(s: Session): Promise<Json> {
     const models = await this.host.models().catch(() => []);
     const current = s.model || this.host.defaultModel();
-    const modes = ALL_MODES.map((id) => ({ id, ...MODE_INFO[id] }));
+    const modes = acpModes();
+    const currentMode = modeIdOf(s);
     return {
-      modes: { currentModeId: s.mode, availableModes: modes },
+      modes: { currentModeId: currentMode, availableModes: modes },
       models: { currentModelId: current, availableModels: models.map((m) => ({ modelId: m.id, name: m.name })) },
       configOptions: [
-        { id: 'mode', name: 'Mode', type: 'select', currentValue: s.mode, options: modes.map((m) => ({ value: m.id, name: m.name, description: m.description })) },
+        { id: 'mode', name: 'Mode', type: 'select', currentValue: currentMode, options: modes.map((m) => ({ value: m.id, name: m.name, description: m.description })) },
         { id: 'model', name: 'Model', type: 'select', currentValue: current, options: models.map((m) => ({ value: m.id, name: m.name })) },
       ],
     };
@@ -685,6 +693,11 @@ export class AcpServer {
         l.running.stop();
       }
     }
+  }
+
+  /** Whether a chat is running a prompt (or a slash command). */
+  isRunning(sessionId: string): boolean {
+    return !!this.sessions.get(sessionId)?.running;
   }
 
   /** The newest running session: subagents' approvals (asked outside a run's own callback) go to its client. */
@@ -786,6 +799,7 @@ export class AcpServer {
         stop: running.stop,
         requestApproval: (title, detail, kind, o) => this.approve(sid, title, detail, kind, o),
         emit: (e) => this.onEvent(l, e),
+        notify: (event) => this.chatEventOut(sid, event),
       };
       let r: Awaited<ReturnType<AcpHost['run']>>;
       try {
@@ -818,6 +832,10 @@ export class AcpServer {
   private onEvent(l: Live, e: AgentEvent): void {
     const sid = l.session.id;
     const p = (e.payload && typeof e.payload === 'object' ? e.payload : {}) as Json;
+    const event = chatEvent(e);
+    if (event) {
+      this.chatEventOut(sid, event);
+    }
     if (p.childId) {
       return;
     }
@@ -856,13 +874,18 @@ export class AcpServer {
       }
       case 'tool_progress':
         if (l.open.includes(String(p.id))) {
-          this.update(sid, { sessionUpdate: 'tool_call_update', toolCallId: String(p.id), status: 'in_progress' });
+          // A running command's output so far (throttled), so the client shows it live.
+          const out = typeof p.chunk === 'string' ? this.liveOutput.push(String(p.id), p.chunk) : undefined;
+          this.update(sid, { sessionUpdate: 'tool_call_update', toolCallId: String(p.id), status: 'in_progress', ...(out !== undefined ? { content: [{ type: 'content', content: { type: 'text', text: out } }] } : {}) });
         }
         return;
       case 'tool_end': {
         const id = String(p.id);
         l.open = l.open.filter((x) => x !== id);
-        this.update(sid, { sessionUpdate: 'tool_call_update', toolCallId: id, status: p.isError ? 'failed' : 'completed', content: [{ type: 'content', content: { type: 'text', text: toolText(String(p.content ?? '')) } }] });
+        this.liveOutput.done(id);
+        // Exit code, duration and a test run's counts ride in `_meta` (ACP's extension point on every type).
+        const meta = toolMeta(p);
+        this.update(sid, { sessionUpdate: 'tool_call_update', toolCallId: id, status: p.isError ? 'failed' : 'completed', content: [{ type: 'content', content: { type: 'text', text: toolText(String(p.content ?? '')) } }], ...(meta ? { _meta: { localpilot: meta } } : {}) });
         return;
       }
       case 'todos': {
