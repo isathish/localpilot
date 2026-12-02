@@ -10,6 +10,8 @@ import { SPECIALISTS } from '../agent/builtinAgents';
 import type { RunControl } from '../agent/runControl';
 import { autoLabel, classifyTask, TaskRoute } from '../agent/taskRouter';
 import { foldersOf, MentionEntry, rankMentions } from '../context/mentionSearch';
+import { readUrl } from '../context/mentionResolvers';
+import type { WorkspaceContext } from '../context/workspaceContext';
 import type { SessionStore } from '../sessions/sessionStore';
 import { AgentEvent, ALL_MODES, ChatMessage, isSpecialistId, Session, SPECIALIST_IDS, TurnUsage } from '../types';
 import type { CheckpointService, RestoreType } from '../agent/checkpoints';
@@ -321,6 +323,14 @@ export async function expandMentions(text: string, read: (ref: string) => Promis
   const blocks = await Promise.all(refs.map((r) => read(r).catch((e) => `<attachment path="${r}" error="unreadable">(${e instanceof Error ? e.message : String(e)})</attachment>`)));
   const kept = blocks.filter((b) => b && b.trim());
   return kept.length ? `${kept.join('\n\n')}\n\n${text}` : text;
+}
+
+/**
+ * How a special mention is read for an ACP turn: `@https://…` through the network approval (the editor asks the user
+ * when approvals.network is `ask`, as every network action over ACP), the rest by the workspace's attachment reader.
+ */
+export function mentionReader(workspace: Pick<WorkspaceContext, 'readAttachment'>, root: string, query: string, approveUrl: (url: string) => Promise<boolean>): (ref: string) => Promise<string> {
+  return (ref) => (/^https?:\/\//i.test(ref) ? readUrl(ref, approveUrl) : workspace.readAttachment(ref, root, { query }));
 }
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'out', 'build', '.venv', '__pycache__', '.next', 'target', 'coverage', 'bin', 'obj', '.vs', '.vscode-test']);

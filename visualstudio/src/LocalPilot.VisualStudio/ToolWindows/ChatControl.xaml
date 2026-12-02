@@ -688,7 +688,7 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
         <TextBlock Style="{StaticResource Secondary}" Margin="0,10,0,0"
-                   Text="Right-click code for Ask LocalPilot or Add Selection to Chat. Type #file:path to add a file. Ctrl+\, Ctrl+L opens this window." />
+                   Text="Right-click code for Ask LocalPilot or Add Selection to Chat. Type @ to mention a file or @codebase, / for commands; Ctrl+Shift+V pastes a screenshot. Ctrl+\, Ctrl+L opens this window." />
       </StackPanel>
     </ScrollViewer>
 

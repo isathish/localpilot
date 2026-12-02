@@ -827,7 +827,9 @@ internal sealed partial class ChatViewModel : NotifyPropertyChangedObject
         this.ShowStop = state.ShowStop;
         this.Placeholder = this.PendingCommand.Length > 0 && !state.ShowStop
             ? (this.PendingHint.Length > 0 ? $"{this.PendingCommand} {this.PendingHint}. Enter runs it, Esc removes it." : $"{this.PendingCommand}: press Enter to run it, Esc to remove it.")
-            : state.Placeholder;
+            : this.CanQueue && !state.ShowStop && state.CanEdit && this.agentStatus != AgentStatus.Starting
+                ? "Ask LocalPilot. Type @ to mention a file, / for commands. Enter sends, Shift+Enter adds a line."
+                : state.Placeholder;
     }
 
     private void SyncState(ChatSession chat, AgentHost host)

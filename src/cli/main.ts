@@ -92,7 +92,7 @@ import { teamPrompt } from '../agent/teamBrief';
 import { sessionSlash } from './slash/sessions';
 import { infoSlash } from './slash/info';
 import { manageMethods } from './acpManage';
-import { autoRoute, chatMethods, endRun, expandMentions, registerRun, savePlan, usageEvent } from './acpChatExtra';
+import { autoRoute, chatMethods, endRun, expandMentions, mentionReader, registerRun, savePlan, usageEvent } from './acpChatExtra';
 import { ModelManager } from '../providers/modelManager';
 import { createCompleter } from './completer';
 import { exitSummary, gitState, nextMode, statusLineText } from './statusLine';
@@ -2220,7 +2220,7 @@ async function cmdAcp(args: Args): Promise<number> {
       if (auto) {
         r.notify?.(auto.event);
       }
-      const content = await expandMentions(r.text, (ref) => core.workspace.readAttachment(ref, r.cwd, { query: r.text }));
+      const content = await expandMentions(r.text, mentionReader(core.workspace, r.cwd, r.text, async (url) => (await r.requestApproval(`Fetch ${url}`, `Read ${url} and attach it to the message`, 'network')) === true));
       const fromIndex = r.session.messages.length;
       let ended: Record<string, unknown> | undefined;
       registerRun(r.session.id, control);
