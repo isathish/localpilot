@@ -51,6 +51,8 @@
     <Using Remove="System.Net.Http" />
     <!-- OleMenuCommandService derives from System.ComponentModel.Design.MenuCommandService. -->
     <Reference Include="System.Design" />
+    <!-- Start Ollama polls its port. -->
+    <Reference Include="System.Net.Http" />
   </ItemGroup>
 
   <ItemGroup>

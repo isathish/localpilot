@@ -4,6 +4,20 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+### Added
+- **SQL Server Management Studio: the full chat and LocalPilot Settings.** The SSMS window now has what the Visual Studio chat has:
+  - A status strip with the model and the working folder, plus **Chats** (open, **Rename**, **Delete**), **New chat**, Settings and **Restart**.
+  - A setup bar for a missing Node.js, a model server that does not answer (**Start Ollama**), no models, or an agent that stopped.
+  - A welcome screen with four T-SQL starters.
+  - Slash commands with a `/` list.
+  - Context chips: the query window you are in goes with your message, and **Add files**, **Add the query** and `#file:` add more.
+  - **Retry** on errors, and **Jump to latest** when you scroll up.
+  - **Apply** on code blocks: to the file the block names, or to the active query window, after SSMS's diff viewer shows the change. <kbd>Ctrl+Z</kbd> takes it back.
+  - **Changes to review**, with **Diff**, **Keep** and **Undo** for each file and for all. A file open in SSMS is changed in its window as one Undo step.
+  - The window comes forward when an approval waits.
+
+  **LocalPilot Settings** opens as a tab with the Visual Studio sections: Dashboard, Providers, Models, Model gallery, Agent & approvals, Skills & subagents, MCP servers, Secrets, Memory & history and Advanced. **Tools > LocalPilot** has Settings, **New Chat**, **Stop** and **Restart LocalPilot**, which you can bind to keys. **Tools > Options > LocalPilot** adds **Open edited files** and **Show the chat for approvals**. Everything uses SSMS's own colours, icons and control styles in the Light, Dark and Blue themes, with access keys and screen-reader names.
+
 ## 1.13.0 — 2026-12-02
 
 ### Added

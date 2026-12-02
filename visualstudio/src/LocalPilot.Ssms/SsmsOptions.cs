@@ -4,8 +4,9 @@ using Microsoft.VisualStudio.Shell;
 namespace LocalPilot.Ssms;
 
 /// <summary>
-/// Tools > Options > LocalPilot > General. Only what SSMS needs to start the agent; providers, models, approvals and the
-/// rest are LocalPilot's own settings in ~/.localpilot/config.json, shared with the CLI, VS Code and Visual Studio.
+/// Tools > Options > LocalPilot > General. Only what SSMS needs to start the agent and how the chat behaves; providers,
+/// models, approvals and the rest are LocalPilot's own settings in ~/.localpilot/config.json, shared with the CLI, VS
+/// Code and Visual Studio, and edited on the LocalPilot Settings page.
 /// </summary>
 [DesignerCategory("code")]
 public sealed class SsmsOptions : DialogPage
@@ -25,4 +26,16 @@ public sealed class SsmsOptions : DialogPage
     [Description("The mode a new chat starts in: agent (reads, edits and runs commands, with approvals), ask (read-only answers) or plan.")]
     [DefaultValue("agent")]
     public string DefaultMode { get; set; } = "agent";
+
+    [Category("Chat")]
+    [DisplayName("Open edited files")]
+    [Description("Open a file LocalPilot creates or edits in SSMS when it is not open yet. A file that is already open is always edited in its window, as one Undo step. Off by default: in SSMS a .sql file opens in a new query window.")]
+    [DefaultValue(false)]
+    public bool OpenEditedFiles { get; set; }
+
+    [Category("Chat")]
+    [DisplayName("Show the chat for approvals")]
+    [Description("Bring the LocalPilot window forward (without taking the keyboard) when the agent waits for your approval.")]
+    [DefaultValue(true)]
+    public bool RevealForApprovals { get; set; } = true;
 }

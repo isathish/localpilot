@@ -10,6 +10,17 @@
   <Include href="KnownImageIds.vsct" />
 
   <Commands package="guidLocalPilotSsmsPackage">
+    <!-- Chat and Settings commands: Tools > LocalPilot (a submenu of its own, separate from the query window commands). -->
+    <Menus>
+      <Menu guid="guidLocalPilotSsmsCmdSet" id="LocalPilotMenu" priority="0x0200" type="Menu">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ChatMenuParentGroup" />
+        <Strings>
+          <ButtonText>&amp;LocalPilot</ButtonText>
+          <CommandName>LocalPilot</CommandName>
+        </Strings>
+      </Menu>
+    </Menus>
+
     <Groups>
       <Group guid="guidLocalPilotSsmsCmdSet" id="QueryGroup" priority="0x0100">
         <Parent guid="queryWindowContextCommandSet" id="queryWindowContextMenu" />
@@ -19,6 +30,16 @@
       </Group>
       <Group guid="guidLocalPilotSsmsCmdSet" id="ToolsGroup" priority="0x0100">
         <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS" />
+      </Group>
+      <!-- Chat and Settings commands. -->
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ChatMenuParentGroup" priority="0x0101">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ChatMenuGroup" priority="0x0100">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="LocalPilotMenu" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ChatMenuAgentGroup" priority="0x0200">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="LocalPilotMenu" />
       </Group>
     </Groups>
 
@@ -61,8 +82,58 @@
           <LocCanonicalName>.LocalPilot.AddQueryToChat</LocCanonicalName>
         </Strings>
       </Button>
+
+      <!-- Chat and Settings commands. -->
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidShowSettings" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ChatMenuGroup" />
+        <Icon guid="ImageCatalogGuid" id="Settings" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>LocalPilot &amp;Settings</ButtonText>
+          <LocCanonicalName>.LocalPilot.Settings</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidNewChat" priority="0x0101" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ChatMenuGroup" />
+        <Icon guid="ImageCatalogGuid" id="Add" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>&amp;New Chat</ButtonText>
+          <LocCanonicalName>.LocalPilot.NewChat</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidStopChat" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ChatMenuAgentGroup" />
+        <Icon guid="ImageCatalogGuid" id="Stop" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>DefaultDisabled</CommandFlag>
+        <Strings>
+          <ButtonText>S&amp;top</ButtonText>
+          <LocCanonicalName>.LocalPilot.Stop</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidRestartAgent" priority="0x0101" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ChatMenuAgentGroup" />
+        <Icon guid="ImageCatalogGuid" id="Restart" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>&amp;Restart LocalPilot</ButtonText>
+          <LocCanonicalName>.LocalPilot.Restart</LocCanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
+
+  <CommandPlacements>
+    <!-- LocalPilot Settings is also in View > Other Windows, next to LocalPilot Chat. -->
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidShowSettings" priority="0x0101">
+      <Parent guid="guidSHLMainMenu" id="IDG_VS_WNDO_OTRWNDWS1" />
+    </CommandPlacement>
+    <!-- And LocalPilot Chat in Tools > LocalPilot. -->
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidShowChatTools" priority="0x0050">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="ChatMenuGroup" />
+    </CommandPlacement>
+  </CommandPlacements>
 
   <KeyBindings>
     <!-- The same chord as in Visual Studio: Ctrl+\, Ctrl+L opens the chat. -->
@@ -78,6 +149,15 @@
       <IDSymbol name="cmdidExplainQuery" value="0x0101" />
       <IDSymbol name="cmdidAddQueryToChat" value="0x0102" />
       <IDSymbol name="cmdidShowChatTools" value="0x0103" />
+      <!-- Chat and Settings commands (0x0200 commands, 0x1100 groups and menus). -->
+      <IDSymbol name="cmdidShowSettings" value="0x0200" />
+      <IDSymbol name="cmdidNewChat" value="0x0201" />
+      <IDSymbol name="cmdidStopChat" value="0x0202" />
+      <IDSymbol name="cmdidRestartAgent" value="0x0203" />
+      <IDSymbol name="ChatMenuParentGroup" value="0x1100" />
+      <IDSymbol name="ChatMenuGroup" value="0x1101" />
+      <IDSymbol name="ChatMenuAgentGroup" value="0x1102" />
+      <IDSymbol name="LocalPilotMenu" value="0x1103" />
     </GuidSymbol>
     <GuidSymbol name="queryWindowContextCommandSet" value="{33F13AC3-80BB-4ECB-85BC-225435603A5E}">
       <IDSymbol name="queryWindowContextMenu" value="0x0050" />
