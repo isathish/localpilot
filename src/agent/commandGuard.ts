@@ -427,12 +427,13 @@ function stripWrappers(w: string[]): string[] | 'lookup' {
 
 /** Wrappers that run the command in their arguments, with the options that take a value (checked only for read-only use). */
 const EXTRA_WRAPPERS: Record<string, RegExp> = {
-  watch: /^(-n|--interval|-d|--differences)$/,
-  strace: /^-[oepsuIEXbP]$/,
-  ltrace: /^-[oepsuInEXbP]$/,
+  // watch's -d/--differences takes no separate value (only an attached `=permanent`); -q/--equexit does.
+  watch: /^(-n|--interval|-q|--equexit)$/,
+  strace: /^-[abeEIoOpPsSuUX]$/,
+  ltrace: /^-[aADeFlnopsuwx]$/,
   chroot: /^--(userspec|groups)$/,
   setsid: /^$/,
-  flock: /^(-w|--timeout|-E|--conflict-exit-code)$/,
+  flock: /^(-w|--wait|--timeout|-E|--conflict-exit-code)$/,
   unbuffer: /^$/,
   caffeinate: /^-[wt]$/,
 };
@@ -447,6 +448,14 @@ function skipOptions(args: string[], withArg: RegExp): string[] {
     i += withArg.test(args[i]) ? 2 : 1;
   }
   return args.slice(i);
+}
+
+/**
+ * Index of the option after which a shell's arguments are its script (`-c`, `-ec`, PowerShell's `-Command`, cmd's
+ * `/c`), or -1. A POSIX shell also takes `c` anywhere in a cluster (`-ce`, `-xce`).
+ */
+function shellScriptAt(name: string, args: string[]): number {
+  return args.findIndex((a) => a === '-c' || /^-(command|c)$/i.test(a) || /^\/c$/i.test(a) || /^-[a-z]*c$/.test(a) || (SHELLS.has(name) && /^-[a-z]*c[a-z]*$/.test(a)));
 }
 
 /** First word that is not an option; `withArg` options consume the following word. */
@@ -504,8 +513,21 @@ function checkSimple(words0: string[], windows: boolean, depth: number): GuardVe
   }
   if (EXTRA_WRAPPERS[name]) {
     // Programs that run the rest of their arguments as a command (`watch rm x`, `strace rm x`, `chroot / rm x`).
+    if ((name === 'strace' || name === 'ltrace') && args.some((a) => /^--output(=|$)/.test(a) || (/^-[A-Za-z]*o/.test(a) && !a.startsWith('--')))) {
+      return no(`\`${name} -o\` writes its trace to a file`);
+    }
     const rest = skipOptions(args, EXTRA_WRAPPERS[name]);
-    return rest.length ? checkSimple(name === 'chroot' || name === 'flock' ? rest.slice(1) : rest, windows, depth + 1) : { ok: true };
+    if (!rest.length) {
+      return { ok: true };
+    }
+    // watch hands its arguments to `sh -c` (unless -x), and so does `flock <file> -c <command>`: check them as a shell line.
+    if (name === 'watch' && !args.some((a) => /^(-x|--exec)$/.test(a))) {
+      return check(rest.join(' '), windows, depth + 1);
+    }
+    if (name === 'flock' && /^(-c|--command)$/.test(rest[1] ?? '')) {
+      return check(rest.slice(2).join(' '), windows, depth + 1);
+    }
+    return checkSimple(name === 'chroot' || name === 'flock' ? rest.slice(1) : rest, windows, depth + 1);
   }
   if (MUTATING.has(name)) {
     return no(`\`${name}\` changes files`);
@@ -514,10 +536,14 @@ function checkSimple(words0: string[], windows: boolean, depth: number): GuardVe
     return no(`\`${w[0]}\` changes files`);
   }
   if (SHELLS.has(name) || name === 'pwsh' || name === 'powershell' || name === 'cmd') {
-    const at = args.findIndex((a) => a === '-c' || /^-(command|c)$/i.test(a) || /^\/c$/i.test(a) || /^-[a-z]*c$/.test(a));
+    const at = shellScriptAt(name, args);
     if (at >= 0) {
       const script = args.slice(at + 1);
       return check((script[0] === '--' ? script.slice(1) : script).join(' '), windows || name === 'cmd' || name === 'pwsh' || name === 'powershell', depth + 1);
+    }
+    // `bash --version` / `sh --help` print and exit without reading any commands.
+    if (SHELLS.has(name) && args.some((a) => /^--(version|help)$/.test(a))) {
+      return { ok: true };
     }
     // `echo 'rm x' | sh`, `bash < cmds.txt`, `sh -s`: the commands come from the input, which cannot be checked.
     if (SHELLS.has(name) && (args.includes('-s') || args.includes('-') || !args.some((a) => !a.startsWith('-')))) {
@@ -851,8 +877,11 @@ const ELEVATE = new Set(['sudo', 'doas', 'pkexec', 'su', 'runas', 'gsudo']);
 const POWER = new Set(['shutdown', 'reboot', 'halt', 'poweroff']);
 const DISK = /^(mkfs(\..*)?|mke2fs|mkswap|wipefs|fdisk|sfdisk|gdisk|parted|diskpart|shred|format)$/;
 const RAW_DISK = /^\/dev\/(sd|hd|vd|xvd|nvme|mmcblk|disk|rdisk|mapper\/)/;
-/** Shape-based fallback for what the tokeniser cannot see (a fork bomb, SQL drops in a client's argument). */
-const DESTRUCTIVE_TEXT = /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}|\bdrop\s+(table|database|schema)\b/i;
+/** Shape-based fallbacks for what the tokeniser cannot see: a fork bomb, and SQL drops in a client's argument or input. */
+const FORK_BOMB = /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}/;
+const SQL_DROP = /\bdrop\s+(table|database|schema)\b/i;
+/** A SQL client on the line: only then is a DROP statement run rather than searched for (`grep -rn 'DROP TABLE' .`). */
+const SQL_CLIENT = /(^|[\s;&|(`$\\/])(psql|mysql|mariadb|sqlite3?|sqlcmd|osql|isql|duckdb|clickhouse(-client)?|cockroach|mongosh|snowsql|bq|invoke-sqlcmd)(\.exe)?(\s|$)/i;
 
 /**
  * Why `cmd` is destructive (the approval card's "Potentially destructive command", always asked with
@@ -862,8 +891,11 @@ const DESTRUCTIVE_TEXT = /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}|\bdrop\s+(table|datab
  * disk tools, `dd`, power commands, force pushes, `git reset --hard`, `git clean -f`, `chmod -R 777`, raw-disk writes.
  */
 export function destructiveReason(cmd: string): string | undefined {
-  if (DESTRUCTIVE_TEXT.test(cmd)) {
-    return /drop/i.test(cmd.match(DESTRUCTIVE_TEXT)?.[0] ?? '') ? 'drops a database object' : 'a fork bomb';
+  if (FORK_BOMB.test(cmd)) {
+    return 'a fork bomb';
+  }
+  if (SQL_DROP.test(cmd) && SQL_CLIENT.test(cmd)) {
+    return 'drops a database object';
   }
   return destructiveIn(cmd, 0);
 }
@@ -972,7 +1004,7 @@ function destructiveSimple(words0: string[], depth: number): string | undefined 
     return destructiveGit(args);
   }
   if (SHELLS.has(name) || name === 'pwsh' || name === 'powershell' || name === 'cmd') {
-    const at = args.findIndex((a) => a === '-c' || /^-(command|c)$/i.test(a) || /^\/c$/i.test(a) || /^-[a-z]*c$/.test(a));
+    const at = shellScriptAt(name, args);
     if (at >= 0) {
       const script = args.slice(at + 1);
       return destructiveIn((script[0] === '--' ? script.slice(1) : script).join(' '), depth + 1);

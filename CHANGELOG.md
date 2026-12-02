@@ -4,6 +4,14 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+### Fixed
+- **Plan and Ask stay read-only.** `watch '…'`, `flock … -c '…'`, `strace`/`ltrace` with option values, `strace -o file` and `sh -ce '…'` could run a writing command in a read-only mode; their scripts are now checked like any other command. `bash --version` and `sh --help` are allowed again.
+- **Searching for SQL is not "destructive".** `grep 'DROP TABLE'` or `git log -S 'drop table'` was refused in Ask mode and asked for approval elsewhere; a `DROP` statement now counts only when a SQL client (psql, mysql, sqlite3, sqlcmd…) runs it. `sh -ce 'rm -rf /'` now always asks.
+- **Visual Studio: MCP servers with Windows paths.** A server added from Settings with a command like `node C:\tools\server.js` lost its backslashes and never started.
+- **Visual Studio: Apply names files outside the solution in full,** so a code block aimed at, say, `C:\Users\me\.ssh\config` cannot pass as a project file. Undo says it undid a file only when it did.
+- **SQL Server Management Studio: opening the chat no longer freezes SSMS** while it looks for Node.js.
+- **Browser tools:** `index.html` or `report.pdf` in the workspace opens the file, not `https://index.html`.
+
 ## 1.13.0 — 2026-12-02
 
 ### Added
