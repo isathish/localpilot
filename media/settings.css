@@ -695,6 +695,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .tbl.notes tr.busy { opacity: .5; pointer-events: none; }
 .tbl.notes a[data-open] { cursor: pointer; }
 .tbl.notes .btn.armed { color: var(--error-text); font-size: var(--fs-xs); padding: 0 8px; }
+/* confirmClick(): a destructive button waiting for its second click. */
+.btn.armed { color: var(--error-text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--error) 55%, transparent); }
 .tbl.notes td:last-child { width: 1%; white-space: nowrap; text-align: right; }
 p.empty { margin: 6px 0 14px; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted); font-size: var(--fs-sm); }
 
@@ -750,9 +752,12 @@ p.empty { margin: 6px 0 14px; padding: 12px 14px; border: 1px dashed var(--borde
   .dash-prov { flex: 1 0 100%; order: 3; }
   .dash-prov select { flex: 1; max-width: none; }
 }
+/* Range labels: 7d / 30d / 90d once the five options share a narrow row (the full words stay their accessible names). */
+.dash-bar .seg .short { display: none; }
 @container dash (max-width: 420px) {
   .dash-bar .seg { flex: 1 0 100%; display: flex; }
-  .dash-bar .seg button { flex: 1; min-width: 0; padding: 0 4px; }
+  .dash-bar .seg > button:nth-child(n) { flex: 1; min-width: 0; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; }
+  .dash-bar .seg .long { display: none; } .dash-bar .seg .short { display: inline; }
   .dash-acts { flex: 1 0 100%; margin-left: 0; }
   .dash-acts > .btn:first-child .lbl { display: none; }
   .dash-acts > .btn:first-child { padding: 0 7px; }
@@ -1945,6 +1950,13 @@ body.vscode-high-contrast .callout-ic, body.vscode-high-contrast-light .callout-
 .side a .navst.err { border-radius: 1px; background: var(--error); transform: rotate(45deg) scale(.9); }
 .side.rail a .navst { position: absolute; top: 5px; right: 7px; margin: 0; }
 @media (max-width: 760px) { .side a .navst { margin-left: 2px; } }
+/* The same marks in the ⋯ menu, and on the ⋯ button when a marked section is folded into it. */
+:is(.menu.navmore, .menu.floating) button .navst, .navmore > .btn .navst { width: 8px; height: 8px; flex: none; border-radius: 50%; }
+:is(.menu.navmore, .menu.floating) button .navst { margin-left: auto; }
+:is(.menu.navmore, .menu.floating) button .navst.warn, .navmore > .btn .navst.warn { width: 9px; border-radius: 0; background: var(--warn); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+:is(.menu.navmore, .menu.floating) button .navst.err, .navmore > .btn .navst.err { border-radius: 1px; background: var(--error); transform: rotate(45deg) scale(.9); }
+.navmore > .btn { position: relative; }
+.navmore > .btn .navst { position: absolute; top: 1px; right: 1px; }
 
 /* ---- settings search: hits grouped by section under a "Group › Section" heading; matched words marked */
 .find-list { min-width: min(340px, calc(100vw - 24px)); max-height: min(70vh, 520px); overflow-y: auto; padding: var(--sp-1) var(--sp-1) 0; border-radius: var(--radius); }

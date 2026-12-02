@@ -177,7 +177,7 @@
     ['agent', 'hooks.enabled', 'Run hooks'], ['agent', 'worktrees.mode', 'Where agents work'], ['agent', 'worktrees.location', 'Worktree folder'],
     ['agent', 'parallel.maxConcurrency', 'Max concurrent tools / subagents'], ['agent', 'parallel.maxSubagentDepth', 'Max subagent depth'], ['agent', 'compaction.strategy', 'Compaction strategy (when the context fills up)'], ['agent', 'compactionThreshold', 'Compact context at'],
     ['agent', 'maxToolOutputChars', 'Max tool output'], ['agent', 'systemPromptAppend', 'Extra instructions'],
-    ['agent', 'terminal.profile', 'Shell for agent commands'], ['agent', 'terminal.shellIntegrationTimeout', 'Wait for shell integration (ms)'], ['agent', 'terminal.autoDetachSeconds', 'Continue while a command keeps running after (s)'], ['agent', 'terminal.killBackgroundOnStop', 'Stop also kills background commands'], ['agent', 'tools.timeoutSeconds', 'Tool time limit (s)'],
+    ['agent', 'terminal.profile', 'Shell for agent commands'], ['agent', 'terminal.shellIntegrationTimeout', 'Wait for shell integration (ms)'], ['agent', 'terminal.autoDetachSeconds', 'Continue while a command keeps running after (s)'], ['agent', 'terminal.killBackgroundOnStop', 'Stop also kills background commands'], ['agent', 'tools.timeoutSeconds', 'Tool time limit (s)'], ['agent', 'tools.timeouts', 'Time limit per tool'],
     ['agent', 'preferredLanguage', 'Answer in (language)'], ['agent', 'showTips', 'Show tips while the agent thinks'], ['agent', 'repos', 'Extra repositories'],
     ['memory', 'memory.autoSave', 'Save what a run taught automatically'], ['memory', 'history.includeCli', 'Include chats from the terminal CLI'], ['customize', 'plugins.marketplaces', 'Plugin marketplaces'],
     ['agent', 'maxConsecutiveMistakes', 'Stop after errors in a row'], ['agent', 'maxIterations', 'Max model steps per run'], ['agent', 'agent.modelRetries', 'Retries when the model connection fails'], ['agent', 'agent.promptTier', 'System prompt size (compact for small models)'], ['agent', 'disabledTools', 'Tools (switch tools off)'],
@@ -471,7 +471,9 @@
    *  Hovering or focusing a toast holds it. */
   function toast(text, level, action) {
     const lv = level || 'info';
-    const t = el('div', `toast ${lv}${action ? ' has-action' : ''}`, `<span>${esc(text)}</span>`);
+    // The same message again (a refused write clicked twice) replaces the one on screen instead of stacking a copy.
+    for (const o of document.querySelectorAll('#toasts > .toast')) { if (o._text === String(text) && o.classList.contains(lv)) { o.remove(); } }
+    const t = el('div', `toast ${lv}${action ? ' has-action' : ''}`, `<span>${esc(text)}</span>`); t._text = String(text);
     if (lv === 'error') { t.setAttribute('role', 'alert'); }
     if (action && action.label && (action.command || action.msg)) { const b = el('button', 'btn sm', esc(action.label)); b.onclick = () => { post(action.msg || { type: 'command', id: action.command }); t.remove(); }; t.appendChild(b); }
     if (lv === 'error') { const x = el('button', 'toast-x', I.x); x.setAttribute('aria-label', 'Dismiss'); x.title = 'Dismiss'; x.onclick = () => t.remove(); t.appendChild(x); }
@@ -481,6 +483,22 @@
     const resume = () => { if (!timer && !t.matches(':hover') && !t.contains(document.activeElement)) { run(); } };
     t.onmouseenter = hold; t.onmouseleave = resume; t.addEventListener('focusin', hold); t.addEventListener('focusout', () => setTimeout(resume, 0));
     document.getElementById('toasts').appendChild(t); run();
+  }
+  /** A destructive button that asks first: the first click (or Enter) turns it into "ask" for 4 s, the second runs fn.
+   *  Used where nothing can be undone, such as a key deleted from the secret store with its provider. The armed state
+   *  outlives a re-render of the card (a state push between the two clicks), keyed by the question. */
+  const armedUntil = {};
+  function confirmClick(b, ask, fn) {
+    let timer = 0; const html = b.innerHTML; const name = b.getAttribute('aria-label');
+    const disarm = () => { clearTimeout(timer); timer = 0; delete armedUntil[ask]; b.innerHTML = html; b.classList.remove('armed'); if (name) { b.setAttribute('aria-label', name); } else { b.removeAttribute('aria-label'); } };
+    const arm = (ms) => { b.innerHTML = `${I.trash}${esc(ask)}`; b.classList.add('armed'); b.setAttribute('aria-label', `${ask} Press again to confirm`); timer = setTimeout(() => { if (b.isConnected) { disarm(); } }, ms); };
+    if (armedUntil[ask] > Date.now()) { arm(armedUntil[ask] - Date.now()); }
+    b.onclick = () => {
+      if (timer) { disarm(); fn(); return; }
+      armedUntil[ask] = Date.now() + 4000; arm(4000);
+      toast(`${ask} Click again to confirm.`, 'info');
+    };
+    b.addEventListener('blur', () => { if (timer) { setTimeout(() => { if (b.isConnected && document.activeElement !== b) { disarm(); } }, 0); } });
   }
   /** An empty state: the section's icon over (or, in a `p`, beside) the sentence that says what to do next. */
   const emptyEl = (icon, html, tag = 'div') => el(tag, 'empty has-ic', `<span class="empty-ic" aria-hidden="true">${icon}</span><span>${html}</span>`);
@@ -520,11 +538,31 @@
   /** Writes awaiting the host's 'saved' reply, by request id: the header says "Saved" only once VS Code confirmed it,
    *  and a refused write puts the control back to the stored value. */
   const pendingSaves = new Map(); let saveSeq = 0;
+  const pendingFor = (key) => [...pendingSaves.values()].some((p) => p.key === key);
+  /** The host's value of a key that still has a write in flight: a state push meanwhile may predate the last edit, so it is
+   *  held here (the page keeps showing the edit) and applied once the last write of that key is answered. */
+  const heldTruth = {};
+  /** Keys written since the last state push: that push rebuilds their components even when the value already matches. */
+  const touched = new Set();
+  /** The scope the host writes `key` to (update() in src/ui/settingsPanel.ts): User for user-only and machine settings. */
+  const writeScope = (key, scope) => (USER_ONLY(key) || MACHINE_ONLY(key) ? 'user' : scope);
+  /** Applies a write to the page's copy at once, so the next edit (a second click, a rebuild) starts from it and not from
+   *  the last snapshot: two quick edits of one list would otherwise both start from the same list and drop the first. */
+  function optimistic(key, scope, value) {
+    if (!state.data || !state.data.settings) { return; }
+    const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+    const s = { ...S(key) };
+    if (scope === 'workspace') { s.workspaceValue = copy(value); } else { s.userValue = copy(value); }
+    s.scope = s.workspaceValue !== undefined ? 'workspace' : s.userValue !== undefined ? 'user' : 'default';
+    s.value = copy(s.scope === 'workspace' ? s.workspaceValue : s.scope === 'user' ? s.userValue : s.default);
+    state.data.settings[key] = s;
+  }
   function set(key, value) {
     const refused = policyRefuses(key, value);
     if (refused) { toast(`${MANAGED_TIP}: ${refused}`, 'error'); refreshComponents([key]); return; }
-    const id = ++saveSeq; pendingSaves.set(id, { key, scope: state.scope });
+    const id = ++saveSeq; pendingSaves.set(id, { key, scope: state.scope, prev: S(key) });
     state.pendingSave = Date.now();
+    optimistic(key, writeScope(key, state.scope), value); touched.add(key);
     post({ type: 'set', key, value, scope: state.scope, id });
   }
   /** Brief "Saved" acknowledgement in the header after the host confirmed a write, plus a small tick after the label of
@@ -543,26 +581,59 @@
     }
   }
   /** Resets the scope that defines the value in effect, whichever scope is selected. */
-  function reset(key) { const id = ++saveSeq; pendingSaves.set(id, { key, reset: true }); state.pendingSave = Date.now(); post({ type: 'reset', key, scope: S(key).scope === 'workspace' ? 'workspace' : 'user', id }); }
+  function reset(key) {
+    const scope = S(key).scope === 'workspace' ? 'workspace' : 'user';
+    const id = ++saveSeq; pendingSaves.set(id, { key, reset: true, prev: S(key) }); state.pendingSave = Date.now();
+    optimistic(key, scope, undefined); touched.add(key);
+    post({ type: 'reset', key, scope, id });
+  }
+  /** A state push while writes are in flight: each key with one keeps the page's copy (the edit), and the host's value
+   *  waits in heldTruth until the last write of that key is answered. */
+  function holdPending(prevSettings, nextSettings) {
+    for (const k of Object.keys(nextSettings)) { if (pendingFor(k) && prevSettings[k]) { heldTruth[k] = nextSettings[k]; nextSettings[k] = prevSettings[k]; } }
+  }
+  /** Keys written from here were shown from the page's copy: the push that follows rebuilds them from the host's (adds
+   *  them to `changed`). Structural keys re-render on a real difference only, as before. */
+  function takeTouched(changed) {
+    for (const k of [...touched]) { if (!pendingFor(k)) { touched.delete(k); if (!STRUCTURAL_KEYS.has(k) && !changed.includes(k)) { changed.push(k); } } }
+    return changed;
+  }
+  /** Rebuilds what shows `key` after the page's copy of it changed outside a state push. */
+  const redraw = (key) => { if (state.page !== 'settings' || STRUCTURAL_KEYS.has(key)) { render(); } else { refreshComponents([key]); } };
   function onSaved(m) {
     const p = pendingSaves.get(m.id); pendingSaves.delete(m.id);
     if (!pendingSaves.size) { state.pendingSave = 0; }
+    const key = (p && p.key) || m.key;
+    const settled = !!key && !pendingFor(key);
     if (m.ok) {
       flashSaved(p && p.key);
       // Switching tuning on or off changes what the dashboard's Model tuning card can show.
       if (p && p.key === 'models.autoTune' && state.page === 'settings' && state.section === 'dashboard') { requestDashboard(); }
-      if (p && !p.reset && p.scope === 'user' && !USER_ONLY(p.key) && S(p.key).workspaceValue !== undefined) { toast(`Saved to User settings, but this workspace overrides ${p.key} — switch to Workspace to change the value in effect`, 'warn'); }
+      if (p && !p.reset && p.scope === 'user' && !USER_ONLY(p.key) && !MACHINE_ONLY(p.key) && S(p.key).workspaceValue !== undefined) { toast(`Saved to User settings, but this workspace overrides ${p.key} — switch to Workspace to change the value in effect`, 'warn'); }
+      // A push held back while this write was in flight carries the host's own copy (secret references, cleaned lists).
+      if (settled && heldTruth[key] && state.data) {
+        const differs = JSON.stringify(heldTruth[key]) !== JSON.stringify(state.data.settings[key]);
+        state.data.settings[key] = heldTruth[key]; delete heldTruth[key];
+        if (touched.delete(key) || differs) { redraw(key); }
+      }
       return;
     }
-    // Nothing was written, so the state still holds the old value: rebuilding the control flips a switch or segment back.
-    const key = (p && p.key) || m.key;
-    if (key) { if (state.page !== 'settings' || STRUCTURAL_KEYS.has(key)) { render(); } else { refreshComponents([key]); } }
-    toast(m.error || 'The setting could not be saved', 'error');
+    // Nothing was written: back to what the host last said (a held push, else the value before this write), which flips a
+    // switch or segment back. While a later write of the same key is still in flight, its answer decides instead.
+    if (settled && state.data) {
+      const back = heldTruth[key] || (p && p.prev); delete heldTruth[key]; touched.delete(key);
+      if (back) { state.data.settings[key] = back; }
+      redraw(key);
+    }
+    toast(m.error || 'The setting could not be saved', 'error', m.action);
   }
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
   /** Mirrors isUserOnlySetting in src/config.ts (keep the two in step): written to User settings whatever scope is selected. */
   const USER_ONLY = (k) => k === 'routing.fallbackModels' || k === 'mcp.toolApprovals' || k === 'hooks.enabled' || k === 'healing.dependencyInstall' || k === 'healing.securityCheck' || k.startsWith('approvals.') || k.startsWith('autoMode.') || k.startsWith('telemetry.otlp.');
-  const userOnlyBadge = (key) => (USER_ONLY(key) ? '<span class="badge useronly" title="Applies to every workspace for safety; the Workspace switch does not change it">User only</span>' : '');
+  /** Settings package.json scopes to the machine (sync, the data folder): VS Code refuses them in Workspace settings, so
+   *  the host writes them to User settings (the list comes with the state). */
+  const MACHINE_ONLY = (k) => !!(state.data && Array.isArray(state.data.machineKeys) && state.data.machineKeys.includes(k));
+  const userOnlyBadge = (key) => (USER_ONLY(key) ? '<span class="badge useronly" title="Applies to every workspace for safety; the Workspace switch does not change it">User only</span>' : MACHINE_ONLY(key) ? '<span class="badge useronly" title="Kept per machine in User settings; the Workspace switch does not change it">User only</span>' : '');
   const scopeBadge = (key) => { const s = S(key).scope; return userOnlyBadge(key) + (s === 'default' ? '' : `<span class="badge ${s}" title="Set in ${s} settings">${s}</span>`); };
   const resetBtn = (key) => {
     if (S(key).scope === 'default') { return ''; }
@@ -600,7 +671,7 @@
    *  opts.after: a full-width line under the row (counts, buttons); opts.badges: extra HTML after the label;
    *  opts.unit: suffix beside a number (json: what one entry is called); opts.off: why the row is unavailable right now (controls are disabled). */
   function field(key, label, desc, kind, opts = {}) {
-    const f = el('div', `field ${opts.wide ? 'wide' : ''}${USER_ONLY(key) && state.scope === 'workspace' ? ' useronly-ws' : ''}`);
+    const f = el('div', `field ${opts.wide ? 'wide' : ''}${(USER_ONLY(key) || MACHINE_ONLY(key)) && state.scope === 'workspace' ? ' useronly-ws' : ''}`);
     // Components declare the setting keys they render from and how to rebuild themselves, so a changed setting
     // refreshes just that element instead of the whole page (see refreshComponents).
     f.dataset.deps = key;
@@ -624,8 +695,10 @@
     } else if (kind === 'range') {
       const w = el('div', 'range', `<input type="range" min="${opts.min}" max="${opts.max}" step="${opts.step}" value="${esc(v)}" aria-label="${esc(label)}"><output>${esc(opts.fmt ? opts.fmt(v) : v)}</output>`);
       const r = w.querySelector('input');
-      r.oninput = () => { w.querySelector('output').textContent = opts.fmt ? opts.fmt(Number(r.value)) : r.value; };
-      r.onchange = () => set(key, Number(r.value));
+      // Screen readers announce the words shown beside the slider ("Model default"), not the raw number.
+      const say = () => { const t = opts.fmt ? opts.fmt(Number(r.value)) : r.value; w.querySelector('output').textContent = t; r.setAttribute('aria-valuetext', String(t)); };
+      say(); r.oninput = say;
+      r.onchange = () => set(key, opts.cast ? opts.cast(Number(r.value)) : Number(r.value));
       ctl.appendChild(w);
     } else if (kind === 'json') {
       // Arrays and objects without a form here: how many entries, and the key opened in settings.json (opts.unit names one entry).
@@ -696,6 +769,19 @@
   const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex]';
   /** Typing into it: a rebuild would eat the text or the caret. A switch, button or checkbox is not. */
   const isEditing = (a) => !!a && (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.tagName === 'INPUT' && !/^(checkbox|radio|range|button)$/.test(a.type)));
+  /** Runs fn once the click that moved focus has landed. Focus leaves a field on mousedown; a rebuild then (a deferred
+   *  render or refresh) would replace the button under the pointer and swallow its click, so it waits for the pointerup
+   *  (the click follows in the same task) and then a tick. */
+  let pointerDown = false;
+  window.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+  window.addEventListener('pointerup', () => { pointerDown = false; }, true);
+  window.addEventListener('pointercancel', () => { pointerDown = false; }, true);
+  function afterPointer(fn) {
+    if (!pointerDown) { setTimeout(fn, 0); return; }
+    // A pointerup the window never sees (released outside it) must not hold the rebuild forever.
+    let done = false; const run = () => { if (!done) { done = true; setTimeout(fn, 0); } };
+    window.addEventListener('pointerup', run, { once: true, capture: true }); setTimeout(run, 2000);
+  }
   /** Rebuilds only the components that depend on the changed keys. Keeps a field being typed in intact (just refreshes
    *  its label); a component whose switch or checkbox was just used is rebuilt and the focus put back on the same control. */
   function refreshComponents(keys) {
@@ -708,13 +794,27 @@
       const fk = node.contains(act) && act.dataset ? act.dataset.fk : '';
       if (fk) {
         node.replaceWith(fresh);
-        const n = fresh.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
-        if (n) { if (n.tagName !== 'BUTTON') { n.value = act.value; } n.focus({ preventScroll: true }); }
+        let n = fresh.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
+        // A button the change disabled (Move up on what is now the first entry): its enabled neighbour keeps the focus.
+        if (n && n.disabled) { n = [...n.parentElement.querySelectorAll(FOCUSABLE)].find((x) => !x.disabled) || null; }
+        if (n) { if (n.tagName !== 'BUTTON' && n.tagName === act.tagName) { n.value = act.value; } n.focus({ preventScroll: true }); }
         continue;
       }
       if (node.contains(act) && isEditing(act)) {
         const a = node.querySelector('.lbl'); const b = fresh.querySelector('.lbl');
         if (a && b) { a.replaceWith(b); }
+        // The control keeps what is being typed; once focus leaves the component (its own change/blur commit has run),
+        // it is rebuilt, so a value changed elsewhere meanwhile (settings.json, another window) does not stay stale.
+        if (!node._staleUntilBlur) {
+          node._staleUntilBlur = true;
+          const later = () => afterPointer(() => {
+            if (!node.isConnected) { node.removeEventListener('focusout', later); return; }
+            if (node.contains(document.activeElement)) { return; }
+            node.removeEventListener('focusout', later); node._staleUntilBlur = false;
+            refreshComponents(node.dataset.deps.split(','));
+          });
+          node.addEventListener('focusout', later);
+        }
         continue;
       }
       const at = node.contains(act) ? [...node.querySelectorAll(FOCUSABLE)].indexOf(act) : -1;
@@ -746,7 +846,7 @@
       const missing = '<span class="badge warn" title="This folder does not exist on this machine">not found</span>';
       own.forEach((p) => {
         const li = el('li', '', `<code title="${esc(p)}">${esc(p)}</code>${missingPath(p) ? missing : ''}<button class="reset x" title="Remove" aria-label="${esc(`Remove ${p}`)}">${I.x}</button>`);
-        li.querySelector('button').onclick = () => set(key, own.filter((x) => x !== p));
+        li.querySelector('button').onclick = () => { set(key, own.filter((x) => x !== p)); refreshComponents([key]); };
         ul.appendChild(li);
       });
       const sc = otherScope();
@@ -768,14 +868,15 @@
         if (own.includes(v)) { bad('Already in the list'); return false; }
         clear(); set(key, [...own, v]); return true;
       };
-      add.onclick = () => { if (commit(input.value)) { input.value = ''; input.focus(); } };
+      // Rebuilt at once from the page's copy, so the entry shows and a quick second add starts from the new list.
+      add.onclick = () => { if (commit(input.value)) { input.value = ''; input.focus(); refreshComponents([key]); } };
       input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); add.onclick(); } };
       input.oninput = clear;
       row.append(input, add);
       if (opts.browse) {
         const b = el('button', 'btn sm', `${I.folder}Browse…`); b.title = 'Pick a folder';
         b.onclick = () => post({ type: 'pickFolder', key });
-        onPicked[key] = (p) => { if (!(Array.isArray(ownValue(key)) ? ownValue(key) : []).includes(p)) { set(key, [...(Array.isArray(ownValue(key)) ? ownValue(key) : []), p]); } };
+        onPicked[key] = (p) => { if (!(Array.isArray(ownValue(key)) ? ownValue(key) : []).includes(p)) { set(key, [...(Array.isArray(ownValue(key)) ? ownValue(key) : []), p]); refreshComponents([key]); } };
         row.appendChild(b);
       }
       ctl.append(row, hint);
@@ -869,10 +970,11 @@
       f.innerHTML = `<div><div class="lbl">Fallback order${scopeBadge(key)}${resetBtn(key)}</div><div class="desc">When the chosen model is unavailable (server down, model removed, offline), the first available model in this list answers the turn, and the chat says so. Without a list, the best available model is used. A cloud model listed here is the only way a local model ever falls back to the cloud.</div></div>`;
       const ctl = el('div', 'ctl');
       const ol = el('ol', 'list fb-list'); ol.setAttribute('aria-label', 'Fallback models, first is tried first');
-      const write = (next) => set(key, next);
+      // Rebuilt at once, so a second quick click (up, up) acts on the new order rather than the one on screen before.
+      const write = (next) => { set(key, next); refreshComponents([key]); };
       list.forEach((id, i) => {
         const m = models.find((x) => x.id === id);
-        const li = el('li', '', `<span class="fb-n" aria-hidden="true">${i + 1}</span><span class="fb-name"><b title="${esc(id)}">${esc(nameOf(id))}</b><span class="fb-sub"><code title="${esc(id)}">${esc(id)}</code>${m ? (m.remote ? '<span class="badge" title="Prompts and code sent to this model leave this machine">cloud</span>' : '') : '<span class="badge warn" title="Not listed by any provider right now: skipped until it is">not available</span>'}</span></span><span class="fb-acts"><button class="reset" data-a="up" title="Move up" aria-label="${esc(`Move ${nameOf(id)} up`)}" ${i ? '' : 'disabled'}>${I.chev}</button><button class="reset" data-a="down" title="Move down" aria-label="${esc(`Move ${nameOf(id)} down`)}" ${i < list.length - 1 ? '' : 'disabled'}>${I.chev}</button><button class="reset x" data-a="rm" title="Remove" aria-label="${esc(`Remove ${nameOf(id)}`)}">${I.x}</button></span>`);
+        const li = el('li', '', `<span class="fb-n" aria-hidden="true">${i + 1}</span><span class="fb-name"><b title="${esc(id)}">${esc(nameOf(id))}</b><span class="fb-sub"><code title="${esc(id)}">${esc(id)}</code>${m ? (m.remote ? '<span class="badge" title="Prompts and code sent to this model leave this machine">cloud</span>' : '') : '<span class="badge warn" title="Not listed by any provider right now: skipped until it is">not available</span>'}</span></span><span class="fb-acts"><button class="reset" data-a="up" data-fk="${esc(`${key}:${id}:up`)}" title="Move up" aria-label="${esc(`Move ${nameOf(id)} up`)}" ${i ? '' : 'disabled'}>${I.chev}</button><button class="reset" data-a="down" data-fk="${esc(`${key}:${id}:down`)}" title="Move down" aria-label="${esc(`Move ${nameOf(id)} down`)}" ${i < list.length - 1 ? '' : 'disabled'}>${I.chev}</button><button class="reset x" data-a="rm" title="Remove" aria-label="${esc(`Remove ${nameOf(id)}`)}">${I.x}</button></span>`);
         li.querySelector('.fb-acts').onclick = (e) => {
           const b = e.target.closest('button[data-a]'); if (!b || b.disabled) { return; }
           const next = list.slice();
@@ -919,7 +1021,7 @@
     if (sameSection && act && /^(INPUT|TEXTAREA|SELECT)$/.test(act.tagName) && act.type !== 'search' && act.closest('main.content > .sec')) {
       if (state.renderPendingOn !== act) {
         state.renderPendingOn = act;
-        act.addEventListener('focusout', () => setTimeout(() => { if (state.renderPendingOn === act) { state.renderPendingOn = null; render(); } }), { once: true });
+        act.addEventListener('focusout', () => afterPointer(() => { if (state.renderPendingOn === act) { state.renderPendingOn = null; render(); } }), { once: true });
       }
       return;
     }
@@ -1021,7 +1123,15 @@
     const navMore = moreMenu([...navOrder.map(([id, label, icon]) => [icon, label, () => { const a = side.querySelector(`[data-sec="${id}"]`); if (a) { go(a); } }, label, id]), ...helpItems], 'navmore', {
       html: I.more, label: 'All sections', floating: true,
       onOpen: (menu) => {
-        menu.querySelectorAll('button[data-sec]').forEach((b) => { const on = b.dataset.sec === state.section; b.classList.toggle('on', on); if (on) { b.setAttribute('aria-current', 'page'); } else { b.removeAttribute('aria-current'); } });
+        const st = navStatus();
+        menu.querySelectorAll('button[data-sec]').forEach((b) => {
+          const on = b.dataset.sec === state.section; b.classList.toggle('on', on); if (on) { b.setAttribute('aria-current', 'page'); } else { b.removeAttribute('aria-current'); }
+          // The same marks as the strip, with the words for screen readers.
+          const s = st[b.dataset.sec]; let m = b.querySelector('.navst');
+          if (!s) { if (m) { m.remove(); } return; }
+          if (!m) { m = el('span'); b.appendChild(m); }
+          m.className = `navst ${s.tone}`; m.title = s.text; m.innerHTML = `<span class="sr-only">: ${esc(s.text)}</span>`;
+        });
         const cur = menu.querySelector('button.on'); if (cur) { cur.focus({ preventScroll: true }); cur.scrollIntoView({ block: 'nearest' }); }
       },
     });
@@ -1095,9 +1205,16 @@
       state.section = h.sec; state.expanded = null;
       // MCP fields live on the Servers tab; a search hit must not land on Browse.
       if (h.sec === 'mcp' && h.key) { mcpCatState().view = 'installed'; }
+      // Marketplaces sit on Customize's Plugins tab.
+      if (h.key === 'plugins.marketplaces') { (state.custom || (state.custom = { tab: 'rule', data: null, loading: 0, scope: '' })).tab = 'plugin'; }
       render();
       if (!h.key) { window.scrollTo({ top: 0 }); return; }
-      requestAnimationFrame(() => focusSetting(h.key));
+      // A row that only shows once another option is on (a sync backend's fields, OTLP's details, one MCP server's tools):
+      // say so, and offer VS Code's Settings editor, which always lists it, instead of doing nothing.
+      requestAnimationFrame(() => {
+        if (focusSetting(h.key)) { return; }
+        setTimeout(() => { if (!focusSetting(h.key)) { window.scrollTo({ top: 0 }); toast(`“${h.label}” shows on this page once the option it belongs to is on.`, 'info', { label: 'Open in VS Code Settings', msg: { type: 'command', id: 'workbench.action.openSettings', args: [`@id:localpilot.${h.key}`] } }); } }, 400);
+      });
     };
     q.oninput = () => { sel = 0; paint(); };
     q.onfocus = () => { if (q.value.trim()) { paint(); } };
@@ -1170,8 +1287,16 @@
   /** The section nav folds only in its one-line form (a sidebar narrower than 761 px); as a column every entry shows. */
   function fitNav(side) {
     const items = [...side.querySelectorAll('[data-sec]')];
-    if (getComputedStyle(side).display !== 'flex') { items.forEach((a) => a.classList.remove('ovf')); side.classList.remove('folded'); return; }
-    fitStrip(side, items, side.querySelector('[data-sec].on'));
+    if (getComputedStyle(side).display !== 'flex') { items.forEach((a) => a.classList.remove('ovf')); side.classList.remove('folded'); } else { fitStrip(side, items, side.querySelector('[data-sec].on')); }
+    // A status mark (provider down, keychain locked) on a section folded into ⋯ moves onto the ⋯ button, so it is not lost.
+    const btn = side.querySelector('.navmore > .btn'); if (!btn) { return; }
+    const hidden = items.filter((a) => a.classList.contains('ovf') && a.querySelector('.navst'));
+    const tone = hidden.some((a) => a.querySelector('.navst.err')) ? 'err' : hidden.length ? 'warn' : '';
+    let m = btn.querySelector('.navst');
+    if (!tone) { if (m) { m.remove(); } btn.setAttribute('aria-label', 'All sections'); return; }
+    if (!m) { m = el('span'); btn.appendChild(m); }
+    m.className = `navst ${tone}`; m.setAttribute('aria-hidden', 'true');
+    btn.setAttribute('aria-label', `All sections (${hidden.map((a) => a.querySelector('.navst').title).join('; ')})`);
   }
   function renderSection() {
     if (state.section !== 'dashboard' && state.dash.timer) { stopDashboardTimer(); }
@@ -1202,8 +1327,14 @@
     // In a sidebar the links stay on one line; the ones that do not fit fold into this menu (it lists them all).
     const more = moreMenu(labels.map((label) => [I.chev, label, () => jump(label)]), 'toc-more', { html: I.more, label: 'More of this page', floating: true });
     nav.appendChild(more); sec.appendChild(more._menu);
-    const fit = () => { if (getComputedStyle(nav).flexWrap === 'nowrap') { fitStrip(nav, links); } else { links.forEach((b) => b.classList.remove('ovf')); nav.classList.remove('folded'); } };
-    if (typeof ResizeObserver === 'function') { new ResizeObserver(fit).observe(nav); }
+    let ro = null;
+    const fit = () => {
+      // Every section render makes a new strip: the observer of one that left the page lets go of it.
+      if (!nav.isConnected && ro && nav._fitted) { ro.disconnect(); return; }
+      nav._fitted = true;
+      if (getComputedStyle(nav).flexWrap === 'nowrap') { fitStrip(nav, links); } else { links.forEach((b) => b.classList.remove('ovf')); nav.classList.remove('folded'); }
+    };
+    if (typeof ResizeObserver === 'function') { ro = new ResizeObserver(fit); ro.observe(nav); }
     const at = sec.querySelector(':scope > .policy') || sec.querySelector(':scope > .lead');
     if (at) { at.after(nav); } else { sec.prepend(nav); }
   }
@@ -1222,16 +1353,8 @@
 
   // ------------------------------------------------------------------ providers
   function providersList() { const v = ownValue('providers'); return Array.isArray(v) ? v.map((p) => ({ ...p })) : []; }
-  function saveProviders(list) {
-    set('providers', list);
-    // Optimistic: the next edit (or a render before the round-trip) starts from this list, not the last snapshot.
-    const s = state.data && state.data.settings.providers;
-    if (s) {
-      const copy = () => JSON.parse(JSON.stringify(list));
-      s[state.scope === 'workspace' ? 'workspaceValue' : 'userValue'] = copy();
-      if (state.scope === 'workspace' || s.workspaceValue === undefined) { s.value = copy(); }
-    }
-  }
+  /** set() applies the list to the page's copy at once, so the next edit (or a render before the round-trip) starts from it. */
+  function saveProviders(list) { set('providers', list); }
   /** " 312 GB free on that disk." under Models folder (a warning when even the smallest model would not fit); Start colibri checks again before it downloads. */
   function colibriDiskText() {
     const d = state.data && state.data.colibriDisk; if (!d || d.freeGb === undefined) { return ''; }
@@ -1441,7 +1564,10 @@
       sel.innerHTML = `<option value="">Not set</option>${ids.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('')}<option value="${OTHER}">Other…</option>`;
       sel.value = other ? OTHER : cur;
       i.hidden = !other; i.placeholder = 'any model id';
-      sel.onchange = () => { if (sel.value === OTHER) { i.hidden = false; i.focus(); return; } i.hidden = true; i.value = sel.value; commit(); };
+      // Arrowing through a closed select fires change per step on Windows and Linux: landing on Other… then only reveals
+      // the field (Tab reaches it) instead of pulling focus out of the list mid-way.
+      let keyAt = 0; sel.onkeydown = (e) => { if (/^(Arrow|Home|End|Page)/.test(e.key)) { keyAt = Date.now(); } };
+      sel.onchange = () => { if (sel.value === OTHER) { i.hidden = false; if (Date.now() - keyAt > 300) { i.focus(); } return; } i.hidden = true; i.value = sel.value; commit(); };
       wrap.append(sel, i);
     } else { wrap.appendChild(i); }
     if (loading) { wrap.appendChild(el('span', 'muted small', '<span class="spinner"></span>Loading models…')); }
@@ -1624,7 +1750,7 @@
     const commitKey = () => { const v = keyIn.value.trim(); if (stored && !v) { return; } if ((key || '') !== v) { saveKey(v); } };
     keyIn.onchange = commitKey; keyIn.onblur = commitKey;
     const keyCtl = el('div', 'btnrow'); keyCtl.style.margin = '0'; keyCtl.appendChild(keyIn);
-    if (key) { const forget = el('button', 'btn sm', `${I.trash}Remove key`); forget.title = 'Remove your API key for this provider'; forget.onclick = () => saveKey(''); keyCtl.appendChild(forget); }
+    if (key) { const forget = el('button', 'btn sm', `${I.trash}Remove key`); forget.title = 'Remove your API key for this provider'; confirmClick(forget, 'Remove the key?', () => saveKey('')); keyCtl.appendChild(forget); }
     const envBtn = keyEnvButton(p, key); if (envBtn) { keyCtl.appendChild(envBtn); }
     const keyRow = el('div', 'field'); keyRow.innerHTML = `<div><div class="lbl">Your API key</div><div class="desc">${ks.note ? `<b>${ks.note}</b> ` : ''}Kept in LocalPilot's encrypted secret store, which the <code>localpilot</code> CLI shares (Data &amp; system → Secrets).</div></div>`;
     const kc = el('div', 'ctl'); kc.appendChild(keyCtl); keyRow.appendChild(kc);
@@ -1695,7 +1821,7 @@
     const commitKey = () => { const v = keyIn.value.trim(); if (stored && !v) { return; } if ((p.apiKey || '') !== v) { upd({ apiKey: v || undefined }); } };
     keyIn.onchange = commitKey; keyIn.onblur = commitKey;
     const keyCtl = el('div', 'btnrow'); keyCtl.style.margin = '0'; keyCtl.appendChild(keyIn);
-    if (p.apiKey) { const forget = el('button', 'btn sm', `${I.trash}Remove key`); forget.title = 'Remove this provider\'s API key'; forget.onclick = () => upd({ apiKey: undefined }); keyCtl.appendChild(forget); }
+    if (p.apiKey) { const forget = el('button', 'btn sm', `${I.trash}Remove key`); forget.title = 'Remove this provider\'s API key'; confirmClick(forget, 'Remove the key?', () => upd({ apiKey: undefined })); keyCtl.appendChild(forget); }
     if (!lm) { const envBtn = keyEnvButton(p, p.apiKey); if (envBtn) { keyCtl.appendChild(envBtn); } }
     const pr = presetOf(p);
     const getKey = pr && pr.keyUrl ? ` ${extLink(pr.keyUrl, pr.group === 'gateway' ? 'Setup guide' : 'Get an API key')}` : '';
@@ -1743,7 +1869,8 @@
     const gw = pr && pr.group === 'gateway' ? pr.key : '';
     foot.innerHTML = `<button class="btn primary" id="test">${I.signal}Test connection</button>${gw ? `<button class="btn" data-cmd="localpilot.startGateway" data-args='${JSON.stringify([gw])}' title="Install it if needed, start it on 127.0.0.1 and check what it can route to">${I.play || I.bolt}Start ${esc(pr.label)}</button>` : ''}<span class="spacer"></span><button class="btn danger" id="rm" title="Remove ${esc(p.displayName || p.id)} from LocalPilot's providers">${I.trash}Remove provider</button>`;
     foot.querySelector('#test').onclick = () => { state.tests[p.id] = null; const d = c.querySelector('.dot'); d.className = 'dot busy'; post({ type: 'test', provider: p }); };
-    foot.querySelector('#rm').onclick = () => { saveProviders(list.filter((o) => o !== p)); state.expanded = null; render(); };
+    // A saved key leaves the secret store with the provider, so removing asks once more.
+    confirmClick(foot.querySelector('#rm'), `Remove ${p.displayName || p.id}?`, () => { saveProviders(list.filter((o) => o !== p)); state.expanded = null; render(); });
     body.appendChild(foot);
     if (probe) {
       const r = el('div', `prov-result ${probe.ok ? 'ok' : 'err'}`);
@@ -1951,7 +2078,7 @@
     sec.appendChild(card(
       field('contextWindow', 'Context window', 'Requested context size in tokens (<code>num_ctx</code> for Ollama), capped by the model. <b>Model maximum</b> asks for the largest window the model supports. Larger = more memory and slower prompts; the conversation is compacted before it fills up.', 'select', { options: [[0, 'Model maximum', 'largest the model supports'], [8192, '8k'], [16384, '16k'], [32768, '32k'], [65536, '64k'], [131072, '128k'], [262144, '256k']], cast: Number }),
       field('maxOutputTokens', 'Max output tokens', 'Upper bound per response for local models. Cloud models use their own limit (up to 32k) unless you change this value.', 'number', { min: 256, max: 65536, step: 256 }),
-      field('temperature', 'Temperature', '<b>Model default</b> (far left) uses each model’s own setting, as its makers tuned it; thinking models such as Gemma 4 and Qwen 3 tend to repeat themselves at low temperatures. Move it right to force one value for every model.', 'range', { min: -0.05, max: 1.5, step: 0.05, fmt: (v) => (Number(v) < 0 ? 'Model default' : Number(v).toFixed(2)) }),
+      field('temperature', 'Temperature', '<b>Model default</b> (far left) uses each model’s own setting, as its makers tuned it; thinking models such as Gemma 4 and Qwen 3 tend to repeat themselves at low temperatures. Move it right to force one value for every model.', 'range', { min: -0.05, max: 2, step: 0.05, fmt: (v) => (Number(v) < 0 ? 'Model default' : Number(v).toFixed(2)), cast: (v) => (v < 0 ? -1 : v) }),
       field('thinking', 'Extended thinking', 'For reasoning models (Ollama <code>think</code>, OpenAI <code>reasoning_effort</code>, Claude’s thinking budget). A chat can pick its own level with the <b>Think</b> chip in the composer. <b>Auto</b> thinks hard for Plan and Debug, medium for the agent, lightly for subagents and not at all for quick helpers (reviewer, inline edits, summaries). Models without thinking are left alone. Shows a collapsible “Thought for Ns” step.', 'seg', { options: [['auto', 'Auto'], ['off', 'Off'], ['on', 'On'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['max', 'Max']] }),
       field('keepAlive', 'Keep model loaded', 'How long Ollama keeps the model in memory after a request (e.g. <code>5m</code>, <code>30m</code>, <code>-1</code> = forever).', 'text', { placeholder: '30m', validate: (v) => /^(-1|0|\d+(ms|s|m|h))$/.test(v) }),
       field('prewarm', 'Pre-load the model while you type', 'Loads the chat’s model as soon as you focus the composer or switch models, so the first token is not preceded by a weight load. Ollama only; at most once every few minutes per model.', 'toggle'),
@@ -2484,7 +2611,8 @@
         const tg = el('button', `toggle ${t.off ? '' : 'on'}`); tg.setAttribute('role', 'switch'); tg.setAttribute('aria-checked', String(!t.off)); tg.setAttribute('aria-label', t.name);
         tg.title = locked ? `Off by a pattern in localpilot.disabledTools (${merged.join(', ')})` : t.off ? 'Turn on: offer this tool to the agent' : 'Turn off: never offer this tool to the agent';
         if (locked) { tg.disabled = true; }
-        tg.onclick = () => { tg.classList.toggle('on'); set('disabledTools', t.off ? own.filter((n) => n !== t.name) : [...own.filter((n) => n !== t.name), t.name]); };
+        // Read at click time (the page's copy is updated by set()), so switching two tools quickly keeps both changes.
+        tg.onclick = () => { tg.classList.toggle('on'); const now = Array.isArray(ownValue('disabledTools')) ? ownValue('disabledTools') : []; const rest = now.filter((n) => n !== t.name); set('disabledTools', tg.classList.contains('on') ? rest : [...rest, t.name]); };
         row.appendChild(tg);
         row.appendChild(el('div', 't', `<b>${esc(t.name)}</b><span>${esc(t.description || '')}</span>`));
         box.appendChild(row);
@@ -2506,6 +2634,7 @@
       field('terminal.autoDetachSeconds', 'Continue while a command keeps running after (s)', 'The command keeps running and its later output goes to a log the agent can read. <code>0</code> = never detach (stopped at its timeout).', 'number', { min: 0, max: 3600, step: 30 }),
       field('terminal.killBackgroundOnStop', 'Stop also kills background commands', 'Off: commands the agent left running in the background (a dev server) keep running after Stop; the agent can stop them with <code>kill_command</code>. Closing the window or deleting the chat always stops them.', 'toggle'),
       field('tools.timeoutSeconds', 'Tool time limit (s)', 'A tool call that runs longer gets a "Timed out" result so the agent can move on. Waiting for your approval does not count; <code>run_command</code> and subagents keep their own limits. <code>0</code> = no limit.', 'number', { min: 0, max: 86400, step: 30 }),
+      field('tools.timeouts', 'Time limit per tool', 'Override the limit above for single tools, in seconds, e.g. <code>{ "web_fetch": 60, "mcp_github__search_code": 120 }</code>. <code>0</code> = no limit for that tool.', 'json', { unit: 'tool' }),
       field('notifications', 'Notifications', 'A native notification when a chat finishes, or when an auto-approved command is still running after 30 seconds. The terminal CLI rings the bell after runs longer than 10 seconds.', 'seg', { options: [['whenHidden', 'When hidden'], ['always', 'Always'], ['off', 'Off']] })
     ));
     sec.appendChild(el('h2', 'sub', 'Edits &amp; checkpoints'));
@@ -3147,6 +3276,7 @@
     const fix = st.needsPassphrase || st.reason === 'passphrase' || st.reason === 'remote-replaced' ? syncBtn('unlock', 'Enter passphrase…', I.key, { primary: true }) : st.reason === 'auth' && (st.backend === 's3' || st.backend === 'webdav') ? syncBtn('setSecret', 'Update credentials…', I.key, { primary: true }) : '';
     const acts = on ? `${fix}${syncBtn('now', 'Sync now', I.refresh)}${st.state === 'paused' && st.reason === 'user' ? syncBtn('resume', 'Resume', I.play || I.refresh) : syncBtn('pause', 'Pause', I.pause || I.x, { disabled: st.state === 'paused' })}${syncBtn('openManager', 'Open Sync manager', I.external)}` : `${fix}${syncBtn('setup', st.configured ? 'Turn sync on…' : 'Set up sync…', I.cloud, { primary: true })}`;
     sc.innerHTML = `<div class="field wide"><div class="sync-line" role="status" aria-live="polite"><span class="dot ${dot}" aria-hidden="true"></span><b>${esc(SYNC_STATE[st.state] || st.state || '')}</b><span class="muted small">${detail}</span></div></div><div class="btnrow"><span class="muted small">End-to-end encrypted: storage only sees ciphertext. Your passphrase never leaves your devices.</span><span class="spacer"></span>${acts}</div>`;
+    sc.dataset.deps = 'sync.enabled'; // a search hit for "Sync on this device" lands on the status card and its buttons
     grid.appendChild(sc);
     // ---- storage
     const stc = el('div', 'card sync-storage');
@@ -3163,6 +3293,7 @@
     const cl = el('div', 'field wide');
     cl.innerHTML = `<div><div class="lbl">What syncs</div><div class="desc">API keys and storage credentials never sync. A category turned off stays on this device; turning it on later sends what it held back.</div></div><div class="ctl sync-catlist">${cats.map((c) => `<label class="sync-cat"><input type="checkbox" data-cat="${esc(c.id)}"${c.on ? ' checked' : ''}><span>${esc(c.label)}${c.withheld ? ` <span class="badge" title="Held back while it was off">${c.withheld} held back</span>` : ''}</span></label>`).join('')}</div>`;
     cl.querySelectorAll('[data-cat]').forEach((x) => (x.onchange = () => post({ type: 'syncAction', action: 'setCategory', category: x.dataset.cat, on: x.checked })));
+    cl.dataset.deps = 'sync.categories';
     cc.appendChild(cl);
     cc.appendChild(field('sync.intervalMinutes', 'Sync every', 'Also 15 s after a change, when the window gets focus, and on Sync now.', 'number', { min: 1, max: 1440, step: 1, unit: 'min' }));
     cc.appendChild(field('sync.maxAttachmentMB', 'Largest attachment', 'Bigger ones stay on this device. With Git, attachments over 5 MB always do.', 'number', { min: 0, max: 2048, step: 1, unit: 'MB' }));
@@ -3235,7 +3366,7 @@
     for (const s of sorted) {
       if (q && !`${s.name} ${s.description}`.toLowerCase().includes(q)) { continue; }
       const row = el('div', `mrow sk ${s.disabled ? 'off' : ''}`);
-      const tg = el('button', `toggle ${s.disabled ? '' : 'on'}`); tg.setAttribute('role', 'switch'); tg.title = s.disabled ? 'Enable: the agent can see and load this skill' : 'Disable: hidden from the agent, stays on disk';
+      const tg = el('button', `toggle ${s.disabled ? '' : 'on'}`); tg.setAttribute('role', 'switch'); tg.setAttribute('aria-checked', String(!s.disabled)); tg.setAttribute('aria-label', `Skill ${s.name}`); tg.title = s.disabled ? 'Enable: the agent can see and load this skill' : 'Disable: hidden from the agent, stays on disk';
       tg.onclick = () => { tg.classList.toggle('on'); post({ type: 'toggleSkill', name: s.name, enabled: !!s.disabled }); };
       row.appendChild(tg); lockAlwaysOn(tg, s);
       row.appendChild(el('span', 'ic brand-mark sk-ic', I.book));
@@ -3710,7 +3841,7 @@
     const orgSrv = new Set(pol ? pol.mcpServers : []);
     const alwaysOn = new Set(pol ? pol.mcpAlwaysEnabled : []);
     const names = [...new Set([...orgSrv, ...Object.keys(servers), ...status.keys()])];
-    const list = el('div');
+    const list = el('div'); list.dataset.deps = 'mcpServers';
     if (!names.length) { list.appendChild(emptyEl(I.plug, 'No MCP servers configured. Add one below — for example the filesystem or GitHub server from <code>@modelcontextprotocol</code>.')); }
     for (const name of names) {
       const st = status.get(name);
@@ -3879,7 +4010,9 @@
         sel.innerHTML = [['', `Default · ${def}`], ['always', 'Allow'], ['ask', 'Ask'], ['never', 'Block']].map(([v, l]) => `<option value="${v}"${(mine[t.name] || '') === v ? ' selected' : ''}${v === 'always' && floor ? ' disabled' : ''}>${esc(l)}</option>`).join('');
         if (mine[t.name]) { item.classList.add('set', `appr-${mine[t.name]}`); }
         sel.onchange = () => {
-          const next = { ...all, [name]: { ...mine } };
+          // From the page's current copy, not the one this list was drawn from: two quick picks both stay.
+          const cur = val('mcp.toolApprovals'); const now = cur && typeof cur === 'object' ? cur : {};
+          const next = { ...now, [name]: { ...(now[name] || {}) } };
           if (sel.value) { next[name][t.name] = sel.value; } else { delete next[name][t.name]; }
           if (!Object.keys(next[name]).length) { delete next[name]; }
           set('mcp.toolApprovals', next);
@@ -4561,7 +4694,8 @@
     const bar = el('div', 'dash-bar');
     const seg = el('div', 'seg');
     // The section is rebuilt on a range change, so focus moves to the new selected option (arrow keys keep working).
-    for (const [d, l] of DASH_RANGES) { const b = el('button', state.dash.days === d ? 'on' : '', esc(l)); b.onclick = () => { if (state.dash.days === d) { return; } const had = seg.contains(document.activeElement); state.dash.days = d; state.dash.error = ''; render(); const n = had && app.querySelector('.dash-bar .seg button.on'); if (n) { n.focus({ preventScroll: true }); } }; seg.appendChild(b); }
+    // Narrow dashboards show 7d / 30d / 90d (settings.css), the full words stay the accessible name.
+    for (const [d, l] of DASH_RANGES) { const short = l.replace(/^(\d+) days$/, '$1d'); const b = el('button', state.dash.days === d ? 'on' : '', short === l ? esc(l) : `<span class="long">${esc(l)}</span><span class="short" aria-hidden="true">${esc(short)}</span>`); if (short !== l) { b.setAttribute('aria-label', l); } b.onclick = () => { if (state.dash.days === d) { return; } const had = seg.contains(document.activeElement); state.dash.days = d; state.dash.error = ''; render(); const n = had && app.querySelector('.dash-bar .seg button.on'); if (n) { n.focus({ preventScroll: true }); } }; seg.appendChild(b); }
     seg.setAttribute('role', 'radiogroup'); seg.setAttribute('aria-label', 'Time range'); radioGroup(seg);
     bar.appendChild(seg);
     const acts = el('div', 'dash-acts');
@@ -4742,7 +4876,8 @@
     for (const [id, label] of OTLP_EXPORTERS) {
       const l = el('label', 'check'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = exp.includes(id); cb.disabled = !!r.off; if (r.off) { cb.title = r.off; }
       cb.onchange = () => {
-        const next = cb.checked ? [...exp.filter((x) => x !== id), id] : exp.filter((x) => x !== id);
+        const now = Array.isArray(val(key)) ? val(key) : exp; // the page's current copy: two quick clicks both count
+        const next = cb.checked ? [...now.filter((x) => x !== id), id] : now.filter((x) => x !== id);
         if (!next.length) { cb.checked = true; toast('Keep at least one exporter', 'error'); return; }
         set(key, OTLP_EXPORTERS.map(([x]) => x).filter((x) => next.includes(x)));
       };
@@ -5403,10 +5538,25 @@
   // Icon-only buttons need an accessible name: one with only a title (open, remove, cancel…) gets it as its aria-label,
   // whichever renderer built it.
   const nameIconButtons = (root) => { for (const b of root.querySelectorAll('button[title]:not([aria-label])')) { if (b.querySelector('svg') && !b.textContent.trim()) { b.setAttribute('aria-label', b.title); } } };
-  new MutationObserver((ms) => { for (const m of ms) { for (const n of m.addedNodes) { if (n.nodeType === 1) { nameIconButtons(n.matches('button') ? n.parentNode || n : n); } } } }).observe(app, { childList: true, subtree: true });
+  // Links without an href (they post to the host) are not focusable on their own: give them a tab stop and a role, and
+  // toggle buttons drawn with an .on class say whether they are pressed.
+  const keyboardable = (root) => {
+    for (const a of root.querySelectorAll('a:not([href]):not([tabindex])')) { a.tabIndex = 0; if (!a.getAttribute('role')) { a.setAttribute('role', a.dataset.url ? 'link' : 'button'); } }
+    for (const b of root.querySelectorAll('button:is(.chip, .ap, .mdl):not([role]):not([aria-pressed])')) { b.setAttribute('aria-pressed', String(b.classList.contains('on'))); }
+  };
+  new MutationObserver((ms) => { for (const m of ms) { for (const n of m.addedNodes) { if (n.nodeType === 1) { const r = n.matches('button, a') ? n.parentNode || n : n; nameIconButtons(r); keyboardable(r); } } } }).observe(app, { childList: true, subtree: true });
+  // Enter (and Space for a role=button one) activates such a link, unless its own handler already did.
+  document.addEventListener('keydown', (e) => {
+    const a = e.target; if (e.defaultPrevented || !a || a.tagName !== 'A' || a.hasAttribute('href')) { return; }
+    if (e.key === 'Enter' || (e.key === ' ' && a.getAttribute('role') === 'button')) { e.preventDefault(); a.click(); }
+  });
+  // A switch whose handler flips only its .on class (skills, rules, tools) also flips what screen readers hear.
+  document.addEventListener('click', (e) => { const sw = e.target.closest && e.target.closest('button[role="switch"]'); if (sw) { sw.setAttribute('aria-checked', String(sw.classList.contains('on'))); } });
   // Copyable text (endpoint URLs, model ids): any [data-copy] element, wherever a re-render puts it.
   document.addEventListener('click', (e) => { const c = e.target.closest && e.target.closest('[data-copy]'); if (!c) { return; } Promise.resolve().then(() => navigator.clipboard.writeText(c.dataset.copy)).then(() => { copied(c); toast(`Copied ${c.dataset.copy}`); }, () => toast('Could not copy to the clipboard', 'error')); });
-  window.addEventListener('error', (e) => reportError('uncaught', e.error || e.message));
+  // "ResizeObserver loop completed with undelivered notifications" is Chromium's notice that a fit (nav, tables) changed a
+  // size inside its own observer; the next frame delivers the rest. It is not an error, so it does not go to the log.
+  window.addEventListener('error', (e) => { if (/ResizeObserver loop/i.test(String(e.message || ''))) { return; } reportError('uncaught', e.error || e.message); });
   window.addEventListener('unhandledrejection', (e) => reportError('unhandled rejection', e.reason));
   window.addEventListener('message', (ev) => {
     const m = ev.data;
@@ -5417,6 +5567,7 @@
     switch (m.type) {
       case 'state': {
         const prev = state.data;
+        if (prev && prev.settings && m.settings) { holdPending(prev.settings, m.settings); }
         state.data = m;
         applyAppearance(appearanceFrom(m.settings));
         const nav = !prev || m.navigate !== false;
@@ -5439,6 +5590,7 @@
         // A settings round-trip: find what actually changed and refresh only those components.
         const keys = new Set([...Object.keys(prev.settings || {}), ...Object.keys(m.settings || {})]);
         const changed = [...keys].filter((k) => JSON.stringify((prev.settings || {})[k]) !== JSON.stringify((m.settings || {})[k]));
+        takeTouched(changed);
         // The resolved OTLP target (environment variables included) feeds the privacy wording and the Telemetry rows.
         if (JSON.stringify(prev.otlp) !== JSON.stringify(m.otlp)) { changed.push(...PRIVACY_DEPS, 'telemetry.otlp.enabled', 'telemetry.otlp.headers', 'telemetry.otlp.metricsInterval'); }
         const SECTION_DATA = { agent: ['terminalProfiles', 'autoRepos'], providers: ['models'], models: ['models'], gallery: ['models'], skills: ['skills', 'agents', 'learning'], customize: ['skills'], completions: ['models'], memory: ['memory', 'sessions'], mcp: ['mcp'], shortcuts: ['shortcuts', 'isMac'], advanced: ['models', 'sessions', 'version'] };
