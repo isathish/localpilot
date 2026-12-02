@@ -4,6 +4,8 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+## 1.13.0 — 2026-12-02
+
 ### Added
 - **Visual Studio: LocalPilot opens like Copilot Chat.** The chat docks next to Solution Explorer and opens when Visual Studio starts, with or without a solution. If you close it, it stays closed until the next start, and **Show the chat when Visual Studio starts** in Tools > Options > LocalPilot turns this off. It is also in **View > LocalPilot Chat**, on the Standard toolbar, in the **Extensions** menu and on <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+L</kbd> (Ctrl+Alt+L is Solution Explorer in Visual Studio). The editor's **LocalPilot** menu adds **Ask LocalPilot** and **Add Selection to Chat**, and Solution Explorer adds **Add File to LocalPilot Chat**.
 - **Visual Studio: chat with no code open.** With no solution, the agent works in `%USERPROFILE%\LocalPilot` and the window says so. When you open a solution, an empty chat moves to its folder; a chat that already has messages offers **Start a new chat there**.
