@@ -17,12 +17,12 @@ Set your expectations first. A 7B or 14B local model is weaker than frontier clo
 1. Install LocalPilot from the [Marketplace]({{ site.marketplace }}) or as a [VSIX]({{ site.download }}).
 2. Open the LocalPilot sidebar and click **Set up automatically**.
 
-LocalPilot installs Ollama if it is missing (Homebrew, winget or the official script), starts it, and downloads a starter set sized to your machine's *model budget*:
+LocalPilot installs Ollama in the background if it is missing (without admin rights: the official app on macOS, winget or the silent installer on Windows, a user-space archive on Linux; Homebrew, winget or `install.sh` in a terminal if that fails), starts it, and downloads a starter set sized to your machine's *model budget*:
 
 | Model budget | Agent model | Completions |
 |---|---|---|
 | 9 GB or more | `gemma4:e4b` | `starcoder2:3b`, if it fits alongside |
-| 4–9 GB | `gemma4:e2b` | none |
+| 4–9 GB | `gemma4:e2b` | `starcoder2:3b`, if it fits alongside |
 | 2.5–4 GB | `llama3.2:3b` | none |
 | below 2.5 GB | `llama3.2:1b` or `smollm2:360m` | none |
 
@@ -48,7 +48,7 @@ To check that Ollama is reachable, run `curl http://localhost:11434/api/version`
 |---|---|
 | Tool calling | Native `/api/chat` tools for models that report tool support. Other models get a text-based tool protocol. |
 | Context size | Sends `num_ctx` with every request (`localpilot.contextWindow`, default `32768`), then prunes and compacts history as the chat grows. |
-| Thinking models | `localpilot.thinking` (default `auto`; also `off`, `on`, `low`, `medium`, `high`) sets Ollama's `think` option. `auto` picks the effort per task. The reasoning shows as a collapsed step. |
+| Thinking models | `localpilot.thinking` (default `auto`; also `off`, `on`, `low`, `medium`, `high`, `max`) sets Ollama's `think` option. `auto` picks the effort per task. The reasoning shows as a collapsed step. |
 | Images | Screenshots and pasted images go to a vision model such as `gemma4`, `qwen2.5vl` or `gemma3`. |
 | Inline completions | Off by default. Turn on `localpilot.inlineCompletion.enabled`. LocalPilot then uses Ollama's FIM `suffix` support with the smallest FIM-capable model that fits, unless you set `localpilot.inlineCompletion.model`. |
 | Model management | **Settings → Models** pulls and removes models with progress, marks each size *fits*, *tight* or *too big*, and lets you switch models on or off. |

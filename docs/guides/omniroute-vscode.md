@@ -12,13 +12,13 @@ Because a gateway forwards your prompts to cloud models, LocalPilot marks it as 
 
 ## Start a gateway from LocalPilot
 
-Run **LocalPilot: Start Gateway** from the Command Palette and pick OmniRoute or LiteLLM. Or press **Start OmniRoute** / **Start LiteLLM proxy** on the gateway's card in **Settings → Providers**. It handles each starting point:
+Run **LocalPilot: Start Gateway (OmniRoute or LiteLLM)** from the Command Palette and pick OmniRoute or LiteLLM. Or press **Start OmniRoute** / **Start LiteLLM proxy** on the gateway's card in **Settings → Providers**. It handles each starting point:
 
 | Situation | What happens |
 |---|---|
 | The gateway already runs | It is added as a provider (marked **cloud**) and LocalPilot reports what it can route to. It is not started twice. |
 | It is installed but not running | It starts in a terminal named *LocalPilot · OmniRoute*, bound to `127.0.0.1` only. LocalPilot waits until `/v1/models` answers, then adds it. |
-| OmniRoute is not installed | LocalPilot checks for Node.js 22.22+ or 24–26 and npm, and tells you what to install if they are missing. After you confirm, it runs `npm install -g omniroute` and starts it. **Copy command** gives you the line instead. |
+| OmniRoute is not installed | LocalPilot checks for Node.js 22.22.2+ or 24–26 and npm, and tells you what to install if they are missing. After you confirm, it runs `npm install -g omniroute` and starts it. **Copy command** gives you the line instead. |
 | LiteLLM is not installed | LocalPilot runs `python3 -m pip install --user 'litellm[proxy]'` (`py -3` on Windows). Run Start Gateway again afterwards, since pip may install `litellm` to a folder that is not on your PATH yet. |
 | LiteLLM has no config | LocalPilot asks for your proxy config file (`model_list`) and remembers it in `localpilot.gateways.litellmConfig`. |
 | Another program holds the port | It offers the next free port and updates the provider. |
@@ -37,7 +37,7 @@ OmniRoute binds to every network interface by default. LocalPilot always sets `O
 
 ## Connecting providers in OmniRoute
 
-A fresh OmniRoute has no upstream providers. It lists only its own routes (`auto`, `auto/coding`, `auto/fast`…), and a request has nowhere to go. LocalPilot checks for this when the gateway starts. It shows **OmniRoute is running but has no provider connected** with **Open dashboard** and **Refresh models**.
+A fresh OmniRoute has no upstream providers. It lists only its own routes (`auto`, `auto/coding`, `auto/fast`…), and a request has nowhere to go. LocalPilot checks for this when the gateway starts. It then says that OmniRoute is running but has no provider connected, with **Open dashboard** and **Refresh models**.
 
 1. Open the dashboard (`http://127.0.0.1:20128/`) and connect a provider under **Providers**. That can be an API key, a subscription, or one of its free tiers.
 2. Press **Refresh models**, or run Start Gateway again. Provider models appear next to the routes, as `omniroute/openai/gpt-5.4`, `omniroute/glm/glm-5.2` and so on.

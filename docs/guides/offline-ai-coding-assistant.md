@@ -32,7 +32,7 @@ The extension sends no telemetry and has no update check. VS Code itself may sti
    shasum -a 256 -c --ignore-missing SHA256SUMS.txt    # macOS
    ```
 
-3. **Block network tools.** Set `localpilot.approvals.network` to `never`. This blocks web search, web fetch, the browser tools and all MCP tools. Use `ask` instead if you want to approve each call, for example for an MCP server on your LAN.
+3. **Block network tools.** Set `localpilot.approvals.network` to `never`. This blocks web search, web fetch, the agent's `security_scan` tool (it queries OSV.dev) and the browser tools. MCP tools have their own setting: set `localpilot.approvals.mcp` to `never`, or to `ask` to approve each call, for example for an MCP server on your LAN.
 4. **Turn off the skill index.** Set `localpilot.skills.autoInstall` to `off`. Built-in skills and skills already in your project keep working.
 5. **Review commands.** Keep `localpilot.approvals.terminal` at its default `ask`, so you approve every shell command.
 6. **Check what changed.** The Agents panel lists every file each session touched, and you can undo a session's edits.
@@ -42,6 +42,7 @@ The extension sends no telemetry and has no update check. VS Code itself may sti
 {
   "localpilot.providers": [{ "id": "ollama", "type": "ollama", "baseUrl": "http://127.0.0.1:11434" }],
   "localpilot.approvals.network": "never",
+  "localpilot.approvals.mcp": "never",
   "localpilot.approvals.terminal": "ask",
   "localpilot.skills.autoInstall": "off",
   // VS Code's own settings, not LocalPilot's:
