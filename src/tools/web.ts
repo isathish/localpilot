@@ -98,9 +98,13 @@ export function isTextContentType(ct: string): boolean {
   return !t || t.startsWith('text/') || /^application\/(json|xml|xhtml\+xml|javascript|ecmascript|x-javascript|x-yaml|yaml|toml|x-toml|ld\+json|graphql|x-www-form-urlencoded|x-ndjson|ndjson|csv|x-sh|x-httpd-php|rtf)$/.test(t) || /\+(json|xml)$/.test(t);
 }
 
+const DEFAULT_FETCH_CHARS = 20_000;
+/** Most characters web_fetch returns, whatever `max_chars` asks for. */
+export const MAX_FETCH_CHARS = 500_000;
+
 /** Most bytes of a response body web_fetch reads: enough for `max` characters of text out of a heavy HTML page. */
 export function fetchByteCap(maxChars: number): number {
-  return Math.min(8 * 1024 * 1024, Math.max(1024 * 1024, maxChars * 16));
+  return Math.min(8 * 1024 * 1024, Math.max(1024 * 1024, (Number.isFinite(maxChars) ? maxChars : DEFAULT_FETCH_CHARS) * 16));
 }
 
 /** The body's first `cap` bytes as text (the rest is never downloaded), and whether it was cut. */
@@ -148,7 +152,9 @@ async function readCapped(res: Response, cap: number): Promise<{ text: string; c
 }
 
 /** A page as readable text (HTML converted), cut at `max` characters; also used for `@https://…` mentions. */
-export async function fetchReadable(url: string, max: number, signal?: AbortSignal): Promise<{ text: string; error?: string }> {
+export async function fetchReadable(url: string, maxChars: number, signal?: AbortSignal): Promise<{ text: string; error?: string }> {
+  // `max_chars` comes from the model: a string, 0, a negative or a huge value must not lift the byte cap (NaN did).
+  const max = Number.isFinite(maxChars) && maxChars >= 1 ? Math.min(Math.floor(maxChars), MAX_FETCH_CHARS) : DEFAULT_FETCH_CHARS;
   const res = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/json,text/plain,*/*' }, signal: withTimeout(20_000, signal), redirect: 'follow' });
   if (!res.ok) {
     await res.body?.cancel().catch(() => undefined);

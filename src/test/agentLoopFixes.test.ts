@@ -209,6 +209,67 @@ suite('Agent loop fixes: Stop, prompt stability, output limits, streaming, fallb
     assert.ok(ran >= 1);
   });
 
+  test('a reply that finishes just as Stop is pressed ends the turn stopped, not completed', async () => {
+    const ac = new AbortController();
+    const p = provider(async function* () {
+      yield { type: 'text', text: 'Almost done.' };
+      ac.abort();
+      yield { type: 'done', finishReason: 'stop' };
+    });
+    const h = harness(p);
+    const s = newSession();
+    let r: { events: AgentEvent[] };
+    try {
+      r = await turn(h, s, 'Explain.', { signal: ac.signal });
+    } finally {
+      h.dispose();
+    }
+    const end = r.events.find((e) => e.type === 'turn_end')?.payload as { completed?: boolean } | undefined;
+    assert.ok(!end?.completed, `turn_end: ${JSON.stringify(end)}`);
+    assert.strictEqual(s.messages.filter((m) => m.role === 'assistant').pop()?.meta?.stopped, true, 'the partial reply is kept, marked stopped');
+  });
+
+  test('a run that throws mid-request leaves no in-flight model request behind', async () => {
+    const p = provider(async function* () {
+      yield { type: 'text', text: 'Answer.' };
+      yield { type: 'done', finishReason: 'stop' };
+    });
+    const h = harness(p);
+    try {
+      await assert.rejects(
+        h.runner.run({ session: newSession(), userMessage: { role: 'user', content: 'Hi' }, emit: () => undefined, signal: new AbortController().signal, requestApproval: async () => true, unattended: true, scratch: true, onUsage: () => { throw new Error('usage sink broke'); } }),
+        /usage sink broke/
+      );
+      assert.deepStrictEqual(h.runner.activeModelRequests, [], 'the model is not left busy');
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test('a mutating command resets the identical-call count: the same test command after `sed -i` is not refused', async () => {
+    const script = ['npm test', 'npm test', 'npm test', 'sed -i s/a/b/ f.txt', 'npm test'];
+    const p = provider(async function* (_o, n) {
+      if (n <= script.length) {
+        yield { type: 'tool_call', call: { id: `c${n}`, name: 'run_command', arguments: JSON.stringify({ command: script[n - 1] }) } };
+        yield { type: 'done', finishReason: 'tool_calls' };
+        return;
+      }
+      yield { type: 'text', text: 'Done.' };
+      yield { type: 'done', finishReason: 'stop' };
+    });
+    const ran: string[] = [];
+    const run = tool('run_command', async (a) => (ran.push(String(a.command)), { content: 'ok' }), 'terminal');
+    const h = harness(p, [run]);
+    try {
+      const { events } = await turn(h, newSession(), 'Fix and test.');
+      const refused = events.filter((e) => e.type === 'tool_end' && /Refused: this exact call/.test(String((e.payload as { content?: string }).content)));
+      assert.strictEqual(refused.length, 0, JSON.stringify(refused));
+      assert.deepStrictEqual(ran, script);
+    } finally {
+      h.dispose();
+    }
+  });
+
   test('keepStoppedPartial gives complete text-protocol calls a "Not run" result and joins a continued reply', () => {
     const s = newSession();
     const defs = [{ name: 'read_file', description: '', parameters: { type: 'object' as const, properties: { path: { type: 'string' } } } }];

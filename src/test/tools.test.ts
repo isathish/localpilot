@@ -70,6 +70,9 @@ suite('Filesystem tools', () => {
       assert.strictEqual(resolveWorkspacePath(path.join(root(), 'src', 'a.ts'), ctx({ workspaceRoot: wt })).fsPath, fsp(path.join(root(), 'src', 'a.ts')));
       assert.strictEqual(resolveWorkspacePath(path.join(root(), 'src', 'a.ts'), iso).fsPath, fsp(path.join(wt, 'src', 'a.ts')));
       assert.strictEqual(resolveWorkspacePath('src/a.ts', iso).fsPath, fsp(path.join(wt, 'src', 'a.ts')));
+      // A relative path that climbs out of the copy into the real folder lands in the copy too.
+      const climb = path.join(path.relative(wt, root()), 'src', 'a.ts');
+      assert.strictEqual(resolveWorkspacePath(climb, iso).fsPath, fsp(path.join(wt, 'src', 'a.ts')), climb);
       assert.strictEqual(displayPath(vscode.Uri.file(path.join(wt, 'src', 'a.ts')), iso), path.join('src', 'a.ts'));
       assert.strictEqual(displayPath(vscode.Uri.file(wt), iso), '.');
     } finally {

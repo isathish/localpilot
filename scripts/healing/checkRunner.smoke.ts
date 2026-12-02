@@ -172,6 +172,29 @@ export async function checkRunnerSmoke(check: Check): Promise<void> {
       check('baseline past deadline: all skipped SKIP_DEADLINE, nothing run', b.budgetExhausted && !fake3.calls.length && b.results.length === 2 && b.results.every((x) => x.status === 'skipped' && x.skipReason === SKIP_DEADLINE && !x.failures.length), b.results);
     }
 
+    // ---- a timer that fires before the clock agrees still names the limit it stood for ----
+    {
+      // The runner's clock runs at half speed: when a deadline-bound timer fires, `now()` is still before the deadline
+      // (a real timer firing a millisecond early, magnified).
+      const t0 = Date.now();
+      const lag = () => t0 + Math.floor((Date.now() - t0) / 2);
+      const r = await new CheckRunner({ exec: fakeExec({ 'npm:build': hang }).exec, semaphore: new CheckSemaphore(1), classify, now: lag })
+        .runStages({ specs: NODE_SPECS(), root, changedFiles: ['src/a.ts'], scoped: true, budgetMs: 60_000, deadlineAt: lag() + 120, signal, cache: {} });
+      const skipped = r.results.filter((x) => x.status === 'skipped');
+      check('deadline-bound kill: later checks skipped with SKIP_DEADLINE, not SKIP_BUDGET', r.budgetExhausted && skipped.length > 0 && skipped.every((x) => x.skipReason === SKIP_DEADLINE), r.results);
+      const sem = new CheckSemaphore(1);
+      const holderCtrl = new AbortController();
+      const holder = new CheckRunner({ exec: fakeExec({ 'npm:build': hang }).exec, semaphore: sem, classify })
+        .runStages({ specs: NODE_SPECS(), root, changedFiles: ['src/a.ts'], scoped: true, budgetMs: 60_000, signal: holderCtrl.signal, cache: {} })
+        .then(() => undefined, () => undefined);
+      await new Promise((res) => setTimeout(res, 20));
+      const w = await new CheckRunner({ exec: fakeExec({}).exec, semaphore: sem, classify, now: lag })
+        .runStages({ specs: NODE_SPECS(), root, changedFiles: ['src/a.ts'], scoped: true, budgetMs: 60_000, deadlineAt: lag() + 120, signal, cache: {} });
+      check('deadline-bound semaphore wait: checks skipped with SKIP_DEADLINE', w.budgetExhausted && w.results.length > 0 && w.results.every((x) => x.status === 'skipped' && x.skipReason === SKIP_DEADLINE), w.results);
+      holderCtrl.abort();
+      await holder;
+    }
+
     // ---- semaphore wait is bounded by the budget ----
     {
       const sem = new CheckSemaphore(1);

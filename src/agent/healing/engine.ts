@@ -5,7 +5,7 @@ import * as path from 'path';
 import type { AgentEvent, ApprovalOptions, TodoItem, ToolCall, ToolCallDecision, ToolResult } from '../../types';
 import type { TelemetryInput, TelemetrySummary } from '../../telemetry/telemetry';
 import { isSafeHealingCheck } from '../commandGuard';
-import { classifyModelError, retryDelayMs, type ModelFailure } from '../resilience';
+import { classifyModelError, isRejectedRequest, retryDelayMs, type ModelFailure } from '../resilience';
 import { checkDefiningEdit } from './checkDefining';
 import { CheckRunner, STAGE_ORDER, type CheckStage, type Fingerprint, type SecurityScan } from './checkRunner';
 import { checkDefiningFiles, definitionBodies, fastSpecs, isInCheckScope, type DiscoverOptions } from './checks';
@@ -725,7 +725,8 @@ export class HealingEngine {
     for (let pass = 0; pass < STAGE_ORDER.length + 1; pass++) {
       const r = await this.runner.runStages({
         specs: run, root: this.root, changedFiles: this.pm.changedFiles(), scoped: worker || cfg.scopeTests, fullTests: !worker,
-        budgetMs, deadlineAt: this.inRecovery() ? this.state.deadlineAt : undefined, signal: this.ctx.signal, cache: this.state.checks, stagesFrom: from,
+        // One budget for the whole gate (`checkTimeBudgetSeconds` is its total): a timeout rerun or the next stage gets what is left.
+        budgetMs: Math.max(0, budgetMs - (this.now() - gateStart)), deadlineAt: this.inRecovery() ? this.state.deadlineAt : undefined, signal: this.ctx.signal, cache: this.state.checks, stagesFrom: from,
       });
       let mine = r.results.map((x) => ({ ...x, failures: this.attributed(x.failures) }));
       if (await this.lazyBaseline(mine, gateStart, budgetMs)) {
@@ -944,7 +945,7 @@ export class HealingEngine {
     await this.ready;
     const cfg = this.cfg();
     const f = classify({ kind: 'model', failure: kind, error, modelName: ctx.modelName ?? '', root: this.root })[0];
-    const reasonOf = (x?: Failure): EscalationReason => (x?.category === 'permission' ? 'credentials' : 'model_unavailable');
+    const reasonOf = (x?: Failure): EscalationReason => (x?.category === 'permission' ? 'credentials' : isRejectedRequest(kind as ModelFailure, error) ? 'model_rejected' : 'model_unavailable');
     if (!f || ctx.streamed || this.ctx.signal.aborted) {
       return { decision: this.ctx.signal.aborted ? { action: 'cancel' } : { action: 'escalate', reason: reasonOf(f) }, failure: f };
     }

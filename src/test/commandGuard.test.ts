@@ -1,6 +1,6 @@
 import * as assert from 'assert';
-import { checkReadOnlyCommand, isReadOnlyOrSafe } from '../agent/commandGuard';
-import { COMMAND_GUARD_CASES } from './commandGuardCases';
+import { checkReadOnlyCommand, destructiveReason, isReadOnlyOrSafe } from '../agent/commandGuard';
+import { COMMAND_GUARD_CASES, DESTRUCTIVE_CASES } from './commandGuardCases';
 
 suite('Plan/Ask mode command guard', () => {
   test(`${COMMAND_GUARD_CASES.length} commands are classified as read-only or mutating`, () => {
@@ -54,5 +54,11 @@ suite('Plan/Ask mode command guard', () => {
     assert.ok(checkReadOnlyCommand('FOO=1 npm test', { windows: false }).ok && checkReadOnlyCommand('git -C sub log', { windows: false }).ok);
     const v = isReadOnlyOrSafe('node build.js', { windows: false });
     assert.ok(!v.ok && /not a known/.test(v.reason));
+  });
+
+  test(`${DESTRUCTIVE_CASES.length} commands are flagged destructive through quoting, chaining, subshells and wrappers`, () => {
+    const wrong = DESTRUCTIVE_CASES.filter(([cmd, d]) => (destructiveReason(cmd) !== undefined) !== d).map(([cmd, d]) => `${JSON.stringify(cmd)}: expected ${d ? 'destructive' : 'not destructive'}`);
+    assert.deepStrictEqual(wrong, []);
+    assert.match(destructiveReason('ls && rm -rf ~/x') ?? '', /rm/);
   });
 });
