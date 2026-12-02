@@ -13,4 +13,12 @@ internal static class PackageIds
     public const int ExplainQuery = 0x0101;
     public const int AddQueryToChat = 0x0102;
     public const int ShowChatTools = 0x0103;
+
+    // Chat and Settings commands (0x0200 range; the SQL commands use their own range).
+    public const string SettingsWindowGuidString = "ab3625b8-23b7-4006-a547-c2723a8a03a3";
+
+    public const int ShowSettings = 0x0200;
+    public const int NewChat = 0x0201;
+    public const int StopChat = 0x0202;
+    public const int RestartAgent = 0x0203;
 }
