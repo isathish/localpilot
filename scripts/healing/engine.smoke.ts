@@ -30,6 +30,8 @@ const PKG = JSON.stringify({ name: 'demo', scripts: { typecheck: 'tsc --noEmit',
 interface ExecCall {
   command: string;
   flags: HealingExecFlags;
+  /** The per-check limit the runner gave the executor. */
+  timeoutSeconds: number;
 }
 
 interface Harness {
@@ -64,6 +66,8 @@ interface HarnessOptions {
   sid?: string;
   clock?: { t: number };
   securityScan?: SecurityScan;
+  /** Replaces the scripted check result (undefined: the default). */
+  check?: (command: string, clock: { t: number }) => ExecResult | undefined;
 }
 
 const temps: string[] = [];
@@ -169,11 +173,11 @@ function harness(o: HarnessOptions = {}): Harness {
     emit: (e) => events.push(e),
     unattended: o.unattended,
     exec: async (spec, _signal, flags) => {
-      calls.push({ command: spec.command, flags });
+      calls.push({ command: spec.command, flags, timeoutSeconds: spec.timeoutSeconds });
       if (flags.kind === 'install') {
         return o.install ? o.install(spec.command) : { exitCode: 0, output: 'added 1 package' };
       }
-      return fakeCheck(root, spec.command);
+      return o.check?.(spec.command, clock) ?? fakeCheck(root, spec.command);
     },
     injectHidden: (m) => injected.push(m),
     turnKey: 1,
@@ -334,6 +338,27 @@ export async function engineSmoke(check: Check): Promise<void> {
       const text = await h.engine.escalate('deadline');
       check('deadline escalation names the budget', /deadline of 1 min/.test(text), text);
       check('deadline escalation is incomplete', h.engine.snapshot().outcome === 'incomplete');
+      await h.engine.dispose();
+    }
+
+    // ---- the check time budget is one total for the gate, timeout reruns included ----
+    {
+      let typechecks = 0;
+      const h = harness({
+        cfg: { checkTimeBudgetSeconds: 100 },
+        // The first typecheck runs into its own (spec) timeout after 70 s; the rerun with a doubled timeout passes.
+        check: (command, clock) => {
+          if (command !== 'npm run typecheck') {
+            return undefined;
+          }
+          clock.t += 70_000;
+          return ++typechecks === 1 ? { exitCode: null, output: '', timedOut: true } : { exitCode: 0, output: '' };
+        },
+      });
+      await h.edit('src/a.ts', 'export const a: number = 2;\n');
+      await h.done();
+      const runs = h.calls.filter((c) => c.command === 'npm run typecheck');
+      check('timeout rerun gets what is left of the gate budget (30 s), not a fresh 100 s', runs.length === 2 && runs[1].timeoutSeconds <= 30, runs.map((c) => c.timeoutSeconds));
       await h.engine.dispose();
     }
 
