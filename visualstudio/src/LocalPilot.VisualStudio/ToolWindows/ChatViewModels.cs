@@ -184,6 +184,13 @@ internal sealed class ChatRowViewModel : NotifyPropertyChangedObject
     private string icon = string.Empty;
     private IAsyncCommand? retryCommand;
     private bool hasLocation;
+    private string badge = string.Empty;
+    private bool badgeIsError;
+    private IAsyncCommand? rerunCommand;
+    private bool isSteer;
+    private IAsyncCommand? buildCommand;
+    private IAsyncCommand? openPlanCommand;
+    private string retryModelId = string.Empty;
 
     public ChatRowViewModel(int id, string kind)
     {
@@ -290,6 +297,75 @@ internal sealed class ChatRowViewModel : NotifyPropertyChangedObject
         get => this.hasLocation;
         set => this.SetProperty(ref this.hasLocation, value);
     }
+
+    /// <summary>A finished command's result: "exit 1 · 6 passed · 1 failed · 2.1 s" (empty for other steps).</summary>
+    [DataMember]
+    public string Badge
+    {
+        get => this.badge;
+        set => this.SetProperty(ref this.badge, value);
+    }
+
+    /// <summary>The command failed or a test failed (the badge shows as an error).</summary>
+    [DataMember]
+    public bool BadgeIsError
+    {
+        get => this.badgeIsError;
+        set => this.SetProperty(ref this.badgeIsError, value);
+    }
+
+    /// <summary>A command step: Re-run asks the agent to run it again.</summary>
+    [DataMember]
+    public IAsyncCommand? RerunCommand
+    {
+        get => this.rerunCommand;
+        set => this.SetProperty(ref this.rerunCommand, value);
+    }
+
+    /// <summary>A user message sent while LocalPilot worked (read at its next step).</summary>
+    [DataMember]
+    public bool IsSteer
+    {
+        get => this.isSteer;
+        set => this.SetProperty(ref this.isSteer, value);
+    }
+
+    /// <summary>Plan card: Build switches to Agent and runs the plan (gone once pressed).</summary>
+    [DataMember]
+    public IAsyncCommand? BuildCommand
+    {
+        get => this.buildCommand;
+        set => this.SetProperty(ref this.buildCommand, value);
+    }
+
+    /// <summary>Plan card: opens the saved plan file.</summary>
+    [DataMember]
+    public IAsyncCommand? OpenPlanCommand
+    {
+        get => this.openPlanCommand;
+        set => this.SetProperty(ref this.openPlanCommand, value);
+    }
+
+    /// <summary>Error rows: the other models, for "Retry with".</summary>
+    [DataMember]
+    public ObservableList<ChoiceViewModel> RetryModels { get; } = new();
+
+    /// <summary>Picking a model in "Retry with" switches the chat to it and sends the last message again.</summary>
+    [DataMember]
+    public string RetryModelId
+    {
+        get => this.retryModelId;
+        set
+        {
+            if (this.SetProperty(ref this.retryModelId, value ?? string.Empty) && !string.IsNullOrEmpty(value))
+            {
+                this.RetryWithModel?.Invoke(value!);
+            }
+        }
+    }
+
+    /// <summary>What "Retry with" does with the picked model.</summary>
+    public Action<string>? RetryWithModel { get; set; }
 }
 
 [DataContract]
@@ -374,6 +450,25 @@ internal sealed class AttachmentViewModel
         this.RemoveCommand = remove;
     }
 
+    /// <summary>An image: its MIME type and base64 data (sent as an image block).</summary>
+    public AttachmentViewModel(string label, string mimeType, string base64, IAsyncCommand remove, bool isImage)
+        : this(label, string.Empty, null, remove)
+    {
+        this.ImageMime = isImage ? mimeType : null;
+        this.ImageData = isImage ? base64 : null;
+    }
+
+    public string? ImageMime { get; }
+
+    public string? ImageData { get; }
+
+    /// <summary>The chip's KnownMonikers image: a picture for images, a paper clip for files.</summary>
+    [DataMember]
+    public string Icon => this.ImageData is null ? "KnownMonikers.Attach" : "KnownMonikers.Image";
+
+    [DataMember]
+    public string AutomationName => this.ImageData is null ? $"Attached file {this.Label}" : $"Attached image {this.Label}";
+
     [DataMember]
     public string Label { get; }
 
@@ -435,6 +530,33 @@ internal sealed class SuggestionViewModel
 [DataContract]
 internal sealed class ThreadViewModel
 {
+    public ThreadViewModel(string sessionId, string title, string when, bool isCurrent, bool canManage, IAsyncCommand open, IAsyncCommand rename, IAsyncCommand delete, bool pinned, string snippet, IAsyncCommand? pin, IAsyncCommand? export)
+        : this(sessionId, title, when, isCurrent, canManage, open, rename, delete)
+    {
+        this.Pinned = pinned;
+        this.Snippet = snippet;
+        this.PinCommand = pin;
+        this.ExportCommand = export;
+    }
+
+    /// <summary>A favourite (listed first, with a filled star).</summary>
+    [DataMember]
+    public bool Pinned { get; }
+
+    [DataMember]
+    public string PinLabel => this.Pinned ? "Remove from favourites" : "Add to favourites";
+
+    /// <summary>The line of the chat that matched the search (empty when not searching).</summary>
+    [DataMember]
+    public string Snippet { get; } = string.Empty;
+
+    [DataMember]
+    public IAsyncCommand? PinCommand { get; }
+
+    /// <summary>Saves the chat as a Markdown file.</summary>
+    [DataMember]
+    public IAsyncCommand? ExportCommand { get; }
+
     public ThreadViewModel(string sessionId, string title, string when, bool isCurrent, bool canManage, IAsyncCommand open, IAsyncCommand rename, IAsyncCommand delete)
     {
         this.SessionId = sessionId;

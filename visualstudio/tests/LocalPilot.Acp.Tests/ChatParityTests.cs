@@ -153,4 +153,95 @@ public class ChatParityTests
         Assert.Equal(("x", "…found…", true), (hit.SessionId, hit.Snippet, hit.Pinned));
         Assert.Equal("""{"type":"image","mimeType":"image/png","data":"AA"}""", ContentBlocks.Image("image/png", "AA").ToJsonString());
     }
+
+    [Fact]
+    public void TheMentionMenuFollowsTheTokenBeingTyped()
+    {
+        Assert.Equal((4, "src"), Mentions.Typing("fix @src")!.Value);
+        Assert.Equal((0, string.Empty), Mentions.Typing("@")!.Value);
+        Assert.Null(Mentions.Typing("mail me@example.com"));
+        Assert.Null(Mentions.Typing("fix @src now"));
+        Assert.Null(Mentions.Typing("no mention"));
+        Assert.Equal(("fix ", true), Mentions.Pick("fix @par", 4, new MentionItem("src/parser.ts", "parser.ts", "src/parser.ts", "file")));
+        Assert.Equal(("explain @codebase ", false), Mentions.Pick("explain @co", 8, new MentionItem("codebase", "@codebase", "Whole project", "special")));
+        Assert.Equal((string.Empty, true), Mentions.Pick("@a", 0, new MentionItem("a/", "a/", "a/", "folder")));
+    }
+
+    [Fact]
+    public void ChatSearchMergesTitleAndMessageMatches()
+    {
+        var chats = new[]
+        {
+            new ChatThread("a", "Fix the parser", "/ws", DateTimeOffset.Now),
+            new ChatThread("b", "Write tests", "/ws", DateTimeOffset.Now) { Pinned = true },
+            new ChatThread("c", "Other", "/ws", DateTimeOffset.Now),
+        };
+        Assert.Equal(new[] { "a" }, ChatSearch.ByTitle(chats, "PARSER").Select(c => c.SessionId));
+        Assert.Equal(3, ChatSearch.ByTitle(chats, " ").Count);
+        var merged = ChatSearch.Merge(chats, "parser", new[] { new ChatSearchHit("b", "Write tests", DateTimeOffset.Now, "…the parser test…", true) });
+        Assert.Equal(new[] { "a", "b" }, merged.Select(c => c.SessionId));
+        Assert.Equal("…the parser test…", merged[1].Snippet);
+        Assert.True(merged[1].Pinned);
+    }
+
+    [Fact]
+    public void TheComposerTakesMessagesWhileBusyWhenTheAgentQueuesThem()
+    {
+        var busy = Composer.Compute(AgentStatus.Ready, isBusy: true, hasText: true, attachments: 0, canQueue: true);
+        Assert.True(busy.CanSend);
+        Assert.True(busy.ShowStop);
+        Assert.Contains("Alt+Enter", busy.Placeholder, StringComparison.Ordinal);
+        Assert.False(Composer.Compute(AgentStatus.Ready, true, false, 0, canQueue: true).CanSend);
+        Assert.False(Composer.Compute(AgentStatus.Ready, true, true, 0, canQueue: false).CanSend);
+        Assert.Equal(Composer.Compute(AgentStatus.Ready, false, true, 0), Composer.Compute(AgentStatus.Ready, false, true, 0, canQueue: true));
+    }
+
+    [Fact]
+    public void ImagesHaveTheirTypeLimitAndAClipboardBitmapBecomesAPng()
+    {
+        Assert.Equal("image/png", ImageAttachments.MimeFor("shot.PNG"));
+        Assert.Equal("image/jpeg", ImageAttachments.MimeFor("a.jpeg"));
+        Assert.Null(ImageAttachments.MimeFor("a.bmp"));
+        Assert.Null(ImageAttachments.Problem("a.png", "image/png", 1000));
+        Assert.Contains("not a PNG", ImageAttachments.Problem("a.bmp", null, 10), StringComparison.Ordinal);
+        Assert.Contains("MB", ImageAttachments.Problem("a.png", "image/png", ImageAttachments.MaxBytes + 1L), StringComparison.Ordinal);
+
+        // A 2×2 bottom-up 24-bit DIB: rows padded to 8 bytes; bottom row blue, green; top row red, white.
+        var dib = new byte[40 + 16];
+        BitConverter.GetBytes(40).CopyTo(dib, 0);
+        BitConverter.GetBytes(2).CopyTo(dib, 4);
+        BitConverter.GetBytes(2).CopyTo(dib, 8);
+        BitConverter.GetBytes((short)1).CopyTo(dib, 12);
+        BitConverter.GetBytes((short)24).CopyTo(dib, 14);
+        new byte[] { 255, 0, 0, 0, 255, 0, 0, 0 }.CopyTo(dib, 40);
+        new byte[] { 0, 0, 255, 255, 255, 255, 0, 0 }.CopyTo(dib, 48);
+        byte[] png = ImageAttachments.DibToPng(dib)!;
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png.Take(8));
+        Assert.Equal("IHDR", System.Text.Encoding.ASCII.GetString(png, 12, 4));
+        Assert.Equal(2, (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19]);
+
+        // The pixels survive: inflate IDAT (skip the zlib header) and compare top-down RGBA rows.
+        int idat = IndexOf(png, "IDAT");
+        int len = (png[idat - 4] << 24) | (png[idat - 3] << 16) | (png[idat - 2] << 8) | png[idat - 1];
+        using var deflated = new MemoryStream(png, idat + 4 + 2, len - 2 - 4);
+        using var inflate = new System.IO.Compression.DeflateStream(deflated, System.IO.Compression.CompressionMode.Decompress);
+        using var raw = new MemoryStream();
+        inflate.CopyTo(raw);
+        Assert.Equal(new byte[] { 0, 255, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 255, 0, 255 }, raw.ToArray());
+        Assert.Null(ImageAttachments.DibToPng(new byte[10]));
+    }
+
+    private static int IndexOf(byte[] data, string ascii)
+    {
+        var needle = System.Text.Encoding.ASCII.GetBytes(ascii);
+        for (int i = 0; i + needle.Length <= data.Length; i++)
+        {
+            if (data.AsSpan(i, needle.Length).SequenceEqual(needle))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
 }

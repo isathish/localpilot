@@ -23,7 +23,7 @@ namespace LocalPilot.VisualStudio;
 /// carries out what the tool window and the commands ask for (send, stop, new chat, saved chats, restart, approvals,
 /// review, code-block actions, settings).
 /// </summary>
-internal sealed class LocalPilotService : System.IAsyncDisposable
+internal sealed partial class LocalPilotService : System.IAsyncDisposable
 {
     public const string DocsUrl = "https://isathish.github.io/localpilot/docs/visual-studio/";
     public const string SettingsDocsUrl = "https://isathish.github.io/localpilot/docs/terminal-and-cli/#settings";
@@ -191,7 +191,12 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     {
         if (this.host.Chat.IsBusy)
         {
-            this.host.Chat.AddNotice("LocalPilot is still working on the previous message. Press Stop first.");
+            // A message for the running turn (read at its next step) or the next one; an older agent: say so.
+            if (!await this.host.SteerOrQueueAsync(text, context, display, afterTurn: false, cancellationToken) || !this.host.Supports(AcpMethods.SessionSteer))
+            {
+                this.host.Chat.AddNotice("LocalPilot is still working on the previous message. It sends yours when it finishes.");
+            }
+
             return;
         }
 
@@ -213,7 +218,8 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             async ct =>
             {
                 using var stop = ct.Register(() => _ = this.host.StopTurnAsync());
-                await this.host.SendAsync(text, context, display, CancellationToken.None);
+                // Then the messages queued while it ran, one turn each.
+                await this.host.SendAndDrainAsync(text, context, display, CancellationToken.None);
             },
             cancellationToken,
             cancellable: true);
@@ -289,7 +295,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     /// The Chats list: the agent's saved chats for the folder when it serves <c>_localpilot/session/list</c> (managed:
     /// rename and delete work), else the chats this window started.
     /// </summary>
-    public async Task<(IReadOnlyList<ChatThread> Threads, bool Managed)> ListThreadsAsync(CancellationToken cancellationToken)
+    public async Task<(IReadOnlyList<ChatThread> Threads, bool Managed)> ListThreadsAsync(string filter, CancellationToken cancellationToken)
     {
         string? cwd = this.host.WorkingDirectory;
         if (this.IsReady && this.host.Supports(AcpMethods.SessionList) && cwd is not null)
@@ -297,7 +303,8 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             try
             {
                 var chats = await this.host.ListChatsAsync(cancellationToken);
-                return (chats.Where(c => c.MessageCount > 0 || c.SessionId == this.CurrentSessionId).Select(c => new ChatThread(c.SessionId, c.Title, cwd, c.UpdatedAt)).ToList(), true);
+                var all = chats.Where(c => c.MessageCount > 0 || c.SessionId == this.CurrentSessionId).Select(c => new ChatThread(c.SessionId, c.Title, cwd, c.UpdatedAt) { Pinned = c.Pinned }).ToList();
+                return (await this.FilterThreadsAsync(all, filter, cancellationToken), true);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -305,7 +312,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             }
         }
 
-        return (this.Threads.For(cwd), false);
+        return (ChatSearch.ByTitle(this.Threads.For(cwd), filter), false);
     }
 
     public async Task RenameThreadAsync(string sessionId, string title, CancellationToken cancellationToken)
