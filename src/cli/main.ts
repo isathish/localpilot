@@ -2180,6 +2180,7 @@ async function cmdAcp(args: Args): Promise<number> {
       memory: core.memory,
       workspace: core.workspace,
       models: new ModelManager(core.providers, core.log),
+      skills: core.skills,
       cwd: () => args.cwd,
       mcp: () => ({ pluginServers: pluginSource(core.plugins).mcpServers() }),
     }),

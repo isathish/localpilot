@@ -6,8 +6,11 @@
   <!--
     LocalPilot Settings (Remote UI). The sections mirror VS Code's Settings page; every button runs one of the agent's
     _localpilot/… methods, which call the CLI's own providers, models, settings, MCP, secrets and memory commands.
-    Key and secret boxes: Remote UI cannot bind a PasswordBox, so the text is drawn transparent under a row of bullets
-    and the value is cleared as soon as it is sent; no value is ever read back.
+    Key and secret boxes: a WPF PasswordBox cannot be bound (Password is not a dependency property) and Remote UI has
+    no code-behind; the Visual Studio PasswordBox with a bindable PlainTextPassword only exists from Visual Studio 2026
+    18.12, and this page also runs in 17.14. So the text is drawn transparent under a row of bullets, copy, cut, undo,
+    the context menu and the IME are switched off, and the value is cleared as soon as it is sent; no value is ever
+    read back from the agent.
   -->
   <Grid Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBackgroundBrushKey}}"
         TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}"
@@ -60,6 +63,12 @@
         <Setter Property="CaretBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}" />
         <Setter Property="Padding" Value="3,2" />
         <Setter Property="MinWidth" Value="200" />
+        <!-- What a PasswordBox also refuses: no undo history, no menu (Copy/Cut), no IME window showing the text. -->
+        <Setter Property="IsUndoEnabled" Value="False" />
+        <Setter Property="ContextMenuService.IsEnabled" Value="False" />
+        <Setter Property="InputMethod.IsInputMethodEnabled" Value="False" />
+        <Setter Property="SpellCheck.IsEnabled" Value="False" />
+        <Setter Property="AllowDrop" Value="False" />
       </Style>
     </Grid.Resources>
     <Grid.ColumnDefinitions>
@@ -189,8 +198,15 @@
                         <Button DockPanel.Dock="Right" x:Name="RemoveKey" Command="{Binding RemoveKeyCommand}" Visibility="Collapsed"><AccessText Text="Remove _key" /></Button>
                         <Button DockPanel.Dock="Right" Command="{Binding SetKeyCommand}"><AccessText Text="_Save key" /></Button>
                         <Grid>
-                          <TextBox Style="{StaticResource Masked}" Foreground="Transparent" Text="{Binding KeyInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                   AutomationProperties.Name="New API key (hidden)" ToolTip="Paste a new API key; it is stored encrypted and never shown" />
+                          <TextBox Style="{StaticResource Masked}" Text="{Binding KeyInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                   AutomationProperties.Name="New API key (hidden)" ToolTip="Paste a new API key; it is stored encrypted and never shown">
+                            <TextBox.InputBindings>
+                              <KeyBinding Key="C" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="X" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Insert" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Delete" Modifiers="Shift" Command="{x:Static ApplicationCommands.NotACommand}" />
+                            </TextBox.InputBindings>
+                          </TextBox>
                           <TextBlock Text="{Binding KeyMask}" IsHitTestVisible="False" Margin="6,0" VerticalAlignment="Center" />
                         </Grid>
                       </DockPanel>
@@ -223,7 +239,14 @@
                 <DockPanel Margin="0,0,0,6">
                   <TextBlock Text="API key" Width="90" VerticalAlignment="Center" />
                   <Grid HorizontalAlignment="Left">
-                    <TextBox Style="{StaticResource Masked}" Foreground="Transparent" Text="{Binding AddKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="API key (hidden, optional)" />
+                    <TextBox Style="{StaticResource Masked}" Text="{Binding AddKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="API key (hidden, optional)">
+                            <TextBox.InputBindings>
+                              <KeyBinding Key="C" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="X" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Insert" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Delete" Modifiers="Shift" Command="{x:Static ApplicationCommands.NotACommand}" />
+                            </TextBox.InputBindings>
+                          </TextBox>
                     <TextBlock Text="{Binding AddKeyMask}" IsHitTestVisible="False" Margin="6,0" VerticalAlignment="Center" />
                   </Grid>
                 </DockPanel>
@@ -244,7 +267,7 @@
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
                   <DockPanel Margin="0,1">
-                    <Button x:Name="MakeDefault" DockPanel.Dock="Right" Command="{Binding SetDefaultCommand}" AutomationProperties.Name="Set as default"><AccessText Text="Set as _default" /></Button>
+                    <Button x:Name="MakeDefault" DockPanel.Dock="Right" Command="{Binding SetDefaultCommand}" AutomationProperties.HelpText="{Binding Id}"><AccessText Text="Set as _default" /></Button>
                     <TextBlock x:Name="DefaultMark" DockPanel.Dock="Right" Text="Default" FontWeight="SemiBold" Margin="0,0,10,0" VerticalAlignment="Center" Visibility="Collapsed" />
                     <StackPanel>
                       <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Id}" />
@@ -261,6 +284,7 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
             <TextBlock Text="Download a model (Ollama)" Style="{StaticResource SubHeading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Type an Ollama name, or browse the Ollama library, Docker Hub and Hugging Face in Model gallery." Margin="0,0,0,4" />
             <StackPanel Orientation="Horizontal">
               <TextBox Text="{Binding PullName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinWidth="220" AutomationProperties.Name="Model to download" ToolTip="An Ollama model name, for example qwen3:8b" Margin="0,0,6,0" />
               <Button Command="{Binding PullCommand}">
@@ -292,11 +316,105 @@
           </StackPanel>
         </ScrollViewer>
 
+        <!-- Model gallery -->
+        <ScrollViewer x:Name="PageGallery" Style="{StaticResource Page}" AutomationProperties.Name="Model gallery">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="Model gallery" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Models to download: the Ollama library, Docker Hub's ai/ models (Docker Model Runner) and GGUF models on Hugging Face (Ollama or LM Studio). Open a model's versions and download one; the download runs in LocalPilot and shows below." Margin="0,0,0,8" />
+            <DockPanel Margin="0,0,0,6">
+              <ComboBox DockPanel.Dock="Left" ItemsSource="{Binding GallerySources}" DisplayMemberPath="Label" SelectedValuePath="Key" SelectedValue="{Binding GallerySource, Mode=TwoWay}"
+                        MinWidth="180" Margin="0,0,6,0" AutomationProperties.Name="Registry" />
+              <Button DockPanel.Dock="Right" Command="{Binding SearchGalleryCommand}" IsDefault="False">
+                <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Search" /><AccessText Text="Sear_ch" Margin="4,0,0,0" /></StackPanel>
+              </Button>
+              <TextBox Text="{Binding GalleryQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,6,0" AutomationProperties.Name="Search models" ToolTip="For example: qwen, coder, llama, gemma">
+                <TextBox.InputBindings>
+                  <KeyBinding Key="Enter" Command="{Binding SearchGalleryCommand}" />
+                </TextBox.InputBindings>
+              </TextBox>
+            </DockPanel>
+            <TextBlock Text="{Binding GalleryStatus}" Style="{StaticResource Secondary}" Margin="0,0,0,6" AutomationProperties.LiveSetting="Polite" />
+            <ItemsControl ItemsSource="{Binding GalleryModels}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                      <DockPanel>
+                        <Button DockPanel.Dock="Right" Command="{Binding ShowTagsCommand}" AutomationProperties.HelpText="{Binding Name}"><TextBlock Text="{Binding ToggleLabel}" /></Button>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                          <TextBlock Text="{Binding Description}" Style="{StaticResource Secondary}" />
+                          <TextBlock Text="{Binding Facts}" Style="{StaticResource Secondary}" />
+                        </StackPanel>
+                      </DockPanel>
+                      <StackPanel x:Name="TagsPanel" Visibility="Collapsed" Margin="12,6,0,0">
+                        <TextBlock Text="{Binding TagsText}" Style="{StaticResource Secondary}" />
+                        <ItemsControl ItemsSource="{Binding Tags}" Focusable="False">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <DockPanel Margin="0,2">
+                                <ItemsControl DockPanel.Dock="Right" ItemsSource="{Binding Installs}" Focusable="False">
+                                  <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                  </ItemsControl.ItemsPanel>
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                      <Button Command="{Binding DownloadCommand}" AutomationProperties.Name="{Binding AutomationName}" ToolTip="{Binding AutomationName}">
+                                        <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Download" /><TextBlock Text="{Binding Label}" Margin="4,0,0,0" /></StackPanel>
+                                      </Button>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock Text="{Binding Tag}" Width="200" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Tag}" />
+                                <TextBlock Text="{Binding Facts}" Style="{StaticResource Secondary}" VerticalAlignment="Center" />
+                              </DockPanel>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding TagsShown}" Value="True">
+                      <Setter TargetName="TagsPanel" Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button HorizontalAlignment="Left" Command="{Binding MoreGalleryCommand}" Visibility="{Binding GalleryHasMore, Converter={StaticResource BoolToVisibility}}" Margin="0,4,0,0"><AccessText Text="_More results" /></Button>
+            <TextBlock Text="Downloads" Style="{StaticResource SubHeading}" />
+            <ItemsControl ItemsSource="{Binding Jobs}" Focusable="False" Margin="0,0,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,2">
+                    <Button x:Name="CancelJob" DockPanel.Dock="Right" Command="{Binding CancelCommand}" Visibility="Collapsed"><AccessText Text="_Cancel" /></Button>
+                    <TextBlock DockPanel.Dock="Left" Text="{Binding Model}" Width="180" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <StackPanel>
+                      <ProgressBar Height="6" Maximum="100" Value="{Binding Percent, Mode=OneWay}" IsIndeterminate="{Binding IsIndeterminate, Mode=OneWay}" AutomationProperties.Name="{Binding Model}" />
+                      <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" />
+                    </StackPanel>
+                  </DockPanel>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                      <Setter TargetName="CancelJob" Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+
         <!-- Agent & approvals -->
         <ScrollViewer x:Name="PageApprovals" Style="{StaticResource Page}" AutomationProperties.Name="Agent and approvals">
           <StackPanel Margin="16,8,16,16" MaxWidth="820" HorizontalAlignment="Left">
             <TextBlock Text="Agent &amp; approvals" Style="{StaticResource Heading}" />
             <TextBlock Text="{Binding ApprovalsNote}" Style="{StaticResource Secondary}" Margin="0,0,0,8" />
+            <DockPanel Margin="0,0,0,8" Visibility="{Binding ApprovalsLocked, Converter={StaticResource BoolToVisibility}}">
+              <vs:Image Source="KnownMonikers.Lock" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,6,0" />
+              <TextBlock Text="{Binding ApprovalsLockNote}" TextWrapping="Wrap" />
+            </DockPanel>
             <ItemsControl ItemsSource="{Binding ApprovalPresetList}" Focusable="False">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
@@ -326,7 +444,8 @@
                 <DataTemplate>
                   <DockPanel Margin="0,3">
                     <ComboBox DockPanel.Dock="Right" ItemsSource="{Binding Levels}" DisplayMemberPath="Label" SelectedValuePath="Key"
-                              SelectedValue="{Binding Level, Mode=TwoWay}" MinWidth="170" AutomationProperties.Name="{Binding Label}" />
+                              SelectedValue="{Binding Level, Mode=TwoWay}" MinWidth="170" AutomationProperties.Name="{Binding Label}"
+                              IsEnabled="{Binding CanChange}" ToolTip="{Binding LockReason}" />
                     <StackPanel>
                       <TextBlock Text="{Binding Label}" />
                       <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" />
@@ -339,6 +458,7 @@
               <AccessText Text="Destructive commands always _ask, even when commands are allowed" TextWrapping="Wrap" />
             </CheckBox>
             <TextBlock Text="Agent" Style="{StaticResource SubHeading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Max steps: tool calls the agent may make for one message before it stops and asks (5 to 500)." Margin="0,0,0,4" />
             <StackPanel Orientation="Horizontal">
               <TextBlock Text="Max steps per message" VerticalAlignment="Center" Margin="0,0,8,0" />
               <TextBox Text="{Binding MaxIterations, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="70" AutomationProperties.Name="Max steps per message" Margin="0,0,6,0" />
@@ -347,9 +467,56 @@
             <CheckBox IsChecked="{Binding MemoryEnabled, Mode=TwoWay}" Margin="0,8,0,4">
               <AccessText Text="Use _memory notes in prompts" />
             </CheckBox>
-            <CheckBox IsChecked="{Binding TelemetryEnabled, Mode=TwoWay}">
+            <CheckBox x:Name="TelemetryBox" IsChecked="{Binding TelemetryEnabled, Mode=TwoWay}">
               <AccessText Text="Record local usage for the _Dashboard (nothing leaves this machine)" TextWrapping="Wrap" />
             </CheckBox>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Skills & subagents -->
+        <ScrollViewer x:Name="PageSkills" Style="{StaticResource Page}" AutomationProperties.Name="Skills and subagents">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="Skills &amp; subagents" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Playbooks (SKILL.md) the agent loads when a request matches, and the subagents it can delegate to. Create a skill in .localpilot/skills/&lt;name&gt;/SKILL.md, a subagent in .localpilot/agents/&lt;name&gt;.md." Margin="0,0,0,4" />
+            <TextBlock Text="{Binding SkillsSummary}" Style="{StaticResource Secondary}" Margin="0,0,0,8" />
+            <TextBlock Text="Installed skills" Style="{StaticResource SubHeading}" />
+            <ItemsControl ItemsSource="{Binding Skills}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource Card}" AutomationProperties.Name="{Binding Name}">
+                    <DockPanel>
+                      <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Command="{Binding ToggleCommand}" IsEnabled="{Binding CanToggle}" AutomationProperties.HelpText="{Binding Name}"><TextBlock Text="{Binding ToggleLabel}" /></Button>
+                        <Button Command="{Binding OpenCommand}" Visibility="{Binding CanOpen, Converter={StaticResource BoolToVisibility}}" ToolTip="Open SKILL.md" AutomationProperties.Name="Open SKILL.md">
+                          <vs:Image Source="KnownMonikers.OpenFile" />
+                        </Button>
+                        <Button Command="{Binding RemoveCommand}" Visibility="{Binding CanRemove, Converter={StaticResource BoolToVisibility}}" ToolTip="Delete this skill from disk" AutomationProperties.Name="Delete skill">
+                          <vs:Image Source="KnownMonikers.Delete" />
+                        </Button>
+                      </StackPanel>
+                      <StackPanel>
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Description}" Style="{StaticResource Secondary}" />
+                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" />
+                      </StackPanel>
+                    </DockPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="Subagents" Style="{StaticResource SubHeading}" />
+            <ItemsControl ItemsSource="{Binding Subagents}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,2">
+                    <vs:Image Source="KnownMonikers.Team" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" Width="140" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding Value}" Style="{StaticResource Secondary}" />
+                  </DockPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
           </StackPanel>
         </ScrollViewer>
 
@@ -364,6 +531,10 @@
                   <Border Style="{StaticResource Card}">
                     <DockPanel>
                       <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+                      <Button DockPanel.Dock="Right" Command="{Binding SignInCommand}" Visibility="{Binding CanSignIn, Converter={StaticResource BoolToVisibility}}"
+                              ToolTip="Sign in to this server in your browser" AutomationProperties.HelpText="{Binding Name}">
+                        <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Key" /><AccessText Text="Sign _in" Margin="4,0,0,0" /></StackPanel>
+                      </Button>
                       <StackPanel x:Name="McpActions" DockPanel.Dock="Right" Orientation="Horizontal">
                         <Button Command="{Binding ToggleCommand}"><TextBlock Text="{Binding ToggleLabel}" /></Button>
                         <Button Command="{Binding RemoveCommand}" ToolTip="Remove" AutomationProperties.Name="Remove server"><vs:Image Source="KnownMonikers.Delete" /></Button>
@@ -427,7 +598,14 @@
                       <DockPanel Margin="0,6,0,0">
                         <Button DockPanel.Dock="Right" Command="{Binding ReplaceCommand}"><AccessText Text="_Replace" /></Button>
                         <Grid>
-                          <TextBox Style="{StaticResource Masked}" Foreground="Transparent" Text="{Binding ReplaceInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="New value (hidden)" />
+                          <TextBox Style="{StaticResource Masked}" Text="{Binding ReplaceInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="New value (hidden)">
+                            <TextBox.InputBindings>
+                              <KeyBinding Key="C" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="X" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Insert" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Delete" Modifiers="Shift" Command="{x:Static ApplicationCommands.NotACommand}" />
+                            </TextBox.InputBindings>
+                          </TextBox>
                           <TextBlock Text="{Binding ReplaceMask}" IsHitTestVisible="False" Margin="6,0" VerticalAlignment="Center" />
                         </Grid>
                       </DockPanel>
@@ -440,7 +618,14 @@
             <StackPanel Orientation="Horizontal">
               <TextBox Text="{Binding NewSecretName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinWidth="160" Margin="0,0,6,0" AutomationProperties.Name="Secret name" ToolTip="Letters, digits, . _ - :" />
               <Grid Margin="0,0,6,0">
-                <TextBox Style="{StaticResource Masked}" Foreground="Transparent" Text="{Binding NewSecretValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Secret value (hidden)" />
+                <TextBox Style="{StaticResource Masked}" Text="{Binding NewSecretValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Secret value (hidden)">
+                            <TextBox.InputBindings>
+                              <KeyBinding Key="C" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="X" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Insert" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Delete" Modifiers="Shift" Command="{x:Static ApplicationCommands.NotACommand}" />
+                            </TextBox.InputBindings>
+                          </TextBox>
                 <TextBlock Text="{Binding NewSecretMask}" IsHitTestVisible="False" Margin="6,0" VerticalAlignment="Center" />
               </Grid>
               <Button Command="{Binding AddSecretCommand}"><AccessText Text="S_tore" /></Button>
@@ -471,7 +656,8 @@
                 <DataTemplate>
                   <DockPanel Margin="0,2">
                     <Button DockPanel.Dock="Right" Command="{Binding DeleteCommand}" ToolTip="Delete" AutomationProperties.Name="Delete note"><vs:Image Source="KnownMonikers.Delete" /></Button>
-                    <Button DockPanel.Dock="Right" Command="{Binding OpenCommand}" Visibility="{Binding CanOpen, Converter={StaticResource BoolToVisibility}}"><AccessText Text="_Open" /></Button>
+                    <Button DockPanel.Dock="Right" Command="{Binding OpenCommand}" Visibility="{Binding CanOpen, Converter={StaticResource BoolToVisibility}}" ToolTip="Open the note in the editor to change it"
+                            AutomationProperties.HelpText="{Binding Name}"><AccessText Text="_Edit" /></Button>
                     <StackPanel>
                       <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
                       <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
@@ -480,6 +666,24 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
+            <TextBlock Text="Write a note" Style="{StaticResource SubHeading}" />
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="Name" Width="70" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding NoteName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinWidth="200" HorizontalAlignment="Left" AutomationProperties.Name="Note name"
+                           ToolTip="A short name, for example build-commands; an existing note with this name is replaced" />
+                </DockPanel>
+                <TextBox Text="{Binding NoteText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="70" MaxHeight="220"
+                         VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Margin="0,0,0,6" AutomationProperties.Name="Note text" />
+                <CheckBox IsChecked="{Binding NoteGlobal, Mode=TwoWay}" Margin="0,0,0,6">
+                  <AccessText Text="For every _project (otherwise only this one)" />
+                </CheckBox>
+                <Button HorizontalAlignment="Left" Command="{Binding SaveNoteCommand}">
+                  <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Add" /><AccessText Text="Save _note" Margin="4,0,0,0" /></StackPanel>
+                </Button>
+              </StackPanel>
+            </Border>
           </StackPanel>
         </ScrollViewer>
 
@@ -526,6 +730,15 @@
     </DataTrigger>
     <DataTrigger Binding="{Binding Section}" Value="models">
       <Setter TargetName="PageModels" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="gallery">
+      <Setter TargetName="PageGallery" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="skills">
+      <Setter TargetName="PageSkills" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding TelemetryLocked}" Value="True">
+      <Setter TargetName="TelemetryBox" Property="IsEnabled" Value="False" />
     </DataTrigger>
     <DataTrigger Binding="{Binding Section}" Value="approvals">
       <Setter TargetName="PageApprovals" Property="Visibility" Value="Visible" />

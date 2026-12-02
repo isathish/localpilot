@@ -18,12 +18,14 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
   - **Dashboard**: usage and cost.
   - **Providers**: status, Test, Enable and Disable, Add from presets or a URL, masked API keys kept in the encrypted store, Remove.
   - **Models**: Set as default, Ollama downloads with progress and Cancel, Start Ollama.
-  - **Agent & approvals**: the Careful, Balanced and Autonomous presets and a level for each kind of action.
-  - **MCP servers**: Add, Enable and Disable, Remove.
+  - **Model gallery**: search the Ollama library, Docker Hub and Hugging Face, and download a version for Ollama, Docker Model Runner or LM Studio.
+  - **Agent & approvals**: the Careful, Balanced and Autonomous presets and a level for each kind of action. Settings your organization locks are shown locked.
+  - **Skills & subagents**: Enable, Disable, Open and Delete skills; the subagents.
+  - **MCP servers**: Add, Enable and Disable, Remove, Sign in to remote servers.
   - **Secrets**: Replace and Delete. Values are never shown.
-  - **Memory & history** and **Advanced**.
+  - **Memory & history** (Edit, Delete, Write a note) and **Advanced**.
 
-  Everything runs the CLI's own commands and saves to the same settings files the CLI and VS Code use.
+  Everything runs the CLI's own commands and saves to the same settings files the CLI and VS Code use. A change saved by another Visual Studio window, a terminal run or VS Code shows the next time a section loads, and `~/.localpilot/config.json` is now written in one step so a reader never sees half a file.
 - **CLI: `localpilot providers enable|disable <id>`.**
 - **Agent Client Protocol: commands and extensions.** `localpilot --acp` now advertises its slash commands to the editor with `available_commands_update` and runs them when a prompt starts with `/name`. It also serves `_localpilot/…` extension methods, listed in `agentCapabilities._meta`. They list, rename and delete chats, plan how a code block is applied, and manage providers, models, settings, MCP servers, secrets and memory. Secret values are write-only. See [Agent Client Protocol](https://isathish.github.io/localpilot/docs/acp/).
 

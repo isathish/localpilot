@@ -339,6 +339,87 @@ public sealed class RealCliTests : IAsyncLifetime
         Assert.NotNull(jobs?["jobs"]);
     }
 
+    [Fact]
+    public async Task SettingsPageGapsSkillsMemoryGalleryAndPolicyRoundTrips()
+    {
+        // A workspace skill to switch off and on, open and delete.
+        string skillDir = Path.Combine(this.Workspace, ".localpilot", "skills", "release-notes");
+        Directory.CreateDirectory(skillDir);
+        await File.WriteAllTextAsync(Path.Combine(skillDir, "SKILL.md"), "---\nname: release-notes\ndescription: Write release notes from the git log\n---\nRead the log, group by type.\n");
+        await this.host.StartAsync();
+        Assert.True(this.host.Status == AgentStatus.Ready, this.host.StatusDetail);
+        foreach (string m in new[] { ManageMethods.SkillsList, ManageMethods.SkillsSetEnabled, ManageMethods.SkillsRemove, ManageMethods.MemorySave, ManageMethods.ModelsGallery, ManageMethods.ModelsGalleryTags, ManageMethods.McpAuth })
+        {
+            Assert.True(this.host.Supports(m), m);
+        }
+
+        async Task<JsonNode?> Call(string method, JsonObject? p = null) => await this.host.CallExtensionAsync(method, p);
+
+        // Skills & subagents: listed with their file, switched off (skills.disabled in config.json) and on, deleted.
+        var overview = SkillsOverview.Parse(await Call(ManageMethods.SkillsList));
+        var skill = overview.Skills.Single(x => x.Name == "release-notes");
+        Assert.Equal(("workspace", false, true), (skill.Source, skill.Disabled, skill.Removable));
+        Assert.True(File.Exists(skill.Path), skill.Path);
+        Assert.NotEmpty(overview.Agents);
+        Assert.Contains(overview.Skills, x => x.Source == "builtin" && !x.Removable);
+        var off = ManageResult.Parse(await Call(ManageMethods.SkillsSetEnabled, new JsonObject { ["name"] = "release-notes", ["enabled"] = false }));
+        Assert.True(off.Ok, off.Message);
+        Assert.True(SkillsOverview.Parse(await Call(ManageMethods.SkillsList)).Skills.Single(x => x.Name == "release-notes").Disabled);
+        string configFile = Path.Combine(this.root, "home", ".localpilot", "config.json");
+        Assert.Contains("release-notes", JsonNode.Parse(await File.ReadAllTextAsync(configFile))!["skills.disabled"]!.ToJsonString(), StringComparison.Ordinal);
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.SkillsSetEnabled, new JsonObject { ["name"] = "release-notes", ["enabled"] = true })).Ok);
+        Assert.False(SkillsOverview.Parse(await Call(ManageMethods.SkillsList)).Skills.Single(x => x.Name == "release-notes").Disabled);
+        var builtin = overview.Skills.First(x => x.Source == "builtin");
+        Assert.False(ManageResult.Parse(await Call(ManageMethods.SkillsRemove, new JsonObject { ["name"] = builtin.Name })).Ok);
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.SkillsSetEnabled, new JsonObject { ["name"] = "no-such-skill", ["enabled"] = false }));
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.SkillsRemove, new JsonObject { ["name"] = "release-notes" })).Ok);
+        Assert.False(Directory.Exists(skillDir));
+        Assert.DoesNotContain(SkillsOverview.Parse(await Call(ManageMethods.SkillsList)).Skills, x => x.Name == "release-notes");
+
+        // Memory notes: written from the page, listed with their file, deleted.
+        var saved = await Call(ManageMethods.MemorySave, new JsonObject { ["name"] = "build", ["content"] = "Build with `npm run build`.\n", ["scope"] = "global" });
+        Assert.True(ManageResult.Parse(saved).Ok);
+        var note = Json(await Call(ManageMethods.MemoryList), "notes").Select(MemoryNoteInfo.Parse).Single(n => n.Name == "build");
+        Assert.Equal("global", note.Scope);
+        Assert.Contains("npm run build", await File.ReadAllTextAsync(note.Path!), StringComparison.Ordinal);
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.MemorySave, new JsonObject { ["name"] = "empty", ["content"] = "  " }));
+        Assert.True(LocalPilot.Acp.Protocol.Json.Bool((await Call(ManageMethods.MemoryDelete, new JsonObject { ["name"] = "build", ["scope"] = "global" }))?["ok"]) == true);
+
+        // Settings: "use memory notes" is memory.enabled (the old name still maps to it); max steps is 5–500.
+        Assert.False(AgentSettings.Parse(await Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = ManageMethods.MemoryEnabledKey, ["value"] = false })).MemoryEnabled);
+        var cfg = JsonNode.Parse(await File.ReadAllTextAsync(configFile))!;
+        Assert.False(LocalPilot.Acp.Protocol.Json.Bool(cfg["memory.enabled"]));
+        Assert.Null(cfg["memoryEnabled"]);
+        Assert.True(AgentSettings.Parse(await Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "memoryEnabled", ["value"] = true })).MemoryEnabled);
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "maxIterations", ["value"] = 1000 }));
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "maxIterations", ["value"] = 2 }));
+
+        // Another process (a second Visual Studio window, a terminal run) changes config.json: the page shows it, and
+        // the next save keeps it.
+        cfg = JsonNode.Parse(await File.ReadAllTextAsync(configFile))!;
+        cfg["approvals.delete"] = "never";
+        await File.WriteAllTextAsync(configFile, cfg.ToJsonString());
+        File.SetLastWriteTimeUtc(configFile, DateTime.UtcNow.AddSeconds(5));
+        Assert.Equal("never", AgentSettings.Parse(await Call(ManageMethods.SettingsGet)).Approvals["delete"]);
+        AgentSettings.Parse(await Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "approvals.network", ["value"] = "ask" }));
+        cfg = JsonNode.Parse(await File.ReadAllTextAsync(configFile))!;
+        Assert.Equal(("never", "ask"), (cfg["approvals.delete"]?.ToString(), cfg["approvals.network"]?.ToString()));
+
+        // Downloads: a name the runtime would refuse is refused before anything starts.
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.ModelsPull, new JsonObject { ["model"] = "../etc/passwd", ["target"] = "ollama" }));
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.ModelsPull, new JsonObject { ["model"] = "bad name with spaces", ["target"] = "docker" }));
+
+        // The gallery answers with results or with why the registry did not (this machine may be offline).
+        var page = GalleryPage.Parse(await Call(ManageMethods.ModelsGallery, new JsonObject { ["source"] = "nope", ["q"] = "qwen" }));
+        Assert.True(page.Models.Count > 0 || page.Error is not null);
+
+        // MCP sign-in: a local (stdio) server has nothing to sign in to; the CLI says so.
+        Assert.True(ManageResult.Parse(await Call(ManageMethods.McpAdd, new JsonObject { ["name"] = "local", ["target"] = "node -e \"process.stdin.resume()\"" })).Ok);
+        var auth = ManageResult.Parse(await Call(ManageMethods.McpAuth, new JsonObject { ["name"] = "local" }));
+        Assert.False(auth.Ok);
+        Assert.Contains("only remote servers sign in", auth.Message, StringComparison.Ordinal);
+    }
+
     private static IEnumerable<JsonNode?> Json(JsonNode? n, string key) => n?[key] is JsonArray a ? a : Enumerable.Empty<JsonNode?>();
 
     [Fact]
