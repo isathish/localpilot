@@ -3,7 +3,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { Tool, ToolContext } from '../types';
 import { resolveWorkspacePath } from './fs';
 import { ImageAttachment, readImage } from '../ui/images';
@@ -91,10 +91,13 @@ export function normalizeUrl(raw: string): string {
   if (!url) {
     throw new Error('url is required');
   }
-  if (/^localhost(:\d+)?(\/|$)/i.test(url) || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(url)) {
+  if (/^[a-z]:[\\/]/i.test(url) || /^\\\\[^\\]/.test(url)) {
+    // A Windows path (C:\…, C:/…, \\server\share\…): its drive letter is not a URL scheme.
+    url = pathToFileURL(path.resolve(url)).href;
+  } else if (/^localhost(:\d+)?(\/|$)/i.test(url) || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(url)) {
     url = `http://${url}`;
   } else if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) {
-    url = /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(url) ? `https://${url}` : `file://${path.resolve(url)}`;
+    url = /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(url) ? `https://${url}` : pathToFileURL(path.resolve(url)).href;
   }
   const u = new URL(url);
   if (!['http:', 'https:', 'file:'].includes(u.protocol)) {

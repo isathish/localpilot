@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { createShowMarkdownTool, MarkdownViewer } from '../ui/markdownViewer';
 import { ToolContext } from '../types';
+import { waitFor } from './waitFor';
 
 suite('LocalPilot Markdown reader', () => {
   suiteSetup(async function () {
@@ -31,9 +32,10 @@ suite('LocalPilot Markdown reader', () => {
     const file = path.join(root, 'READ-ME-TEST.md');
     await fs.writeFile(file, '# Reader test\n\nHello **reader**.\n\n## Second\n\ntext\n');
     await vscode.commands.executeCommand('localpilot.openMarkdownViewer', vscode.Uri.file(file));
-    // A webview panel became the active tab in some group.
-    const tabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs);
-    assert.ok(tabs.some((t) => t.input instanceof vscode.TabInputWebview && /localpilot\.markdown/.test((t.input as vscode.TabInputWebview).viewType) && t.label === 'READ-ME-TEST.md'), tabs.map((t) => `${t.label}`).join(', '));
+    // A webview panel became a tab in some group. On a slow runner (Windows CI) the tab appears a moment after the
+    // command resolves, so wait for it rather than look once.
+    const readerTab = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).some((t) => t.input instanceof vscode.TabInputWebview && /localpilot\.markdown/.test((t.input as vscode.TabInputWebview).viewType) && t.label === 'READ-ME-TEST.md');
+    await waitFor(readerTab, 10_000, `the reader tab (open: ${vscode.window.tabGroups.all.flatMap((g) => g.tabs).map((t) => t.label).join(', ')})`);
     // (With no file and no Markdown editor on screen the command asks for a file with the native open dialog, which a
     // test host cannot answer, so that path is not exercised here.)
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');

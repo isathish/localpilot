@@ -47,6 +47,10 @@ suite('LocalPilot browser view & web-page screenshots', () => {
   });
 
   test('normalizeUrl accepts bare hosts, localhost:port and rejects odd schemes', () => {
+    // A Windows drive or UNC path is a file, not a URL with the scheme "c:" (it threw "Unsupported URL scheme c:").
+    for (const p of ['C:\\work\\site\\index.html', 'c:/work/site/index.html', '\\\\server\\share\\page.html']) {
+      assert.strictEqual(new URL(normalizeUrl(p)).protocol, 'file:', p);
+    }
     assert.strictEqual(normalizeUrl('localhost:3000'), 'http://localhost:3000/');
     assert.strictEqual(normalizeUrl('127.0.0.1:8080/app'), 'http://127.0.0.1:8080/app');
     assert.strictEqual(normalizeUrl('example.com/docs'), 'https://example.com/docs');
