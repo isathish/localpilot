@@ -147,7 +147,16 @@ public sealed class JsonRpcConnection : IAsyncDisposable
 
                 if (line.Length > 0 && !string.IsNullOrWhiteSpace(line))
                 {
-                    this.Dispatch(line);
+                    try
+                    {
+                        this.Dispatch(line);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        // A malformed message (a non-string method, an odd id) is reported, never the end of the
+                        // connection: the reader loop must go on.
+                        this.ProtocolError?.Invoke($"{e.Message}: {line}");
+                    }
                 }
             }
         }
@@ -199,7 +208,7 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         }
 
         msg.TryGetPropertyValue("id", out var idNode);
-        string? method = msg["method"]?.GetValue<string>();
+        string? method = msg["method"] is JsonValue mv && mv.TryGetValue(out string? m) ? m : null;
         if (method is null)
         {
             // A response to one of our requests.

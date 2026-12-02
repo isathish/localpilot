@@ -24,6 +24,9 @@ public sealed class UserItem : ChatItem
     }
 
     public string Text { get; internal set; }
+
+    /// <summary>The turn this prompt started (0 for replayed and streamed user rows).</summary>
+    public int Turn { get; internal set; }
 }
 
 /// <summary>Streamed answer text (markdown).</summary>
@@ -103,6 +106,9 @@ public sealed class NoticeItem : ChatItem
     public string Text { get; }
 
     public bool IsError { get; }
+
+    /// <summary>Retry (re-sending the last prompt) fits this row: the turn failed, not some other action.</summary>
+    public bool CanRetry { get; init; }
 }
 
 /// <summary>
@@ -116,6 +122,7 @@ public sealed class ChatSession
     private readonly List<ChatItem> items = new();
     private readonly Dictionary<string, ToolCallItem> calls = new();
     private IReadOnlyList<PlanEntry> plan = Array.Empty<PlanEntry>();
+    private int turn;
 
     // By session: an available_commands_update can arrive before the session/new answer that names the session.
     private readonly Dictionary<string, IReadOnlyList<SlashCommand>> commands = new(StringComparer.Ordinal);
@@ -187,6 +194,7 @@ public sealed class ChatSession
         lock (this.gate)
         {
             this.CancelPendingLocked();
+            this.turn++;
             this.items.Clear();
             this.calls.Clear();
             this.plan = Array.Empty<PlanEntry>();
@@ -229,7 +237,7 @@ public sealed class ChatSession
                 throw new InvalidOperationException("A prompt is already running; stop it first.");
             }
 
-            var item = new UserItem(text);
+            var item = new UserItem(text) { Turn = ++this.turn };
             this.AddLocked(item);
             this.IsBusy = true;
             this.StateChanged?.Invoke();
@@ -238,10 +246,21 @@ public sealed class ChatSession
     }
 
     /// <summary>The prompt request returned: streaming rows are closed and the reason is noted when it is not a normal end.</summary>
-    public void EndTurn(StopReason reason)
+    public void EndTurn(StopReason reason) => this.EndTurn(reason, turn: null);
+
+    /// <summary>
+    /// Ends the turn <paramref name="turn"/> (from <see cref="UserItem.Turn"/>); ignored when that turn is over or the
+    /// chat was reset since (a prompt of an earlier chat answering late must not end, or add a row to, this one).
+    /// </summary>
+    public void EndTurn(StopReason reason, int? turn)
     {
         lock (this.gate)
         {
+            if (turn is not null && (turn != this.turn || !this.IsBusy))
+            {
+                return;
+            }
+
             this.FinishStreamingLocked();
             this.CancelPendingLocked();
             string? note = reason switch
@@ -263,13 +282,21 @@ public sealed class ChatSession
     }
 
     /// <summary>The turn failed (the agent went away, or the request was refused).</summary>
-    public void FailTurn(string message)
+    public void FailTurn(string message) => this.FailTurn(message, turn: null);
+
+    /// <summary>Fails the turn <paramref name="turn"/>; ignored when that turn is over or the chat was reset since.</summary>
+    public void FailTurn(string message, int? turn)
     {
         lock (this.gate)
         {
+            if (turn is not null && (turn != this.turn || !this.IsBusy))
+            {
+                return;
+            }
+
             this.FinishStreamingLocked();
             this.CancelPendingLocked();
-            this.AddLocked(new NoticeItem(message, isError: true));
+            this.AddLocked(new NoticeItem(message, isError: true) { CanRetry = true });
             if (this.IsBusy)
             {
                 this.IsBusy = false;
@@ -278,11 +305,12 @@ public sealed class ChatSession
         }
     }
 
-    public void AddNotice(string text, bool isError = false)
+    /// <summary>Adds a status line; <paramref name="canRetry"/> offers Retry (re-send the last prompt), only for a prompt that could not run.</summary>
+    public void AddNotice(string text, bool isError = false, bool canRetry = false)
     {
         lock (this.gate)
         {
-            this.AddLocked(new NoticeItem(text, isError));
+            this.AddLocked(new NoticeItem(text, isError) { CanRetry = canRetry });
         }
     }
 
