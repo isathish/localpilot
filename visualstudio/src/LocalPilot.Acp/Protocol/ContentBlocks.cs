@@ -19,6 +19,9 @@ public static class ContentBlocks
         return new JsonObject { ["type"] = "resource", ["resource"] = resource };
     }
 
+    /// <summary>An image (base64 data), for models that see images.</summary>
+    public static JsonObject Image(string mimeType, string base64) => new() { ["type"] = "image", ["mimeType"] = mimeType, ["data"] = base64 };
+
     /// <summary>A link to a file the agent reads itself.</summary>
     public static JsonObject Link(string path) => new()
     {

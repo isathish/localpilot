@@ -23,6 +23,18 @@ public static class AcpMethods
     public const string SessionRename = "_localpilot/session/rename";
     public const string SessionDelete = "_localpilot/session/delete";
     public const string CodePlan = "_localpilot/code/plan";
+
+    /// <summary>Chat events (a notification, sent to clients that set <c>clientCapabilities._meta.localpilot.events</c>).</summary>
+    public const string SessionEvent = "_localpilot/session/event";
+    public const string SessionSteer = "_localpilot/session/steer";
+    public const string SessionUnsteer = "_localpilot/session/unsteer";
+    public const string SessionStopWorker = "_localpilot/session/stopWorker";
+    public const string SessionTurns = "_localpilot/session/turns";
+    public const string SessionRewind = "_localpilot/session/rewind";
+    public const string SessionPin = "_localpilot/session/pin";
+    public const string SessionExport = "_localpilot/session/export";
+    public const string SessionSearch = "_localpilot/session/search";
+    public const string MentionsSearch = "_localpilot/mentions/search";
 }
 
 /// <summary>What the agent said about itself in <c>initialize</c>.</summary>

@@ -80,6 +80,9 @@ public sealed record PlanEntry(string Content, string Status, string Priority);
 /// <summary>The fields of a tool call (on an update, only the ones that changed are set).</summary>
 public sealed record ToolCallInfo(string ToolCallId, string? Title, string? Kind, string? Status, string? Content, IReadOnlyList<string> Locations, JsonNode? RawInput)
 {
+    /// <summary>LocalPilot's details of a finished call (<c>_meta.localpilot</c>: exit code, duration, tests); null when absent.</summary>
+    public ToolDetails? Details { get; init; }
+
     public static ToolCallInfo Parse(JsonNode? u) => new(
         Json.Str(u?["toolCallId"]) ?? string.Empty,
         Json.Str(u?["title"]),
@@ -87,5 +90,8 @@ public sealed record ToolCallInfo(string ToolCallId, string? Title, string? Kind
         Json.Str(u?["status"]),
         PermissionRequest.ContentText(u?["content"]),
         Json.Items(u?["locations"]).Select(l => Json.Str(l?["path"])).Where(p => p is not null).Select(p => p!).ToList(),
-        u?["rawInput"]?.DeepClone());
+        u?["rawInput"]?.DeepClone())
+    {
+        Details = ToolDetails.Parse(u?["_meta"]?["localpilot"]),
+    };
 }

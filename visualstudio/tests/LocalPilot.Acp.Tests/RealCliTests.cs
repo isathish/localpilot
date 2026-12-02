@@ -423,6 +423,134 @@ public sealed class RealCliTests : IAsyncLifetime
     private static IEnumerable<JsonNode?> Json(JsonNode? n, string key) => n?[key] is JsonArray a ? a : Enumerable.Empty<JsonNode?>();
 
     [Fact]
+    public async Task ChatParityModesSteeringQueueUsageCommandsAndCheckpoints()
+    {
+        await this.host.StartAsync();
+        Assert.True(this.host.Status == AgentStatus.Ready, this.host.StatusDetail);
+        foreach (string m in new[] { "SessionSteer", "SessionUnsteer", "SessionTurns", "SessionRewind", "SessionPin", "SessionExport", "SessionSearch", "MentionsSearch", "SessionStopWorker" })
+        {
+            string method = (string)typeof(AcpMethods).GetField(m)!.GetValue(null)!;
+            Assert.True(this.host.Supports(method), method);
+        }
+
+        // Modes: Auto and the specialists come with the core modes; a specialist is the chat's mode.
+        var modes = this.host.Chat.Modes.Select(m => m.Id).ToList();
+        Assert.Contains("auto", modes);
+        Assert.Contains("review", modes);
+        await this.host.SetModeAsync("review");
+        Assert.Equal("review", this.host.Chat.CurrentModeId);
+
+        // Auto: the message picks its mode and the chat says which; usage and the context meter follow the turn.
+        await this.host.SetModeAsync("auto");
+        this.model.Script = "PING";
+        Assert.Equal(StopReason.EndTurn, await this.host.SendAsync("PING what does this project do?").WaitAsync(TimeSpan.FromMinutes(2)));
+        foreach (var i in this.host.Chat.Items)
+        {
+            this.output.WriteLine(Describe(i));
+        }
+
+        Assert.Contains(this.host.Chat.Items, i => i is NoticeItem n && n.Text.StartsWith("Auto → ", StringComparison.Ordinal));
+        Assert.Contains(this.host.Chat.Items, i => i is AssistantItem a && a.Text.Contains("pong", StringComparison.Ordinal));
+        var usage = Assert.Single(this.host.Chat.Items.OfType<UsageItem>());
+        Assert.Contains(" in · ", usage.Text, StringComparison.Ordinal);
+        Assert.Contains("fake/coder", usage.Text, StringComparison.Ordinal);
+        Assert.True(this.host.Chat.ContextUsed > 0, $"context {this.host.Chat.ContextUsed}");
+        Assert.Equal("auto", this.host.Chat.CurrentModeId);
+
+        // A command's card: its command line for Re-run, exit code in the details, output.
+        await this.host.SetModeAsync("agent");
+        using (this.AnswerApprovals("allow_once"))
+        {
+            this.model.Script = "CMD";
+            Assert.Equal(StopReason.EndTurn, await this.host.SendAsync("CMD run it").WaitAsync(TimeSpan.FromMinutes(2)));
+        }
+
+        var run = this.host.Chat.Items.OfType<ToolCallItem>().Last();
+        this.output.WriteLine(Describe(run) + $" [{run.Details?.Badge}]");
+        Assert.Equal("execute", run.Kind);
+        Assert.Contains("process.exit(3)", run.Command, StringComparison.Ordinal);
+        Assert.Equal(3, run.Details?.ExitCode);
+        Assert.StartsWith("exit 3", run.Details!.Badge, StringComparison.Ordinal);
+
+        // Steering: a message typed while the agent works is read at its next step and shows in the conversation.
+        this.model.Script = "STEER";
+        var turn = this.host.SendAndDrainAsync("STEER read the file");
+        await this.model.SteerStarted.Task.WaitAsync(TimeSpan.FromMinutes(1));
+        Assert.True(await this.host.SteerOrQueueAsync("STEERMSG also say hi", null, "also say hi"));
+        Assert.Equal(QueuedKind.Steer, Assert.Single(this.host.Chat.Queue).Kind);
+        // And one for after this turn: sent as its own prompt when the turn ends.
+        Assert.True(await this.host.SteerOrQueueAsync("PING after", null, "PING after", afterTurn: true));
+        Assert.Equal(StopReason.EndTurn, await turn.WaitAsync(TimeSpan.FromMinutes(2)));
+        foreach (var i in this.host.Chat.Items)
+        {
+            this.output.WriteLine(Describe(i));
+        }
+
+        Assert.Empty(this.host.Chat.Queue);
+        Assert.Contains(this.host.Chat.Items, i => i is UserItem { IsSteer: true } u && u.Text == "also say hi");
+        Assert.Contains(this.host.Chat.Items, i => i is AssistantItem a && a.Text.Contains("Steered.", StringComparison.Ordinal));
+        Assert.Contains(this.host.Chat.Items, i => i is UserItem u && u.Text == "PING after");
+        Assert.True(this.model.SawSteer);
+
+        // @ menu: files of the folder and @codebase.
+        await File.WriteAllTextAsync(Path.Combine(this.Workspace, "hello.txt"), "on disk\n");
+        var hits = await this.host.MentionsAsync("hel");
+        Assert.Contains(hits, h => h.Ref == "hello.txt" && h.Kind == "file");
+        Assert.Equal("codebase", (await this.host.MentionsAsync("co"))[0].Ref);
+
+        // Checkpoints: a turn that writes a file can be restored (files and chat), and its prompt comes back.
+        using (this.AnswerApprovals("allow_once"))
+        {
+            this.model.Script = "DEFAULT";
+            Assert.Equal(StopReason.EndTurn, await this.host.SendAsync("Rewrite hello.txt").WaitAsync(TimeSpan.FromMinutes(2)));
+        }
+
+        string file = Path.GetFullPath(Path.Combine(this.Workspace, "hello.txt"));
+        Assert.Equal("written by the agent\n", await File.ReadAllTextAsync(file));
+        var turns = await this.host.TurnsAsync();
+        var last = turns[^1];
+        this.output.WriteLine(string.Join("; ", turns.Select(t => $"{t.N} {t.Index} {t.Prompt} cp={t.HasCheckpoint} files={t.Files}")));
+        Assert.Equal("Rewrite hello.txt", last.Prompt);
+        Assert.True(last.HasCheckpoint);
+        int rowsBefore = this.host.Chat.Items.Count;
+        var restored = await this.host.RewindAsync(last.Index, "both");
+        this.output.WriteLine($"rewind: {restored.Message}");
+        Assert.True(restored.Ok, restored.Message);
+        Assert.Equal("Rewrite hello.txt", restored.Prompt);
+        Assert.Equal("on disk\n", await File.ReadAllTextAsync(file));
+        Assert.DoesNotContain(this.host.Chat.Items, i => i is UserItem u && u.Text == "Rewrite hello.txt");
+        Assert.True(this.host.Chat.Items.Count < rowsBefore);
+
+        // Chats: search finds this chat by its messages; favourite it; export it as Markdown.
+        string sid = this.host.Chat.SessionId!;
+        var found = await this.host.SearchChatsAsync("STEER read");
+        Assert.Contains(found, h => h.SessionId == sid);
+        await this.host.PinChatAsync(sid, true);
+        Assert.True((await this.host.ListChatsAsync()).Single(c => c.SessionId == sid).Pinned);
+        var (title, markdown) = await this.host.ExportChatAsync(sid);
+        Assert.False(string.IsNullOrWhiteSpace(title));
+        Assert.Contains("PING after", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StopHandsQueuedMessagesBack()
+    {
+        await this.host.StartAsync();
+        Assert.True(this.host.Status == AgentStatus.Ready, this.host.StatusDetail);
+        IReadOnlyList<QueuedMessage>? back = null;
+        this.host.QueueReturned += q => back = q;
+        this.model.Script = "SLOW";
+        var turn = this.host.SendAndDrainAsync("SLOW: think for a long time");
+        await this.model.SlowStarted.Task.WaitAsync(TimeSpan.FromMinutes(1));
+        Assert.True(await this.host.SteerOrQueueAsync("PING later", null, "PING later", afterTurn: true));
+        await this.host.StopTurnAsync();
+        Assert.Equal(StopReason.Cancelled, await turn.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal("PING later", Assert.Single(back!).Text);
+        Assert.Empty(this.host.Chat.Queue);
+        Assert.False(await this.host.SteerOrQueueAsync("idle", null, null));
+    }
+
+    [Fact]
     public async Task MissingCliReportsAnError()
     {
         await using var broken = new AgentHost(() => AgentLaunch.ForCli(NodeLocator.Find(null).Node!.Path, Path.Combine(this.root, "missing.js"), this.Workspace), new DiskFileSystem(), "0");
@@ -461,6 +589,7 @@ public sealed class RealCliTests : IAsyncLifetime
         ToolCallItem c => $"tool {c.Kind} {c.Status}: {c.Title} → {c.Output?.Split('\n')[0]}",
         PermissionItem p => $"approval {p.State} {p.Choice}: {p.Request.Title}",
         NoticeItem n => $"notice: {n.Text}",
+        UsageItem u => $"usage: {u.Text}",
         _ => i.ToString() ?? string.Empty,
     };
 
@@ -530,6 +659,11 @@ public sealed class RealCliTests : IAsyncLifetime
         public string FirstUserMessage { get; private set; } = string.Empty;
 
         public TaskCompletionSource SlowStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource SteerStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>A request carried the steering message as a user message after a tool result.</summary>
+        public bool SawSteer { get; private set; }
 
         public int ToolRequests(string callId) => this.toolResults.GetValueOrDefault(callId);
 
@@ -602,10 +736,43 @@ public sealed class RealCliTests : IAsyncLifetime
                 }
                 else if (last["role"]!.ToString() == "user")
                 {
-                    string user = last["content"]?.ToJsonString() ?? string.Empty;
+                    // The trailing user messages: the prompt, and any note the agent adds after it (a mode note).
+                    string user = string.Join("\n", messages.Reverse().TakeWhile(m => m?["role"]?.ToString() == "user").Select(m => m?["content"]?.ToJsonString() ?? string.Empty));
                     if (this.FirstUserMessage.Length == 0)
                     {
                         this.FirstUserMessage = user;
+                    }
+
+                    if (user.Contains("STEERMSG", StringComparison.Ordinal))
+                    {
+                        this.SawSteer = messages.Count >= 2 && messages[^2]?["role"]?.ToString() == "tool";
+                        chunks.Add(Text("Steered.", finish: true));
+                        await WriteAsync(ctx, "text/event-stream", string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n");
+                        return;
+                    }
+
+                    if (user.Contains("PING", StringComparison.Ordinal))
+                    {
+                        chunks.Add(Text("pong", finish: true));
+                        await WriteAsync(ctx, "text/event-stream", string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n");
+                        return;
+                    }
+
+                    if (user.Contains("STEER", StringComparison.Ordinal))
+                    {
+                        // Hold the first answer a moment so a steering message arrives while the turn runs.
+                        this.SteerStarted.TrySetResult();
+                        await Task.Delay(1500);
+                        chunks.Add(Call("s1", "read_file", new JsonObject { ["path"] = "hello.txt" }));
+                        await WriteAsync(ctx, "text/event-stream", string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n");
+                        return;
+                    }
+
+                    if (user.Contains("CMD", StringComparison.Ordinal))
+                    {
+                        chunks.Add(Call("r1", "run_command", new JsonObject { ["command"] = "node -e \"process.stdout.write('hi');process.exit(3)\"" }));
+                        await WriteAsync(ctx, "text/event-stream", string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n");
+                        return;
                     }
 
                     if (user.Contains("SLOW", StringComparison.Ordinal))
@@ -627,7 +794,11 @@ public sealed class RealCliTests : IAsyncLifetime
                 {
                     string callId = last["tool_call_id"]?.ToString() ?? string.Empty;
                     this.toolResults.AddOrUpdate(callId, 1, (_, n) => n + 1);
-                    if (callId == "c1")
+                    if (callId is "s1" or "r1")
+                    {
+                        chunks.Add(Text(callId == "s1" ? "Read it." : "Ran it.", finish: true));
+                    }
+                    else if (callId == "c1")
                     {
                         chunks.Add(Call("c2", "write_file", new JsonObject { ["path"] = "hello.txt", ["content"] = "written by the agent\n" }));
                     }
