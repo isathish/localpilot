@@ -132,6 +132,23 @@ public class EditorTests
     }
 
     [Fact]
+    public void LanguagesAndActionPromptsMatchVsCode()
+    {
+        Assert.Equal("csharp", Languages.FromPath(@"C:\src\Program.CS"));
+        Assert.Equal("typescriptreact", Languages.FromPath("/a/b.tsx"));
+        Assert.Equal("toml", Languages.FromPath("Cargo.toml"));
+        Assert.Equal("plaintext", Languages.FromPath("Makefile"));
+        Assert.Equal("plaintext", Languages.FromPath(null));
+
+        Assert.Contains("unit tests for this csharp code", EditorActions.Prompt(EditorAction.Tests, "csharp"), StringComparison.Ordinal);
+        Assert.Contains("edit_file", EditorActions.Prompt(EditorAction.Fix, "csharp"), StringComparison.Ordinal);
+        Assert.DoesNotContain("edit_file", EditorActions.Prompt(EditorAction.Explain, "csharp"), StringComparison.Ordinal);
+        Assert.False(EditorActions.Changes(EditorAction.Explain));
+        Assert.True(EditorActions.Changes(EditorAction.Docs));
+        Assert.Equal("Refactor: a.cs, lines 3-9", EditorActions.Title(EditorAction.Refactor, "a.cs, lines 3-9"));
+    }
+
+    [Fact]
     public async Task AnAgentWithoutTheMethodsSaysToUpdate()
     {
         await using var host = new AgentHost(() => throw new InvalidOperationException("not started"), new DiskFileSystem(), "0.0.0-test");
