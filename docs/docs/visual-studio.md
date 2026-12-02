@@ -120,6 +120,40 @@ Right-click in the editor and open **LocalPilot**, or right-click a file in Solu
 | **Add File to LocalPilot Chat** | Solution Explorer | Adds the file to the chat box. |
 | **LocalPilot Chat** | editor | Opens the chat. |
 
+## Native Visual Studio integration
+
+LocalPilot also uses Visual Studio's own menus, toolbars and windows, so you can work with it without opening the chat first.
+
+| Where | What you get |
+|---|---|
+| **View > Toolbars > LocalPilot** | A toolbar whose first button shows what the agent is doing and the current model, for example **LocalPilot: Working… (qwen3:8b)**, **LocalPilot: Waiting for your approval** or **LocalPilot: Not running**. Click it to open the chat, where the approval card or the setup bar is waiting. The toolbar also has **LocalPilot Chat**, **Ask LocalPilot**, **Add Selection to Chat**, **New Chat**, **Stop**, **Restart LocalPilot** and **LocalPilot Settings**. |
+| Solution Explorer: the solution, a project or a folder | **LocalPilot > Ask LocalPilot** adds the node to the chat box and focuses it. **Explain with LocalPilot** asks for an overview of the solution, project or folder without changing anything. **Add to LocalPilot Chat** adds the node and keeps focus in Solution Explorer. When several nodes are selected, the command uses the one you right-clicked: out-of-process extensions only receive the active selection. |
+| Document tab (right-click) | **LocalPilot > Add File to LocalPilot Chat** and **Explain with LocalPilot** for the document in that tab. |
+| Task Status Center (bottom left) | **Starting LocalPilot** and each turn (**LocalPilot is working**). While an approval card is open, the entry says **Waiting for your approval:** and what the approval is for. Cancelling the entry stops the turn. |
+| **Output > LocalPilot** | The agent's log, with times: each start (Node.js, CLI and folder), when a turn starts or ends, approvals, and errors. |
+| **Extensions > What's New in LocalPilot** | Opens the release notes. After an update, the first chat shows a one-line notice. The last version you ran is stored in `%LOCALAPPDATA%\LocalPilot\visualstudio-version.txt`; nothing is sent anywhere. |
+| Feature Search (<kbd>Ctrl+Q</kbd>) | Finds LocalPilot's commands by name (type `LocalPilot`) and its settings in Tools > Options. |
+
+Visual Studio's own status bar, InfoBars (yellow bars above the editor) and Error List are not available to out-of-process extensions in Visual Studio 2022 17.14 or Visual Studio 2026 (the VisualStudio.Extensibility SDK up to 18.12 has no API for them). That is why the agent's state appears on the LocalPilot toolbar and in the Task Status Center, an open approval brings the chat forward without taking focus, and **Fix Errors with LocalPilot** builds the project to see the errors. All icons are Visual Studio image monikers, which follow the color theme, including the high-contrast themes.
+
+### Keyboard shortcuts
+
+Every LocalPilot command can be given a shortcut in **Tools > Options > Environment > Keyboard**: type `LocalPilot` in **Show commands containing**. The commands are:
+
+| Command | Default shortcut |
+|---|---|
+| LocalPilot Chat | <kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd> |
+| Ask LocalPilot (selection; Solution Explorer node) | none |
+| Add Selection to Chat | none |
+| Add File to LocalPilot Chat / Add to LocalPilot Chat | none |
+| Explain with LocalPilot | none |
+| Fix Errors with LocalPilot | none |
+| New Chat, Stop, Restart LocalPilot | none |
+| LocalPilot Settings | none |
+| What's New in LocalPilot | none |
+
+Out-of-process extensions cannot set a command's canonical name, so Visual Studio names these commands itself. If `LocalPilot` finds nothing, search for the command's display name from the table.
+
 ## Settings
 
 **View > LocalPilot Settings** (also in the Tools and Extensions menus, the gear in the LocalPilot window's toolbar, and **Open settings** in the setup bar) opens LocalPilot's settings as a document tab, with the same sections as VS Code's Settings page. Each change goes through the bundled CLI, so it is saved where the CLI and VS Code read it (`~/.localpilot/config.json`, the encrypted secret store, the MCP server files):
@@ -192,6 +226,23 @@ Both commands include the query window's **server and database**, read from the 
 The chat has the mode and model pickers, **New chat**, **Restart**, approval cards and **Stop** (<kbd>Esc</kbd>). <kbd>Enter</kbd> sends and <kbd>Shift+Enter</kbd> adds a line. Every code block in an answer has **Copy** and **Insert**. **Insert** puts the code at the cursor of the last active query window, replacing its selection, as one Undo step. The agent cannot run queries itself: run the query in SSMS and paste the results or messages into the chat if you want them discussed.
 
 **Tools > Options > LocalPilot > General** has **Node.js path**, **Extra CLI arguments** and **Default mode** (`agent`, `ask` or `plan`), with the same meaning as in Visual Studio. The agent works in the open solution's folder, or in `%USERPROFILE%\LocalPilot` when none is open, which is the usual case in SSMS. Providers, models, approvals and MCP servers are shared with the CLI, VS Code and Visual Studio through `~/.localpilot/config.json`. Change them in VS Code, in Visual Studio's **LocalPilot Settings**, or with `localpilot` in a terminal. The agent's log is in **Output > LocalPilot**.
+
+### Native SSMS integration
+
+SSMS runs LocalPilot in process, so it also uses SSMS's status bar, InfoBars and Error List:
+
+| Where | What you get |
+|---|---|
+| Status bar | **LocalPilot: Ready (model)**, **Working…**, **Waiting for your approval** or **Not running**, with the standard animation while the agent starts or works. The text is written only when the state changes. The status bar cannot be clicked, so use the toolbar's status button to open the chat. |
+| **View > Toolbars > LocalPilot** | A status button that opens the chat, plus **LocalPilot Chat**, **Explain Query**, **Add Query to Chat**, **Fix Errors with LocalPilot**, **New LocalPilot Chat**, **Stop LocalPilot**, **LocalPilot Output** and **LocalPilot Options**. |
+| InfoBars | A setup problem (Node.js missing, the agent stopped, no models) shows a bar on the chat window with **Download Node.js**, **Restart LocalPilot** or **Retry**, **Options** and **Show log**. An approval that waits while the chat is hidden shows a bar above the documents with **Review in the chat**. After an update, a bar says **LocalPilot was updated to …** with a **What's new** link. A bar you close stays closed until the problem or the approval changes. |
+| Error List | Right-click it and choose **Fix Errors with LocalPilot**. The errors and warnings of the active query (or every row, when the active query has none) go to the chat with the query's text. |
+| Document tab | **Explain Query with LocalPilot** and **Add Query to LocalPilot Chat** on a query's tab. |
+| Task Status Center | **LocalPilot is working** while a turn runs, with **Waiting for your approval:** while an approval is open. Cancelling it stops the turn. |
+| **Output > LocalPilot** | The log, with times; **Tools > LocalPilot Output** opens it. |
+| **Tools > What's New in LocalPilot** | The release notes. The last version you ran is stored in `%LOCALAPPDATA%\LocalPilot\ssms-version.txt`; nothing is sent anywhere. |
+
+In **Tools > Options > Environment > Keyboard**, the SSMS commands are `LocalPilot.ExplainQuery`, `LocalPilot.AddQueryToChat`, `LocalPilot.FixErrors`, `LocalPilot.NewChat`, `LocalPilot.Stop`, `LocalPilot.ShowOutput`, `LocalPilot.Options`, `LocalPilot.WhatsNew` and `LocalPilot.Status`, and the chat is `View.LocalPilotChat` (<kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd>) or `Tools.LocalPilotChat`.
 
 ### Other Visual Studio products
 

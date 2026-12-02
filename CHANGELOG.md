@@ -4,6 +4,10 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+### Added
+- **Visual Studio: native integration.** **View > Toolbars > LocalPilot** adds a status button that shows what the agent is doing and the current model (for example **LocalPilot: Waiting for your approval**). Click it to open the chat. The toolbar also has the chat commands. Solution Explorer has a **LocalPilot** menu on the solution, projects and folders (**Ask LocalPilot**, **Explain with LocalPilot**, **Add to LocalPilot Chat**), and so does the document tab. While an approval is open, the turn's Task Status Center entry says **Waiting for your approval:** and what it is for. **Output > LocalPilot** lines have times and record when turns start and end. **Extensions > What's New in LocalPilot** opens the release notes, and the first chat after an update shows a one-line notice. The version check is local and sends no telemetry. Command names for **Tools > Options > Keyboard** are listed in the [Visual Studio guide](https://isathish.github.io/localpilot/docs/visual-studio/#keyboard-shortcuts).
+- **SSMS: native integration.** The status bar shows the agent's state and model, with an animation while it works. **View > Toolbars > LocalPilot** has a status button and the LocalPilot commands. InfoBars show setup problems on the chat window with the fix, and show an approval waiting while the chat is hidden and the first start after an update on the main window. Turns appear in the Task Status Center, where cancelling one stops it. **Fix Errors with LocalPilot** in the Error List's context menu sends its errors and warnings, with the query, to the chat. The query commands are also on the document tab, and **Tools** has **LocalPilot Output** and **What's New in LocalPilot**.
+
 ## 1.13.0 — 2026-12-02
 
 ### Added
