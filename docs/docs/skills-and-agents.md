@@ -4,7 +4,7 @@ description: Package know-how as SKILL.md playbooks, install skills from GitHub,
 permalink: /docs/skills-and-agents/
 ---
 
-A **skill** is a Markdown playbook the agent loads when a request needs it. A **subagent** is a separate agent with its own system prompt, tools and context window that the main agent can hand work to. LocalPilot ships 14 skills and 9 subagents, and reads the same file formats as Claude Code and GitHub Copilot.
+A **skill** is a Markdown playbook the agent loads when a request needs it. A **subagent** is a separate agent with its own system prompt, tools and context window that the main agent can hand work to. LocalPilot ships 14 skills and 10 subagents, and reads the same file formats as Claude Code and GitHub Copilot.
 
 ## Skills
 
@@ -209,7 +209,7 @@ The data is a small JSON file, `skill-learning.json`, in the extension's global 
 
 - **Search** covers every kind at once; the chips narrow it to **Skills**, **MCP servers**, **Plugins** or **Subagents**, each with its count, and **Show** picks installed, not installed or both. With **All**, each kind shows its first five results and **Show all** opens the rest.
 - **Skills** come from the [skill registry](#the-skill-registry) (the repositories in `localpilot.skills.repositories`). **Install** puts the skill in `~/.localpilot/skills` (or the workspace's `.localpilot/skills`, following `localpilot.skills.autoInstallScope`).
-- **MCP servers** come from the bundled catalog, and from the MCP registry after you press **Refresh** (it is only contacted then). **Install** adds the server to `~/.localpilot/mcp.json` and asks for any API keys it needs, which go to your OS keychain.
+- **MCP servers** come from the bundled catalog, and from the MCP registry after you press **Refresh** (it is only contacted then). **Install** adds the server to `~/.localpilot/mcp.json` and asks for any API keys it needs, which go to the encrypted secret store (unlocked by your OS keychain).
 - **Plugins** come from the marketplaces in `localpilot.plugins.marketplaces` (fetched with git and cached; **Refresh** fetches them again). When a plugin's files are inside the marketplace's repository, its row says what it adds, such as *1 command, 3 subagents*. **Install** asks whether it is for you or this workspace and shows the hooks and MCP servers it would run before anything is written. Installed plugins get **Manage…** (update, switch off, uninstall). A marketplace that cannot be loaded is named with the reason.
 - **Subagents** lists the installed ones with their source and, for the built-in ones the specialist modes follow, a *used by Review* (or Test, Explain…) badge, then the plugins that add subagents. Subagents have no on/off switch yet; write your own with `/agent new <job>` or a file in `.localpilot/agents/`.
 
@@ -268,7 +268,7 @@ To keep a tool away from the agent and every subagent, switch it off under **Set
 
 ### Built-in subagents
 
-LocalPilot ships 9 subagents. Every one can use `load_skill`.
+LocalPilot ships 10 subagents. Every one can use `load_skill`.
 
 | Name | Purpose | Tools |
 |---|---|---|
@@ -278,6 +278,7 @@ LocalPilot ships 9 subagents. Every one can use `load_skill`.
 | `coder` | Implements a well-specified change end to end, verifies with diagnostics and tests | all |
 | `tester` | Writes tests in the project's framework and conventions, runs them, reports real bugs | all |
 | `debugger` | Reproduce, trace, find the root cause, make a minimal fix, re-verify | all |
+| `fixer` | Fixes exactly one reported failure (a failing check, test or diagnostic) with the smallest change and reports the root cause; [self-healing](self-healing.md) starts it with a fix brief | file read, edit and search tools, `get_diagnostics`, `run_command` |
 | `reviewer` | Bugs ranked by severity, security (OWASP), error handling, conventions; no edits | read-only + `run_command` |
 | `docs` | README sections, doc comments and changelog entries in the project's tone | all |
 | `researcher` | Web research with cross-checked sources and citations | `web_search`, `web_fetch`, `read_file`, `read_pdf`, `gather_context` |

@@ -6,7 +6,7 @@ permalink: /guides/colibri-vscode/
 keywords: colibri VS Code, run large MoE model locally, GLM-5.2 local, DeepSeek V4 Flash local, Qwen3-Coder-30B VS Code, stream experts from disk, huge LLM low RAM
 ---
 
-To run a huge mixture-of-experts (MoE) model in VS Code, serve it with [colibri](https://github.com/JustVugg/colibri) and connect LocalPilot to it. colibri keeps the dense part of the model in RAM and streams the experts from disk, so a model with a 429 GB download can run on a machine with 16 GB of RAM. Start it with `coli serve` (or **LocalPilot: Start colibri**), and LocalPilot detects it and lists its model in the picker. The catch is speed: when experts stream from disk, the first token can take minutes and decoding runs at about one token per second or slower.
+To run a huge mixture-of-experts (MoE) model in VS Code, serve it with [colibri](https://github.com/JustVugg/colibri) and connect LocalPilot to it. colibri keeps the dense part of the model in RAM and streams the experts from disk, so a model with a 429 GB download can run on a machine with 16 GB of RAM. Start it with `coli serve` (or **LocalPilot: Start Colibri Server**), and LocalPilot detects it and lists its model in the picker. The catch is speed: when experts stream from disk, the first token can take minutes and decoding runs at about one token per second or slower.
 
 ## What colibri is
 
@@ -31,7 +31,7 @@ LocalPilot judges memory fit by the RAM-resident size, not the download. That is
 
 ## Set it up
 
-Run **LocalPilot: Start colibri** from the Command Palette, or **Start colibri** in **Settings → Providers → Huge MoE models**. It handles every starting point:
+Run **LocalPilot: Start Colibri Server** from the Command Palette, or **Start colibri** in **Settings → Providers → Huge MoE models**. It handles every starting point:
 
 | Your machine | What Start colibri does |
 |---|---|
@@ -64,7 +64,7 @@ On a first install the line starts with `git clone --depth 1 https://github.com/
 
 When the server answers, LocalPilot adds colibri as a provider, refreshes the model list, and the model appears in the picker.
 
-**Switching or stopping.** **Start colibri** while it runs → **Switch model…** stops it and runs setup with `--reconfigure` and the new model. **LocalPilot: Stop colibri** (also in Settings) runs `coli stop` and closes the terminal.
+**Switching or stopping.** **Start colibri** while it runs → **Switch model…** stops it and runs setup with `--reconfigure` and the new model. **LocalPilot: Stop Colibri Server** (also in Settings) runs `coli stop` and closes the terminal.
 
 To check the server yourself, run `curl http://127.0.0.1:8000/v1/models`. The response lists the model with `"owned_by": "colibri"`. `coli status`, `coli doctor` and `coli logs -n 50` in the checkout show colibri's own view.
 

@@ -49,6 +49,8 @@ Usually you do not need to configure anything. At startup and on every **Refresh
    | Jan | `1337` |
    | SGLang | `30000` |
    | KoboldCpp | `5001` |
+   | OmniRoute gateway (marked **cloud**) | `20128` |
+   | LiteLLM proxy (marked **cloud**) | `4000` |
    | colibri on a custom port | `localpilot.colibri.port`, when it is not `8000` |
 
 3. Running Docker containers (`docker ps`) whose image is a known model server: Ollama, vLLM, llama.cpp, LocalAI, Text Generation Inference, SGLang, Docker Model Runner, KoboldCpp, LM Studio, Open WebUI and colibri. LocalPilot connects through each container's **published host port**.
@@ -79,8 +81,8 @@ If no model is reachable anywhere (a fresh machine, deleted models, nothing inst
 
    | Budget | Agent model | Completions | Images |
    |---|---|---|---|
-   | ≥ 9 GB (16 GB RAM or more) | `gemma4:e4b` (6.6 GB) | `starcoder2:3b` | the Gemma 4 model itself |
-   | 4–9 GB (8 GB RAM) | `gemma4:e2b` (4.6 GB, a little tight on 8 GB) | none | the Gemma 4 model itself |
+   | ≥ 9 GB (for example 16 GB Apple Silicon, or a GPU) | `gemma4:e4b` (6.6 GB) | `starcoder2:3b` | the Gemma 4 model itself |
+   | 4–9 GB (for example 8–16 GB RAM without a GPU) | `gemma4:e2b` (4.6 GB, a little tight on 8 GB) | `starcoder2:3b` when both fit (budget ≥ 6.3 GB), otherwise none | the Gemma 4 model itself |
    | 2.5–4 GB | `llama3.2:3b` | none | none |
    | 1.5–2.5 GB | `llama3.2:1b` | none | none |
    | < 1.5 GB | `smollm2:360m` | none | none |
@@ -202,16 +204,18 @@ For everyday agent work, prefer a colibri model that fits in RAM, such as `qwen3
 
 Run **LocalPilot: Start Colibri Server** (`localpilot.startColibri`):
 
-1. If `localpilot.colibri.path` is empty, pick your colibri checkout folder, use `coli` on your PATH, or open colibri on GitHub.
-2. LocalPilot opens a terminal named **LocalPilot · colibri** and runs:
+1. LocalPilot finds colibri in `localpilot.colibri.path`, then on your PATH, then in `~/colibri`. When there is none, it offers **Install colibri**, **I have colibri: choose its folder…** or **Open colibri on GitHub**.
+2. LocalPilot opens a terminal named **LocalPilot · colibri** and runs colibri's own setup, never interactive and never opening a browser:
 
    ```bash
-   coli serve --host 127.0.0.1 --port <port> [--model <model>] [--kv-slots <n>]
+   c/coli setup --yes --no-browser --host 127.0.0.1 --port <port> [--model <model>] …
    ```
 
-   With a checkout folder, it runs `c/coli` from that folder (`c\coli.cmd` on Windows).
-3. It waits up to 10 minutes for the server to answer while the model's resident part loads. Watch the terminal for progress.
+   On Windows it runs `py -3 c\coli` from a checkout, or `coli.cmd` from a release archive. Parallel agents get their KV slots through `COLI_KV_SLOTS`, which `coli serve` reads.
+3. It waits up to 20 minutes for the server to answer while the model's resident part loads (up to 12 hours for a first install). Watch the terminal for progress.
 4. It refreshes the model list and tells you which models colibri is serving.
+
+The [colibri guide]({{ '/guides/colibri-vscode/' | relative_url }}) covers the install and model choice step by step.
 
 ### Disk space before a download
 
@@ -228,10 +232,12 @@ With colibri left to pick its own model, the check uses the smallest model it co
 
 | Setting | Default | Description |
 |---|---|---|
-| `localpilot.colibri.path` | `""` | colibri checkout folder (the one containing `c/coli`). Empty = `coli` on PATH |
+| `localpilot.colibri.path` | `""` | colibri checkout folder (the one containing `c/coli`). Empty = `coli` on PATH, then `~/colibri` |
 | `localpilot.colibri.model` | `""` | `--model` value: a colibri model name (`qwen3-coder-30b`, `glm-5.2`) or a model folder. Empty = the model colibri's setup installed |
 | `localpilot.colibri.port` | `8000` | Port `coli serve` listens on |
-| `localpilot.colibri.kvSlots` | `2` | `--kv-slots`: conversations decoded together, each with its own cached prefix. Maximum 16, and capped by `localpilot.parallel.maxConcurrency`. Each slot costs a few hundred MB |
+| `localpilot.colibri.modelsDir` | `""` | Folder colibri's models are downloaded to. Empty = `~/colibri-models` |
+| `localpilot.colibri.backend` | `auto` | Engine backend for setup: `auto`, `cpu`, `vulkan` or `cuda` |
+| `localpilot.colibri.kvSlots` | `2` | KV slots (`COLI_KV_SLOTS`): conversations decoded together, each with its own cached prefix. Maximum 16, and capped by `localpilot.parallel.maxConcurrency`. Each slot costs a few hundred MB |
 
 ## Learning from your usage
 

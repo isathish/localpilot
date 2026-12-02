@@ -36,7 +36,7 @@ About bring-your-own-key in Copilot: VS Code lets you add models from other prov
 - **A short data path.** Prompts and code go only to the model servers you configure. The extension sends no telemetry. The [privacy page]({{ '/privacy/' | relative_url }}) lists every outbound connection and how to turn each off.
 - **No per-request costs or rate limits.** You pay for electricity and hardware, not tokens.
 - **Your existing instructions carry over.** LocalPilot reads `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules`, `.github/copilot-instructions.md` and `.claude/skills` from your project.
-- **Agent features:** parallel agents in isolated git worktrees, Best-of-N runs across several models, 14 built-in skills and 9 built-in subagents, screenshots and vision models, and inline completions.
+- **Agent features:** parallel agents in isolated git worktrees, Best-of-N runs across several models, 14 built-in skills and 10 built-in subagents, screenshots and vision models, and inline completions.
 - **Copilot Chat can use your local models too.** LocalPilot registers its models with VS Code's Language Model API, so they can appear in the Copilot Chat model picker.
 
 ## Try it

@@ -74,7 +74,7 @@ Settings for [colibri]({{ '/docs/models/#colibri-huge-moe-models-from-disk' | re
 | `localpilot.colibri.backend` | `auto` | Engine built at setup: `auto`, `cuda`, `vulkan` or `cpu` |
 | `localpilot.gateways.litellmConfig` | `""` | LiteLLM proxy config file (`model_list`) used by **Start Gateway** |
 | `localpilot.colibri.port` | `8000` | Port `coli serve` listens on. Auto-detect also probes it when it is not `8000` |
-| `localpilot.colibri.kvSlots` | `2` | `--kv-slots`: conversations colibri decodes together, each with its own cached prefix. 1–16, and capped by `localpilot.parallel.maxConcurrency`. Each slot costs a few hundred MB |
+| `localpilot.colibri.kvSlots` | `2` | KV slots (`COLI_KV_SLOTS`): conversations colibri decodes together, each with its own cached prefix. 1–16, and capped by `localpilot.parallel.maxConcurrency`. Each slot costs a few hundred MB |
 
 ## Browser
 

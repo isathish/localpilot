@@ -35,7 +35,7 @@ These keys work in the chat view. On Windows and Linux, read <kbd>⌘</kbd> as <
 | <kbd>Enter</kbd> while the agent runs | Add the message to this run: the agent reads it at its next step (when it resumes, if paused) |
 | <kbd>⌥Enter</kbd> while the agent runs | **Send after this turn**: the message starts a new turn when the run ends. **More…** in the hint under the message box also offers a new tab or stopping first |
 | <kbd>↑</kbd> / <kbd>↓</kbd> in an empty input | Previous / next prompt from history |
-| <kbd>⇧Tab</kbd> | Rotate the mode: Ask → Agent → Plan → Debug → Multitask (not while the agent runs) |
+| <kbd>⌘.</kbd>, or <kbd>⇧Tab</kbd> while there is a draft | Rotate the mode: Ask → Agent → Plan → Debug → Multitask (not while the agent runs). In an empty input <kbd>⇧Tab</kbd> moves the focus back instead |
 | <kbd>⌘Enter</kbd> in an empty input | **Build** the prepared plan shown in the chat |
 | <kbd>⌘L</kbd> | Focus the input |
 | <kbd>⌘I</kbd> in the input | **Improve prompt**: rewrite the draft in place (nothing is sent) |

@@ -35,12 +35,13 @@ The agent starts in the open solution's folder. **With no solution or folder ope
 
 The strip at the top shows the state (a gold dot while **Starting LocalPilot…**, green **Ready · model**, red when it is not running) and the working folder. Starting and every turn also show in the Task Status Center at the bottom left, where cancelling a turn stops it.
 
-When something needs setting up, a bar under the strip says what is wrong and offers the fix:
+When something needs setting up, a bar under the strip says what is wrong and offers the fix (every problem also has **Help**, which opens this page):
 
 | Problem | Actions |
 |---|---|
 | Node.js missing or too old | **Download Node.js**, **Restart LocalPilot**, details with every `node.exe` tried |
-| The model server does not answer, or no models are found | **Start Ollama** (runs `ollama serve` when Ollama is installed, otherwise opens its download page), **Open settings**, **Retry** |
+| The bundled agent is missing | Details; reinstall the extension |
+| The model server does not answer, or no models are found | **Start Ollama** (starts Ollama the way VS Code does, or runs `ollama serve`; opens the download page when Ollama cannot be started), **Open settings**, **Retry** |
 | The agent stopped | **Restart LocalPilot**, **Open settings**, the agent's last log lines |
 
 The agent's log is in the **Output** window, under **LocalPilot**.
@@ -61,7 +62,7 @@ Your messages appear on the right, LocalPilot's answers on the left with a progr
 
 - **Copy**.
 - **Insert at cursor**: replaces the selection in the editor you last used, one <kbd>Ctrl+Z</kbd>.
-- **Apply to *file***, when the block names a file (```` ```ts src/a.ts ````, a path on the line before it, or a `// src/a.ts` comment on its first line, the same rules as VS Code). LocalPilot works out whether the block is the whole file or a part of it (a part replaces the function it matches), shows the change in Visual Studio's diff viewer and writes it after you confirm. The file then waits in **Changes to review** with Diff, Keep and Undo. A part it cannot place offers **Ask LocalPilot to merge it** or **Replace all**. **Apply…** on a block that names no file asks for the active file or a file you pick.
+- **Apply to *file***, when the block names a file (```` ```ts src/a.ts ````, a path on the line before it, or a `// src/a.ts` comment on its first line, the same rules as VS Code). LocalPilot works out whether the block is the whole file or a part of it (a part replaces the function it matches), shows the change in Visual Studio's diff viewer (a new file is only confirmed) and writes it after you confirm. The file then waits in **Changes to review** with Diff, Keep and Undo. A part it cannot place offers **Ask LocalPilot to merge it** or **Replace all of *file***. **Apply…** on a block that names no file asks for the active file or a file you pick.
 
 **Slash commands**: type `/` in the box to list the commands LocalPilot offers (`/compact`, `/cost`, `/context`, `/clear`, `/mode`, `/model`, `/skills`, `/memory`, your skills and custom commands…). <kbd>Up</kbd>/<kbd>Down</kbd> move, <kbd>Enter</kbd> or <kbd>Tab</kbd> picks, <kbd>Esc</kbd> closes. A picked command becomes a chip in front of the box: type its input (for example what `/compact` should keep) and press <kbd>Enter</kbd>. `/cost` and the other reports answer at once, without a model request. They work as in the terminal.
 
@@ -75,16 +76,16 @@ Below the answer you see:
 
 Below the box are **Mode** (**Agent** reads, edits and runs commands; **Ask** gives read-only answers; **Plan** is read-only and writes a plan; **Debug** reproduces a bug and proves the fix; **Multitask** splits work across background workers) and **Model** (any model of your providers, for this chat).
 
-**Chats** (top right) lists the chats of this folder, newest first, from the same store as the CLI and VS Code. Pick one to reopen it with its messages, **Rename** it, **Delete** it (after a confirmation), or choose **New chat**. With an older LocalPilot CLI that cannot list chats, the list shows the chats started in this window, without Rename and Delete. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
+**Chats** (top right) lists the chats of this folder, newest first, from the same store as the CLI and VS Code. Pick one to reopen it with its messages, **Rename** it, **Delete** it (after a confirmation), or choose **New chat**. With an older LocalPilot CLI that cannot list chats, the list shows the chats started from Visual Studio in this folder, without Rename and Delete. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
 
-The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot** and **LocalPilot Settings** (the gear). Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends), and every icon button has a name for screen readers.
+The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot** and **LocalPilot Settings** (the gear). Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends when no setup bar is showing), and every icon button has a name for screen readers.
 
 ## Approvals
 
 Nothing is changed without asking. Before an edit, a command, a network call or an MCP tool, an approval card appears in the chat with what the agent wants to do (a diff of the edit, the command line…) and:
 
 - **Allow once**: this action only.
-- **Allow for this chat**: this kind of action (edits, commands, network, MCP) for the rest of the chat. Never offered for deletes.
+- **Allow for this chat**: this kind of action (edits, commands, network, MCP) for the rest of the chat. Not offered for deletes, destructive commands or approvals your organization's policy makes mandatory.
 - **Deny**: the agent is told you declined and continues without it.
 
 **Stop** while a card is open answers it as cancelled. Your organization's LocalPilot policy still applies, and a kind set to `never` in your settings stays refused. To approve everything without asking, add `--yes` to **Extra CLI arguments** (not recommended).
@@ -95,7 +96,7 @@ The agent reads and writes files through Visual Studio, not behind its back:
 
 - **Reads** see your unsaved changes: if a file is open with edits you have not saved, the agent reads the editor's text.
 - **Writes** go through the editor: the file is opened (unless you turn that off), its text is replaced as one edit and saved. <kbd>Ctrl+Z</kbd> in that file undoes the agent's change, and source control, the solution and the Error List see it like any edit.
-- **New files** are created on disk and opened.
+- **New files** are created on disk and opened (unless you turn that off).
 
 **Changes to review** lists every file the agent wrote, with:
 
@@ -126,15 +127,15 @@ Right-click in the editor and open **LocalPilot**, or right-click a file in Solu
 | Section | What you can do |
 |---|---|
 | **Dashboard** | Runs (done, stopped, failed), tokens, model calls, cost (cloud calls without a known price are counted as unpriced) and tool calls over the last 30 days, and the models you used most |
-| **Providers** | Every provider, showing whether it is reachable, how many models it has, how long it took to answer and the state of its key. **Test**, **Enable** or **Disable**, **Save key** (the field is masked and copy, cut and undo are off; the key goes to the encrypted secret store and is never shown again), **Remove key**, **Remove**, and **Add** from a preset or a URL |
+| **Providers** | Every provider, showing whether it is reachable, how many models it has, how long it took to answer and the state of its key. **Test**, **Enable** or **Disable**, **Save key** (the field is masked and copy, cut and undo are off; the key goes to the encrypted secret store and is never shown again), **Remove key**, **Remove**, and **Add and test** from a preset or a URL, with an optional key |
 | **Models** | All models of your providers, with **Set as default**. **Download** an Ollama model (for example `qwen3:8b`) with a progress bar and **Cancel**, or **Start Ollama** |
 | **Model gallery** | Search the Ollama library, Docker Hub's `ai/` models and GGUF models on Hugging Face; **Versions** lists a model's sizes and quantizations with a **Download** button for each runtime that can install it (Ollama, Docker Model Runner, LM Studio), with progress below |
 | **Agent & approvals** | The **Careful**, **Balanced** and **Autonomous** presets, a level for each kind of action (Ask, Allow, Block, and Allow safe commands for the terminal), **Destructive commands always ask**, **Max steps per message** (5 to 500), **Use memory notes** and local usage recording. These are your LocalPilot settings, shared with the CLI and VS Code. What your organization's policy locks is shown and cannot be changed. Inside Visual Studio every action still shows an approval card, and Block stays refused |
 | **Skills & subagents** | Installed skills (built-in, yours, the project's and your organization's) with **Enable** / **Disable** (the skill stays on disk), **Open** its `SKILL.md`, and **Delete** for your own; the subagents the agent can delegate to |
-| **MCP servers** | Servers from your file, the project's `.mcp.json`, settings, plugins and your organization, each with its transport. **Enable**, **Disable** or **Remove** the ones in your file or the project, **Sign in** to a remote server in your browser, and **Add** one from a command line or URL |
-| **Secrets** | Where the store is and how it is protected. Each secret shows what uses it and when it changed, with **Replace** (masked) and **Delete** (after a confirmation). Values are never shown |
+| **MCP servers** | Servers from your file, the project's `.mcp.json`, settings, plugins and your organization, each with its transport. **Enable**, **Disable** or **Remove** the ones in your file or the project, **Sign in** to a remote server in your browser, and **Add server** from a command line or URL, in your file or the project's `.mcp.json` |
+| **Secrets** | Where the store is and how it is protected. Each secret shows what uses it and when it changed, with **Replace** (masked) and **Delete** (after a confirmation), and **Store** adds a new one. Values are never shown |
 | **Memory & history** | The instruction files in force and the memory notes, with **Edit** (opens the note in the editor) and **Delete**, and **Write a note** for this project or every project. Chats are managed from **Chats** in the LocalPilot window |
-| **Advanced** | LocalPilot and Node.js versions, the agent's path, and the settings, MCP, log and secret-store files, with **Open**. Also **Restart LocalPilot** |
+| **Advanced** | LocalPilot and Node.js versions, the agent's path, the settings, MCP and log files (with **Open**) and where the secret store is. Also **Restart LocalPilot** |
 
 **Tools > Options > LocalPilot** keeps what Visual Studio needs to start the agent:
 
@@ -204,7 +205,7 @@ The chat has the mode and model pickers, **New chat**, **Restart**, approval car
 
 ## Troubleshooting
 
-**"LocalPilot needs Node.js 18.17 or newer"**: install the LTS from [nodejs.org](https://nodejs.org/en/download), then **Restart**. If Node.js is installed somewhere unusual, set **Node.js path** in **Tools > Options > LocalPilot**. The message lists every `node.exe` it tried.
+**"Node.js is needed" / "LocalPilot needs Node.js 18.17.0 or newer"**: install the LTS from [nodejs.org](https://nodejs.org/en/download), then **Restart LocalPilot**. If Node.js is installed somewhere unusual, set **Node.js path** in **Tools > Options > LocalPilot**. The message lists every `node.exe` it tried.
 
 **The status stays red after starting**: the box shows the agent's last log lines. Common causes are a broken `config.json` (fix it or rename it) and an unknown option in **Extra CLI arguments**. The full log is in **Output > LocalPilot** and in `%USERPROFILE%\.localpilot\cli.log`.
 
@@ -214,9 +215,9 @@ The chat has the mode and model pickers, **New chat**, **Restart**, approval car
 
 **The chat opens at every start**: that is the default, like Copilot Chat. Turn off **Tools > Options > LocalPilot > Show the chat when Visual Studio starts**.
 
-**Ctrl+\\, Ctrl+L does nothing**: another extension may use the chord. Assign a different shortcut to `LocalPilot Chat` in **Tools > Options > Environment > Keyboard**.
+**<kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd> does nothing**: another extension may use the chord. Assign a different shortcut to `LocalPilot Chat` in **Tools > Options > Environment > Keyboard**.
 
-**Diff does nothing**: it uses Visual Studio's `vsDiffMerge.exe`, which ships with Visual Studio. A minimal installation without the Team Explorer component may not have it; open the file and use Git's diff instead.
+**Diff does nothing, or says the diff tool was not found**: it uses Visual Studio's `vsDiffMerge.exe`, and `devenv /diff` when that is missing. A minimal installation without the Team Explorer component may have neither; open the file and use Git's diff instead.
 
 **The chat stopped following the answer**: you scrolled up, so it keeps your place. Press **Jump to latest** (or send a message with the **Send** button) and it follows again.
 
