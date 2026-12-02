@@ -56,7 +56,7 @@ Gateway models are cloud models. Auto, subagents and inline completions keep pre
 
 ## Keys
 
-OmniRoute needs a key only when `REQUIRE_API_KEY=true`. Its model list stays open, so LocalPilot still lists the models. A chat request without the key then shows **The provider rejected the API key**. Create a key with `omniroute keys add` or under **Dashboard → Endpoints**. Paste it into the gateway's provider card, where LocalPilot keeps it in your OS keychain.
+OmniRoute needs a key only when `REQUIRE_API_KEY=true`. Its model list stays open, so LocalPilot still lists the models. A chat request without the key then shows **The provider rejected the API key**. Create a key with `omniroute keys add` or under **Dashboard → Endpoints**. Paste it into the gateway's provider card, where LocalPilot keeps it in its encrypted secret store (unlocked by your OS keychain).
 
 A LiteLLM master key goes into the LiteLLM card the same way.
 
