@@ -15,31 +15,33 @@ npm run smoke                               # offline: mock Ollama/OpenAI server
 
 ## Mocha suites in VS Code
 
-`npm test` compiles to `out/`, bundles, lints and runs every `out/test/**/*.test.js` in an Extension Development Host. `.vscode-test.mjs` runs VS Code with a throwaway `HOME`/`USERPROFILE` (nothing touches the real `~/.localpilot`), `LOCALPILOT_KEYCHAIN=none` and a test secrets passphrase; VS Code builds are cached in `.vscode-test/`. Wait for asynchronous effects with `waitFor(condition, timeoutMs, what)` from `src/test/waitFor.ts` instead of fixed sleeps.
+`npm test` compiles to `out/`, bundles, lints and runs every `out/test/**/*.test.js` in an Extension Development Host. `.vscode-test.mjs` runs VS Code with a throwaway `HOME`/`USERPROFILE` (nothing touches the real `~/.localpilot`; macOS CI runners keep their own HOME), `LOCALPILOT_KEYCHAIN=none` and a test secrets passphrase; VS Code builds are cached in `.vscode-test/` (`node scripts/fetch-vscode.mjs` downloads one with retries; once it is there, `vscode-test` falls back to it when the update server cannot be reached). Wait for asynchronous effects with `waitFor(condition, timeoutMs, what)` from `src/test/waitFor.ts` instead of fixed sleeps.
 
 Write tests in `src/test/<area>.test.ts` using `suite`/`test` and `assert`. Put logic in pure functions or classes with injected dependencies (a runner, a clock `now`, a file path) so tests need no real models or timers. `src/test/autonomy.test.ts` shows the pattern: a controllable runner, a fake clock, `await q.flush()` before teardown.
 
 ### Run one suite, or run while another VS Code test host is open
 
-The test CLI refuses to start while another instance using the same user-data folder is running, and it resolves packages relative to its config file. So create a **temporary config in the repo root** with its own user-data folder, run it, then delete it:
+The test CLI refuses to start while another instance using the same user-data folder is running, and it resolves packages relative to its config file. So create a **temporary config in the repo root** with its own user-data **and extensions** folders (both default to the shared `.vscode-test/`), run it, then delete it:
 
 ```bash
 npm run compile-tests && node esbuild.js
 d=$(mktemp -d /tmp/lp-test-XXXX)
-cat > .vscode-test.tmp.mjs <<EOF
+cfg=".vscode-test.tmp-$$.mjs"                    # unique per run; .vscode-test.*.mjs is git-ignored
+cat > "$cfg" <<EOF
 import base from './.vscode-test.mjs';         // keeps the isolated home and the test env
 export default {
   ...base,
   files: 'out/test/autonomy.test.js',            // or 'out/test/**/*.test.js'
-  launchArgs: [...base.launchArgs, '--user-data-dir', '$d/ud'],   // keep base.launchArgs: on macOS it has --use-mock-keychain
+  // keep base.launchArgs: on macOS it has --use-mock-keychain=true
+  launchArgs: [...base.launchArgs, '--user-data-dir', '$d/ud', '--extensions-dir', '$d/ext'],
   mocha: { timeout: 60000 },
 };
 EOF
-npx vscode-test --config .vscode-test.tmp.mjs 2>&1 | grep -E "✔|passing|failing|^\s+[0-9]+\) |Error|expected|actual"
-rm -f .vscode-test.tmp.mjs; rm -rf "$d"
+npx vscode-test --config "$cfg" 2>&1 | grep -E "✔|passing|failing|^\s+[0-9]+\) |Error|expected|actual"
+rm -f "$cfg"; rm -rf "$d"
 ```
 
-- Keep `base.launchArgs` when you set your own: on macOS it carries `--use-mock-keychain`, without which every run pops a "Keychain Not Found" dialog (the throwaway HOME has no keychain).
+- Keep `base.launchArgs` when you set your own: on macOS it carries `--use-mock-keychain=true` (written with `=true`, or VS Code takes the next argument as its value), without which every run pops a "Keychain Not Found" dialog (the throwaway HOME has no keychain).
 - A config without `...base` must set the env itself; the telemetry folder **must end in `telemetry`**, because `telemetry.test.ts` asserts it.
 - Don't kill VS Code processes you didn't start. Another session or the user may own them.
 - The full suite takes about 4 minutes. Run it in the background and keep working.
