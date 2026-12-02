@@ -213,9 +213,9 @@ public sealed class AcpClient : IAsyncDisposable
         }
 
         var lines = text.Split('\n');
-        int start = Math.Clamp((line ?? 1) - 1, 0, lines.Length);
-        int count = Math.Clamp(limit ?? lines.Length, 0, lines.Length - start);
-        return string.Join('\n', lines, start, count);
+        int start = Math.Min(Math.Max((line ?? 1) - 1, 0), lines.Length);
+        int count = Math.Min(Math.Max(limit ?? lines.Length, 0), lines.Length - start);
+        return string.Join("\n", lines, start, count);
     }
 
     public ValueTask DisposeAsync() => this.rpc.DisposeAsync();

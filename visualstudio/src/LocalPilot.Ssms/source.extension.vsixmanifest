@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
+  <Metadata>
+    <!-- Its own identity: SSMS and Visual Studio installs never share it with LocalPilot.VisualStudio. -->
+    <Identity Id="LocalPilot.Ssms.4b62db89-7292-4122-bd47-0337c6489160" Version="|%CurrentProject%;GetVsixVersion|" Language="en-US" Publisher="localpilot" />
+    <DisplayName>LocalPilot for SQL Server Management Studio</DisplayName>
+    <Description>The AI agent that runs on your machine, in SSMS 21 and 22: chat, "Explain this query" with the query window's server and database, and insert answers into the query. Works with Ollama, LM Studio, llama.cpp, vLLM or your own cloud key.</Description>
+    <MoreInfo>https://isathish.github.io/localpilot/docs/visual-studio/#sql-server-management-studio</MoreInfo>
+    <License>LICENSE.txt</License>
+    <Icon>Images\logo.png</Icon>
+    <Tags>SSMS, SQL Server, T-SQL, AI, agent, chat, ollama, local llm, privacy, offline</Tags>
+  </Metadata>
+  <Installation>
+    <!-- The Version is the SSMS product version (21.x on the Visual Studio 17.14 shell, 22.x on 18.x), not the shell's. -->
+    <InstallationTarget Id="Microsoft.VisualStudio.Ssms" Version="[21.0,23.0)">
+      <ProductArchitecture>amd64</ProductArchitecture>
+    </InstallationTarget>
+    <InstallationTarget Id="Microsoft.VisualStudio.Ssms" Version="[21.0,23.0)">
+      <ProductArchitecture>arm64</ProductArchitecture>
+    </InstallationTarget>
+  </Installation>
+  <Prerequisites>
+    <Prerequisite Id="Microsoft.VisualStudio.Component.CoreEditor" Version="[17.0,)" DisplayName="Visual Studio core editor" />
+  </Prerequisites>
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.VsPackage" d:Source="Project" d:ProjectName="%CurrentProject%" Path="|%CurrentProject%;PkgdefProjectOutputGroup|" />
+  </Assets>
+</PackageManifest>

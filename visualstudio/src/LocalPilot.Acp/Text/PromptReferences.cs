@@ -38,6 +38,7 @@ public static partial class PromptReferences
         return found;
     }
 
-    [GeneratedRegex("""(?<![\w#])#file:(?:"(?<q>[^"]+)"|(?<p>\S+))""")]
-    private static partial Regex FileRef();
+    // A cached Regex rather than [GeneratedRegex]: this assembly also builds for .NET Framework (the SSMS package).
+    private static Regex? s_FileRef;
+    private static Regex FileRef() => s_FileRef ??= new Regex("""(?<![\w#])#file:(?:"(?<q>[^"]+)"|(?<p>\S+))""");
 }

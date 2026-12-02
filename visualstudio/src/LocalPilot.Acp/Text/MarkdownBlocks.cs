@@ -164,30 +164,31 @@ public static partial class MarkdownBlocks
         return text;
     }
 
-    [GeneratedRegex(@"^\s*(```+|~~~+)(.*)$")]
-    private static partial Regex FencePattern();
+    // A cached Regex rather than [GeneratedRegex]: this assembly also builds for .NET Framework (the SSMS package).
+    private static Regex? s_FencePattern;
+    private static Regex FencePattern() => s_FencePattern ??= new Regex(@"^\s*(```+|~~~+)(.*)$");
 
-    [GeneratedRegex(@"^(#{1,6})\s+(.*)$")]
-    private static partial Regex HeadingPattern();
+    private static Regex? s_HeadingPattern;
+    private static Regex HeadingPattern() => s_HeadingPattern ??= new Regex(@"^(#{1,6})\s+(.*)$");
 
-    [GeneratedRegex(@"^\s*([-*_])(\s*\1){2,}\s*$")]
-    private static partial Regex RulePattern();
+    private static Regex? s_RulePattern;
+    private static Regex RulePattern() => s_RulePattern ??= new Regex(@"^\s*([-*_])(\s*\1){2,}\s*$");
 
-    [GeneratedRegex(@"^(\s*)([-*+]|\d+[.)])\s+(.*)$")]
-    private static partial Regex ListPattern();
+    private static Regex? s_ListPattern;
+    private static Regex ListPattern() => s_ListPattern ??= new Regex(@"^(\s*)([-*+]|\d+[.)])\s+(.*)$");
 
-    [GeneratedRegex(@"^\[([ xX])\]\s+")]
-    private static partial Regex TaskPattern();
+    private static Regex? s_TaskPattern;
+    private static Regex TaskPattern() => s_TaskPattern ??= new Regex(@"^\[([ xX])\]\s+");
 
-    [GeneratedRegex(@"^\|?\s*:?-{2,}")]
-    private static partial Regex TableRulePattern();
+    private static Regex? s_TableRulePattern;
+    private static Regex TableRulePattern() => s_TableRulePattern ??= new Regex(@"^\|?\s*:?-{2,}");
 
-    [GeneratedRegex(@"\[([^\]]+)\]\(([^)\s]+)\)")]
-    private static partial Regex LinkPattern();
+    private static Regex? s_LinkPattern;
+    private static Regex LinkPattern() => s_LinkPattern ??= new Regex(@"\[([^\]]+)\]\(([^)\s]+)\)");
 
-    [GeneratedRegex(@"(\*\*|__)(.+?)\1")]
-    private static partial Regex BoldPattern();
+    private static Regex? s_BoldPattern;
+    private static Regex BoldPattern() => s_BoldPattern ??= new Regex(@"(\*\*|__)(.+?)\1");
 
-    [GeneratedRegex(@"`([^`]+)`")]
-    private static partial Regex CodeSpanPattern();
+    private static Regex? s_CodeSpanPattern;
+    private static Regex CodeSpanPattern() => s_CodeSpanPattern ??= new Regex(@"`([^`]+)`");
 }

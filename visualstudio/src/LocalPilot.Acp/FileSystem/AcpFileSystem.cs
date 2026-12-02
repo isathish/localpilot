@@ -20,7 +20,7 @@ public interface IAcpFileSystem
 public sealed class DiskFileSystem : IAcpFileSystem
 {
     public async Task<string> ReadTextFileAsync(string path, CancellationToken cancellationToken) =>
-        await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+        await NetCompat.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
 
     public async Task WriteTextFileAsync(string path, string content, CancellationToken cancellationToken)
     {
@@ -34,11 +34,11 @@ public sealed class DiskFileSystem : IAcpFileSystem
         if (File.Exists(path))
         {
             var head = new byte[3];
-            await using var f = File.OpenRead(path);
+            using var f = File.OpenRead(path);
             bom = await f.ReadAsync(head, cancellationToken).ConfigureAwait(false) == 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF;
         }
 
-        await File.WriteAllTextAsync(path, content, new UTF8Encoding(bom), cancellationToken).ConfigureAwait(false);
+        await NetCompat.WriteAllTextAsync(path, content, new UTF8Encoding(bom), cancellationToken).ConfigureAwait(false);
     }
 }
 

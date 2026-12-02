@@ -129,7 +129,7 @@ public sealed record ModelJobInfo(string Id, string Kind, string Model, string S
     public bool IsRunning => this.Status == "running";
 
     /// <summary>0–100 for a progress bar, or -1 when the size is not known yet.</summary>
-    public int Percent => this.Progress < 0 ? -1 : (int)Math.Round(Math.Clamp(this.Progress, 0, 1) * 100);
+    public int Percent => this.Progress < 0 ? -1 : (int)Math.Round(Math.Min(Math.Max(this.Progress, 0), 1) * 100);
 }
 
 /// <summary>The settings the panel edits, as the CLI reads them, with what the organization's policy locks.</summary>
