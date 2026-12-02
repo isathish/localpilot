@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { cmdSchedule, crontabLine, cronMatches, launchdCalendar, launchdPlist, makeSchedule, mergeCrontab, nextRun, parseCron, parseRunOutput, reportMarkdown, runArgs, ScheduleStore, schtasksArgs } from '../src/cli/schedule';
-import { ACP_EXT, AcpHost, AcpServer, findModel, parseSlash, promptFromBlocks, toolKind } from '../src/cli/acp';
+import { ACP_EXT, AcpHost, AcpServer, checkCwd, findModel, parseSlash, promptFromBlocks, rawInput, toolKind } from '../src/cli/acp';
 import { MANAGED_SETTINGS, splitCommandLine } from '../src/cli/acpManage';
 import { alreadyImported, claudeProjectSlug, findImportable, importInto, parseClaudeSession, parseCodexSession, readImport } from '../src/sessions/importers';
 import { selectCandidates } from '../src/cli/historyImport';
@@ -244,6 +244,31 @@ export async function automation(check: Check): Promise<void> {
   const loaded = await acp.call('session/load', { sessionId: sid, cwd: '/repo' });
   check('acp session/load: replays the chat', !!loaded.result && acp.out.slice(n0).some((m) => JSON.stringify(m).includes('user_message_chunk')));
   check('acp unknown method: -32601', (await acp.call('nope')).error?.code === -32601);
+
+  // ---- ACP robustness: malformed input, cwd, a permission request the client never answers
+  const silent: Record<string, unknown>[] = [];
+  const silentServer = new AcpServer(stubAcpHost(), (line) => silent.push(JSON.parse(line) as Record<string, unknown>));
+  for (const bad of ['{oops', 'null', '[1]', JSON.stringify({ jsonrpc: '2.0', id: 1, method: 7 }), JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: 'x' })]) {
+    await silentServer.handle(bad);
+  }
+  check('acp malformed JSON-RPC: parse error, invalid request, invalid params', JSON.stringify(silent.map((m) => (m.error as { code: number }).code)) === '[-32700,-32600,-32600,-32600,-32602]', silent);
+  check('acp cwd: absolute required', typeof checkCwd('rel/dir') === 'object' && typeof checkCwd(undefined) === 'object' && checkCwd(path.resolve('/a/b/../c')) === path.resolve('/a/c'));
+  const relNew = await acp.call('session/new', { cwd: 'some/relative/dir' });
+  check('acp session/new: a relative cwd is invalid params', relNew.error?.code === -32602, relNew);
+  check('acp rawInput: long strings cut', String(rawInput({ content: 'y'.repeat(50_000) }).content).length < 4100);
+  const neverHost = stubAcpHost();
+  const never: Record<string, unknown>[] = [];
+  const neverServer = new AcpServer(neverHost, (line) => never.push(JSON.parse(line) as Record<string, unknown>));
+  const nid = 50;
+  await neverServer.handle(JSON.stringify({ jsonrpc: '2.0', id: nid, method: 'session/new', params: { cwd: path.resolve('/repo') } }));
+  const nsid = String((never.find((m) => m.id === nid)?.result as { sessionId: string }).sessionId);
+  const hung = neverServer.handle(JSON.stringify({ jsonrpc: '2.0', id: nid + 1, method: 'session/prompt', params: { sessionId: nsid, prompt: [{ type: 'text', text: 'run' }] } }));
+  for (let i = 0; i < 100 && !never.some((m) => m.method === 'session/request_permission'); i++) {
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  await neverServer.handle(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: nsid } }));
+  await hung;
+  check('acp session/cancel: an unanswered permission request is refused and the prompt answers cancelled', (never.find((m) => m.id === nid + 1)?.result as { stopReason?: string } | undefined)?.stopReason === 'cancelled' && neverHost.approvals[0] === false, { never: never.slice(-3), approvals: neverHost.approvals });
 
   // ---- ACP slash commands and the session extension methods
   const meta = (init.result?.agentCapabilities as { _meta?: { localpilot?: { methods?: string[]; slashCommands?: boolean } } })?._meta?.localpilot;

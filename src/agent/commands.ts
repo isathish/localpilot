@@ -126,7 +126,8 @@ export interface ExpandOptions {
   runShell?: (command: string, cwd: string | undefined) => Promise<string>;
 }
 
-function runShell(command: string, cwd: string | undefined, signal?: AbortSignal): Promise<string> {
+/** Runs a command's `!`…`` line (what `expandCommand` does when its allowed-tools permit it); its output, capped. */
+export function runShell(command: string, cwd: string | undefined, signal?: AbortSignal): Promise<string> {
   const sh = shellInvocation(command, { login: true });
   return new Promise((resolve) => {
     let out = '';

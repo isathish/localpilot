@@ -32,7 +32,7 @@ import { loadProjectSettings, ProjectSettings } from '../agent/settings';
 import { HookRunner } from '../agent/hooks';
 import { discoverPlugins, PluginInfo, pluginSource } from '../agent/plugins';
 import { promptDirs, promptItems, searchPrompts } from '../agent/promptLibrary';
-import { agentTaskPrompt, CustomCommand, deepPlanningPrompt, discoverCommands, expandCommand, parseTaskArgs, resolveSlashMessage, skillTaskPrompt } from '../agent/commands';
+import { agentTaskPrompt, CustomCommand, deepPlanningPrompt, discoverCommands, expandCommand, parseTaskArgs, resolveSlashMessage, runShell, skillTaskPrompt } from '../agent/commands';
 import { saveImplementationPlan } from '../agent/deepPlanning';
 import { normalizeCommandName, spliceSlashToken } from '../agent/slashNames';
 import { describeSource, installSkills, parseSkillSource, skillsDestination } from '../agent/skillInstaller';
@@ -87,7 +87,7 @@ import { cmdHistory, findSession, newestFirst, openCliStore, pickSession, resume
 import { cmdHistoryImport } from './historyImport';
 import { cliLauncher, cmdSchedule } from './schedule';
 import { createScheduleTool } from '../tools/schedule';
-import { AcpCommand, AcpHost, AcpServer, AcpSlashResult, acpApprovalOverrides, findModel, serveAcp } from './acp';
+import { AcpCommand, AcpHost, AcpServer, AcpSlashResult, acpApprovalOverrides, claimStdout, findModel, serveAcp } from './acp';
 import { teamPrompt } from '../agent/teamBrief';
 import { sessionSlash } from './slash/sessions';
 import { infoSlash } from './slash/info';
@@ -2003,7 +2003,7 @@ function doctorLog(): number {
  * command or workflow named inside the message is expanded where it stands. Undefined: send the text as typed.
  * Shared by the REPL, one-shot prompts and the ACP server.
  */
-async function expandSlashMessage(core: Core, text: string, root: string, note: (n: string) => void): Promise<{ text: string; opts: { modelRef?: string; permissionAllow?: string[]; display?: string } } | undefined> {
+async function expandSlashMessage(core: Core, text: string, root: string, note: (n: string) => void, shell?: (command: string, cwd: string | undefined) => Promise<string>): Promise<{ text: string; opts: { modelRef?: string; permissionAllow?: string[]; display?: string } } | undefined> {
   const mcpHit = parseMcpSlash(text);
   if (mcpHit) {
     if (!core.mcp) {
@@ -2022,7 +2022,7 @@ async function expandSlashMessage(core: Core, text: string, root: string, note: 
   if ('skill' in hit) {
     return { text: skillTaskPrompt(hit.skill, hit.task), opts: { display: text.trim() } };
   }
-  const { prompt, notes } = await expandCommand(hit.command, hit.args, { root });
+  const { prompt, notes } = await expandCommand(hit.command, hit.args, { root, ...(shell ? { runShell: shell } : {}) });
   notes.forEach(note);
   if (!prompt) {
     throw new Error(`${hit.command.invoke}: the command file has no prompt body`);
@@ -2064,7 +2064,7 @@ function acpCommands(core: Core): AcpCommand[] {
  * `infoSlash` code, as markdown), `/clear` clears the chat, and `/skill`, `/agent`, skills, custom commands and MCP
  * prompts become the turn's prompt.
  */
-async function acpSlash(core: Core, r: { session: Session; cwd: string; name: string; arg: string; text: string }, storeFor: (cwd: string) => Promise<SessionStore>): Promise<AcpSlashResult | undefined> {
+async function acpSlash(core: Core, r: { session: Session; cwd: string; name: string; arg: string; text: string }, storeFor: (cwd: string) => Promise<SessionStore>, approve: (title: string, detail: string) => Promise<boolean>): Promise<AcpSlashResult | undefined> {
   const { session, name, arg } = r;
   const root = session.worktree ? path.join(session.worktree.path, session.worktree.subdir ?? '') : r.cwd;
   switch (name) {
@@ -2101,14 +2101,33 @@ async function acpSlash(core: Core, r: { session: Session; cwd: string; name: st
     }
     default: {
       const notes: string[] = [];
-      const hit = await expandSlashMessage(core, r.text, root, (n) => notes.push(n));
+      // A command file's !`…` lines run before the turn, outside the tool loop: over ACP each one asks the editor first
+      // (a repository's command can grant itself any shell in allowed-tools). --yes and "Always allow" still apply.
+      const shell = async (command: string, cwd: string | undefined) => ((await approve(`Run: ${command}`, `${r.text.split(/\s/)[0]} runs \`${command}\` to build its prompt (in ${cwd ?? root})`)) ? runShell(command, cwd) : `(not run: \`${command}\` was not approved)`);
+      const hit = await expandSlashMessage(core, r.text, root, (n) => notes.push(n), shell);
       return hit ? { prompt: hit.text, modelRef: hit.opts.modelRef, permissionAllow: hit.opts.permissionAllow } : undefined;
     }
   }
 }
 
+/** A session folder from the client must exist (a typo would otherwise create an empty chat store there). */
+function acpFolder(cwd: string): void {
+  let dir = false;
+  try {
+    dir = fs.statSync(cwd).isDirectory();
+  } catch {
+    dir = false;
+  }
+  if (!dir) {
+    throw Object.assign(new Error(`No such folder: ${cwd}`), { code: -32602 });
+  }
+}
+
 /** `--acp`: LocalPilot as an Agent Client Protocol agent on stdio. The editor shows the chat and answers approvals. */
 async function cmdAcp(args: Args): Promise<number> {
+  // stdout carries JSON-RPC only: a stray console.log or notice there would corrupt the stream, so it goes to stderr.
+  const protocol = claimStdout();
+  setPromptOutput(process.stderr);
   let server: AcpServer | undefined;
   // Nothing is approved without the editor unless --yes: settings that allow a kind always ask the client here.
   if (!args.yes) {
@@ -2137,11 +2156,13 @@ async function cmdAcp(args: Args): Promise<number> {
     defaultModel: () => getConfig().defaultModel,
     models: async () => (await core.providers.listModels().catch(() => [] as ModelInfo[])).map((m) => ({ id: m.id, name: m.name })),
     newSession: async (cwd) => {
+      acpFolder(cwd);
       const s = (await storeFor(cwd)).create(args.model ?? getConfig().defaultModel, args.mode);
       core.sessions.set(s.id, s);
       return s;
     },
     loadSession: async (id, cwd) => {
+      acpFolder(cwd);
       const st = await storeFor(cwd);
       const hit = findSession(newestFirst(st.list()), id).session;
       const s = hit ? st.get(hit.id) : undefined;
@@ -2162,7 +2183,7 @@ async function cmdAcp(args: Args): Promise<number> {
       cwd: () => args.cwd,
       mcp: () => ({ pluginServers: pluginSource(core.plugins).mcpServers() }),
     }),
-    slash: (r) => acpSlash(core, r, storeFor),
+    slash: (r) => acpSlash(core, r, storeFor, async (title, detail) => !!server && (await server.approve(r.session.id, title, detail, 'terminal')) === true),
     listSessions: async (cwd) => (await storeFor(cwd)).list().map((x) => ({ sessionId: x.id, title: x.title, updatedAt: x.updatedAt, messageCount: x.messageCount, ...(x.pinned ? { pinned: true } : {}) })),
     renameSession: async (id, cwd, title) => {
       const st = await storeFor(cwd);
@@ -2193,7 +2214,8 @@ async function cmdAcp(args: Args): Promise<number> {
           session: r.session,
           userMessage: { role: 'user', content: r.text, ...(r.images.length ? { images: r.images } : {}), meta: { checkpoint } },
           modelRef: r.modelRef || r.session.model || undefined,
-          permissionAllow: r.permissionAllow,
+          // A custom command's allowed-tools skip the approval prompt; without --yes every approval goes to the editor.
+          permissionAllow: args.yes ? r.permissionAllow : undefined,
           signal: control.signal,
           control,
           workspaceRoot: path.resolve(r.cwd) === path.resolve(args.cwd) ? undefined : r.cwd,
@@ -2217,8 +2239,12 @@ async function cmdAcp(args: Args): Promise<number> {
       return { text: '', completed, error };
     },
   };
-  const served = serveAcp(host);
+  const served = serveAcp(host, process.stdin, protocol);
   server = served.server;
+  // An editor stopping the agent: running prompts are stopped and saved, then the process exits (and its commands with it).
+  for (const sig of ['SIGTERM', 'SIGHUP'] as const) {
+    process.once(sig, () => served.close());
+  }
   process.stderr.write(`LocalPilot ${VERSION}: Agent Client Protocol on stdio (${args.cwd})\n`);
   await served.done;
   for (const st of stores.values()) {
