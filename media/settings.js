@@ -2611,7 +2611,8 @@
         const tg = el('button', `toggle ${t.off ? '' : 'on'}`); tg.setAttribute('role', 'switch'); tg.setAttribute('aria-checked', String(!t.off)); tg.setAttribute('aria-label', t.name);
         tg.title = locked ? `Off by a pattern in localpilot.disabledTools (${merged.join(', ')})` : t.off ? 'Turn on: offer this tool to the agent' : 'Turn off: never offer this tool to the agent';
         if (locked) { tg.disabled = true; }
-        tg.onclick = () => { tg.classList.toggle('on'); set('disabledTools', t.off ? own.filter((n) => n !== t.name) : [...own.filter((n) => n !== t.name), t.name]); };
+        // Read at click time (the page's copy is updated by set()), so switching two tools quickly keeps both changes.
+        tg.onclick = () => { tg.classList.toggle('on'); const now = Array.isArray(ownValue('disabledTools')) ? ownValue('disabledTools') : []; const rest = now.filter((n) => n !== t.name); set('disabledTools', tg.classList.contains('on') ? rest : [...rest, t.name]); };
         row.appendChild(tg);
         row.appendChild(el('div', 't', `<b>${esc(t.name)}</b><span>${esc(t.description || '')}</span>`));
         box.appendChild(row);
@@ -4009,7 +4010,9 @@
         sel.innerHTML = [['', `Default · ${def}`], ['always', 'Allow'], ['ask', 'Ask'], ['never', 'Block']].map(([v, l]) => `<option value="${v}"${(mine[t.name] || '') === v ? ' selected' : ''}${v === 'always' && floor ? ' disabled' : ''}>${esc(l)}</option>`).join('');
         if (mine[t.name]) { item.classList.add('set', `appr-${mine[t.name]}`); }
         sel.onchange = () => {
-          const next = { ...all, [name]: { ...mine } };
+          // From the page's current copy, not the one this list was drawn from: two quick picks both stay.
+          const cur = val('mcp.toolApprovals'); const now = cur && typeof cur === 'object' ? cur : {};
+          const next = { ...now, [name]: { ...(now[name] || {}) } };
           if (sel.value) { next[name][t.name] = sel.value; } else { delete next[name][t.name]; }
           if (!Object.keys(next[name]).length) { delete next[name]; }
           set('mcp.toolApprovals', next);
@@ -4873,7 +4876,8 @@
     for (const [id, label] of OTLP_EXPORTERS) {
       const l = el('label', 'check'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = exp.includes(id); cb.disabled = !!r.off; if (r.off) { cb.title = r.off; }
       cb.onchange = () => {
-        const next = cb.checked ? [...exp.filter((x) => x !== id), id] : exp.filter((x) => x !== id);
+        const now = Array.isArray(val(key)) ? val(key) : exp; // the page's current copy: two quick clicks both count
+        const next = cb.checked ? [...now.filter((x) => x !== id), id] : now.filter((x) => x !== id);
         if (!next.length) { cb.checked = true; toast('Keep at least one exporter', 'error'); return; }
         set(key, OTLP_EXPORTERS.map(([x]) => x).filter((x) => next.includes(x)));
       };
