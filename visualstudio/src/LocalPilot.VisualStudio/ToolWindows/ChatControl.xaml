@@ -271,7 +271,7 @@
                   <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Play" /><AccessText Text="_Build" Margin="4,0,0,0" /></StackPanel>
                 </Button>
                 <Button x:Name="PlanOpen" Command="{Binding OpenPlanCommand}" ToolTip="Open the saved plan file" AutomationProperties.Name="Open the plan file">
-                  <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.MarkdownFile" /><AccessText Text="_Open plan" Margin="4,0,0,0" /></StackPanel>
+                  <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.MarkdownFile" /><AccessText Text="Open _plan" Margin="4,0,0,0" /></StackPanel>
                 </Button>
               </WrapPanel>
               <TextBlock Text="{Binding Status}" Style="{StaticResource Secondary}" Margin="0,4,0,0" />
@@ -381,7 +381,7 @@
                       ToolTip="Checkpoints: put the files and the conversation back to before a message" AutomationProperties.Name="Show checkpoints">
           <StackPanel Orientation="Horizontal">
             <vs:Image Source="KnownMonikers.Timeline" />
-            <AccessText Text="Chec_kpoints" Margin="4,0,0,0" VerticalAlignment="Center" />
+            <AccessText Text="Ch_eckpoints" Margin="4,0,0,0" VerticalAlignment="Center" />
           </StackPanel>
         </ToggleButton>
         <ToggleButton DockPanel.Dock="Right" Style="{StaticResource {x:Static styles:VsResourceKeys.ThemedDialogToggleButtonStyleKey}}"
@@ -953,6 +953,11 @@
               </vs:ExtensibilityUICommands.EventHandlers>
               <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Send" /><AccessText Text="_Send" Margin="4,0,0,0" /></StackPanel>
             </Button>
+            <!-- While LocalPilot works: send the message as its own turn once this one ends (also Alt+Enter). -->
+            <Button x:Name="QueueButton" Command="{Binding QueueCommand}" CommandParameter="{Binding Prompt}" IsEnabled="{Binding CanSend}" Visibility="Collapsed"
+                    ToolTip="Send after this turn (Alt+Enter)" AutomationProperties.Name="Send after this turn" Margin="6,0,0,0">
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Timeline" /><AccessText Text="_After turn" Margin="4,0,0,0" /></StackPanel>
+            </Button>
             <Button x:Name="StopButton" Command="{Binding StopCommand}" Visibility="Collapsed" ToolTip="Stop (Esc)" AutomationProperties.Name="Stop" Margin="6,0,0,0">
               <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Stop" /><AccessText Text="S_top" Margin="4,0,0,0" /></StackPanel>
             </Button>
@@ -1030,6 +1035,13 @@
     <DataTrigger Binding="{Binding ShowStop}" Value="True">
       <Setter TargetName="StopButton" Property="Visibility" Value="Visible" />
     </DataTrigger>
+    <MultiDataTrigger>
+      <MultiDataTrigger.Conditions>
+        <Condition Binding="{Binding ShowStop}" Value="True" />
+        <Condition Binding="{Binding CanQueue}" Value="True" />
+      </MultiDataTrigger.Conditions>
+      <Setter TargetName="QueueButton" Property="Visibility" Value="Visible" />
+    </MultiDataTrigger>
     <!-- An agent that takes no messages while it works: Send makes way for Stop, as before. -->
     <MultiDataTrigger>
       <MultiDataTrigger.Conditions>
