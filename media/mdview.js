@@ -168,7 +168,8 @@
       pre.replaceWith(wrap); wrap.appendChild(head); wrap.appendChild(pre);
     }
     // Task-list checkboxes are read-only here.
-    for (const cb of article.querySelectorAll('input[type="checkbox"]')) { cb.disabled = true; }
+    // The item's own words name the box, so a screen reader says "Done: single regex" rather than an unlabelled checkbox.
+    for (const cb of article.querySelectorAll('input[type="checkbox"]')) { cb.disabled = true; const li = cb.closest('li'); const t = li ? li.textContent.trim().slice(0, 120) : ''; if (t && !cb.hasAttribute('aria-label')) { cb.setAttribute('aria-label', `${cb.checked ? 'Done' : 'To do'}: ${t}`); } }
     for (const img of article.querySelectorAll('img')) { img.loading = 'lazy'; }
   }
 
