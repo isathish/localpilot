@@ -5720,7 +5720,9 @@
     const live = ensureLive(sid);
     if (m.startedAt) { live.startedAt = m.startedAt; }
     if (m.truncated && !live.root.querySelector('.note.replay')) { live.root.insertBefore(el('div', 'note replay', 'Earlier steps of this run are not shown — the full transcript appears when it finishes.'), live.steps); }
-    for (const item of m.items || []) { onMessage(item); }
+    // As window messages, so every listener sees them as it saw the live ones (the task head's Running / Waiting for
+    // you, the context meter and the path checks listen apart from onMessage).
+    for (const item of m.items || []) { window.dispatchEvent(new MessageEvent('message', { data: item })); }
     // Replayed deltas arrive in one burst; they say nothing about the model's current speed.
     live.stream = [];
     if (m.status) { noteStatus(sid, m.status); if (state.session && state.session.id === sid) { setStatus(m.status); } }
