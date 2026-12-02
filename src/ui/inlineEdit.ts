@@ -299,8 +299,13 @@ export function singleLine(block: string, sep: string): string | undefined {
 /** Quick-fix / refactor light-bulb actions. */
 export class LocalPilotCodeActions implements vscode.CodeActionProvider {
   // Explaining changes nothing, so it is not a refactoring; it gets its own kind instead of Refactor > Extract.
-  static readonly explainKind = vscode.CodeActionKind.Empty.append('localpilot.explain');
-  static readonly kinds = [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.RefactorRewrite, LocalPilotCodeActions.explainKind];
+  // Getters, not static fields: the CLI bundles this module (acpEditor.ts) with a `vscode` shim that has no CodeActionKind.
+  static get explainKind(): vscode.CodeActionKind {
+    return vscode.CodeActionKind.Empty.append('localpilot.explain');
+  }
+  static get kinds(): vscode.CodeActionKind[] {
+    return [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.RefactorRewrite, LocalPilotCodeActions.explainKind];
+  }
 
   provideCodeActions(doc: vscode.TextDocument, range: vscode.Range | vscode.Selection, ctx: vscode.CodeActionContext): vscode.CodeAction[] {
     const actions: vscode.CodeAction[] = [];
