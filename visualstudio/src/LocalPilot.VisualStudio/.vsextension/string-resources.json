@@ -29,5 +29,12 @@
   "LocalPilot.AddFileToChat": "Add File to LocalPilot Chat",
   "LocalPilot.Settings.ShowOnStartup": "Show the chat when Visual Studio starts",
   "LocalPilot.Settings.ShowOnStartup.Description": "Open the LocalPilot chat next to Solution Explorer when Visual Studio starts, with or without a solution. Turn off to open it only from View > LocalPilot Chat, the toolbar or Ctrl+\\, Ctrl+L.",
-  "LocalPilot.OpenSettings.Tooltip": "Providers, models, approvals, MCP servers, secrets and usage"
+  "LocalPilot.OpenSettings.Tooltip": "Providers, models, approvals, MCP servers, secrets and usage",
+  "LocalPilot.MainToolbar": "LocalPilot",
+  "LocalPilot.Status": "LocalPilot: Not started",
+  "LocalPilot.Status.Tooltip": "What the LocalPilot agent is doing. Click to open the chat.",
+  "LocalPilot.WhatsNew": "What's New in LocalPilot",
+  "LocalPilot.WhatsNew.Tooltip": "Open LocalPilot's release notes in the browser",
+  "LocalPilot.AskAboutNode": "Ask LocalPilot",
+  "LocalPilot.AddNodeToChat": "Add to LocalPilot Chat"
 }
