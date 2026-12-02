@@ -371,7 +371,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .work { display: flex; align-items: center; gap: 8px; min-height: var(--ctl-h); margin: 0 0 4px; padding: 2px 6px 2px 4px; font-size: var(--fs-sm); color: var(--muted); border-radius: var(--radius-sm); user-select: none; }
 .work .ico { width: 16px; height: 16px; display: inline-grid; place-items: center; flex: none; color: var(--fg); } .work .ico svg { width: 14px; height: 14px; }
 .work.running .ico { color: var(--brand-text); } .work.running .ico svg { animation: spin 1s linear infinite; }
-.work .phase { font-weight: 500; color: var(--fg); white-space: nowrap; flex: none; }
+.work .phase { font-weight: 500; color: var(--fg); white-space: nowrap; flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }
 .work.running .phase { color: var(--fg); }
 .work .facts { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work .facts:not(:empty)::before { content: '·'; margin-right: 8px; opacity: .6; }
@@ -2256,6 +2256,8 @@ pre.numbered .t { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
   .body table:has(td[data-col]) td[data-col=""] { grid-template-columns: minmax(0, 1fr); } .body table:has(td[data-col]) td[data-col=""]::before { display: none; }
 }
 @container messages (max-width: 300px) { .body table:has(td[data-col]) td { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+/* High contrast has no tints: each stacked row keeps its card edge as a border, or the rows run into one list. */
+@container messages (max-width: 560px) { body:is(.vscode-high-contrast, .vscode-high-contrast-light) .body table:has(td[data-col]) tr { border: 1px solid var(--vscode-contrastBorder, var(--border)); } }
 /* Capped inner areas (long output, listings, diffs): they keep their height limit only with a "Show all" under them. */
 .cap-more { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 22px; font-size: var(--fs-xs); color: var(--muted); background: var(--tint); border-radius: 0 0 var(--radius-sm) var(--radius-sm); transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 .cap-more:hover { background: var(--tint-2); color: var(--fg); }

@@ -351,4 +351,53 @@ suite('Keybindings and wording', () => {
     assert.ok(!read('src/ui/continuityData.ts').includes('item(s)'));
   });
 });
+
+suite('Chat: live regions, focus and labels that follow state', () => {
+  /** id → the opening tag's attributes, from a markup source (the provider's template or a preview harness). */
+  const tags = (src: string): Map<string, string> => new Map([...src.matchAll(/<([a-z]+)\b([^>]*\bid="([\w-]+)"[^>]*)>/g)].map((m) => [m[3], `${m[1]} ${m[2].replace(/\$\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim()}`]));
+
+  test('the preview harnesses carry the chat view\'s markup: same ids, roles, live regions and labels', () => {
+    const view = tags(read('src/ui/chatViewProvider.ts'));
+    view.delete('boot');
+    for (const f of ['scripts/ui-preview.html', 'scripts/ui-preview-parallel.html']) {
+      const preview = tags(read(f));
+      for (const [id, attrs] of view) { assert.strictEqual(preview.get(id), attrs, `${f}: #${id} differs from chatViewProvider.ts`); }
+    }
+  });
+
+  test('streamed text is not read out word by word; the end of a run is announced politely', () => {
+    assert.match(read('src/ui/chatViewProvider.ts'), /<main id="messages" role="log" aria-live="off" aria-label="Conversation"><\/main>/);
+    const chat = read('media/chat.js');
+    const sb: Record<string, unknown> = {};
+    const d = docFor();
+    let frame: (() => void) | undefined;
+    Object.assign(sb, { document: d.document, el: elFn(d.document), requestAnimationFrame: (f: () => void) => { frame = f; } });
+    vm.runInNewContext(`${cutChat('  function srAnnounce(', '  /** Listbox semantics for openMenu')}\nout_ = srAnnounce;`, sb);
+    (sb.out_ as (t: string, polite?: boolean) => void)('Answer ready', true); frame!();
+    const r = d.document.getElementById('srPolite')!;
+    assert.strictEqual(r.getAttribute('aria-live'), 'polite'); assert.strictEqual(r.textContent, 'Answer ready');
+    assert.match(chat, /srAnnounce\(lv\.stopped \? 'Stopped' : lv\.failed \? 'The run failed' : 'Answer ready', true\)/);
+  });
+
+  test('the Pause button\'s accessible name follows its state', () => {
+    const d = docFor();
+    const pause = d.doc.body.appendChild(new El('button')); pause.setAttribute('aria-label', 'Pause after the current step');
+    const progress = d.doc.body.appendChild(new El('div'));
+    const state = { session: { id: 's1' }, paused: new Map<string, { paused: boolean; holding: boolean }>(), running: new Set(['s1']) };
+    const sb: Record<string, unknown> = { document: d.document, state, els: { pause, progress }, I: { play: '<svg></svg>', pause: '<svg></svg>' }, kb: (x: string) => x, syncPlaceholder: () => undefined, renderRunHint: () => undefined };
+    vm.runInNewContext(`${cutChat('  function syncPause()', '  function togglePause()')}\nout_ = syncPause;`, sb);
+    const sync = sb.out_ as () => void;
+    sync(); assert.strictEqual(pause.getAttribute('aria-label'), 'Pause after the current step');
+    state.paused.set('s1', { paused: true, holding: false }); sync(); assert.strictEqual(pause.getAttribute('aria-label'), 'Cancel pausing');
+    state.paused.set('s1', { paused: true, holding: true }); sync(); assert.strictEqual(pause.getAttribute('aria-label'), 'Resume');
+  });
+
+  test('a same-session refresh mid-run keeps focus on the live turn\'s control', () => {
+    const chat = read('media/chat.js');
+    const render = cutChat('  function renderSession() {', '  /** Continue / Discard changes under a turn');
+    assert.match(render, /const held = same && document\.activeElement && m\.contains\(document\.activeElement\) \? document\.activeElement : null;/);
+    assert.ok(render.indexOf('held.focus(') > render.indexOf('els.messages.appendChild(live.root)'), 'focus goes back once the live turn is attached again');
+    assert.match(chat, /\(switching && els\.messages\.contains\(document\.activeElement\)\)\) \{ els\.input\.focus\(\); \}/);
+  });
+});
 });
