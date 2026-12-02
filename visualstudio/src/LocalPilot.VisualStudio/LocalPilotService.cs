@@ -23,7 +23,7 @@ namespace LocalPilot.VisualStudio;
 /// carries out what the tool window and the commands ask for (send, stop, new chat, saved chats, restart, approvals,
 /// review, code-block actions, settings).
 /// </summary>
-internal sealed class LocalPilotService : System.IAsyncDisposable
+internal sealed partial class LocalPilotService : System.IAsyncDisposable
 {
     public const string DocsUrl = "https://isathish.github.io/localpilot/docs/visual-studio/";
     public const string SettingsDocsUrl = "https://isathish.github.io/localpilot/docs/terminal-and-cli/#settings";
@@ -81,6 +81,9 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             vm.SetCurrentFile(this.Editors.CurrentFile);
             return vm;
         });
+
+        // Chat position and appearance (LocalPilotService.Layout.cs).
+        this.InitializeLayout();
     }
 
     public ChatViewModel ViewModel => this.viewModel.Value;
@@ -122,7 +125,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     public Task ShowChatAsync(bool activate, CancellationToken cancellationToken)
     {
         this.ShowRequested = true;
-        return this.extensibility.Shell().ShowToolWindowAsync<ChatToolWindow>(activate, cancellationToken);
+        return this.ShowChatWindowAsync(activate, cancellationToken);
     }
 
     private async Task RevealForApprovalAsync()
@@ -1029,5 +1032,6 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         await this.disposed.CancelAsync();
         await this.host.DisposeAsync();
         this.log?.Dispose();
+        this.appearanceSubscription?.Dispose();
     }
 }

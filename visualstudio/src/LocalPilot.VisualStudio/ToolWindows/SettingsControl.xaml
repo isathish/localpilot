@@ -13,9 +13,25 @@
     read back from the agent.
   -->
   <Grid Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBackgroundBrushKey}}"
-        TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}"
-        TextElement.FontFamily="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontFamilyKey}}"
-        TextElement.FontSize="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontSizeKey}}">
+        TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}">
+    <!-- Text size and font: Tools > Options > LocalPilot > Chat position and appearance (Appearance.*), as in the chat. -->
+    <Grid.Style>
+      <Style TargetType="Grid">
+        <Setter Property="TextElement.FontFamily" Value="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontFamilyKey}}" />
+        <Setter Property="TextElement.FontSize" Value="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontSizeKey}}" />
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding Appearance.TextSize}" Value="small">
+            <Setter Property="TextElement.FontSize" Value="{DynamicResource {x:Static styles:VsFonts.Environment90PercentFontSizeKey}}" />
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Appearance.TextSize}" Value="large">
+            <Setter Property="TextElement.FontSize" Value="{DynamicResource {x:Static styles:VsFonts.Environment111PercentFontSizeKey}}" />
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Appearance.HasCustomFont}" Value="True">
+            <Setter Property="TextElement.FontFamily" Value="{Binding Appearance.FontFamily}" />
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
+    </Grid.Style>
     <Grid.Resources>
       <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
       <Style TargetType="Button" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ButtonStyleKey}}">

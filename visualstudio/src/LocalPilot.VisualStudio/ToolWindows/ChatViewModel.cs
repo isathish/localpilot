@@ -119,6 +119,10 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
 
     public SynchronizationContext Ui { get; }
 
+    /// <summary>Chat position and appearance (Tools > Options > LocalPilot): sizes ChatControl.xaml binds as Appearance.*.</summary>
+    [DataMember]
+    public AppearanceViewModel Appearance => this.service.Appearance;
+
     [DataMember]
     public ObservableList<ChatRowViewModel> Rows { get; } = new();
 

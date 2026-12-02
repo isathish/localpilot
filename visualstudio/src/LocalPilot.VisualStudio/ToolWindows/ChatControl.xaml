@@ -10,9 +10,25 @@
   -->
   <Grid x:Name="Root"
         Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBackgroundBrushKey}}"
-        TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}"
-        TextElement.FontFamily="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontFamilyKey}}"
-        TextElement.FontSize="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontSizeKey}}">
+        TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}">
+    <!-- Text size and font: Tools > Options > LocalPilot > Chat position and appearance (Appearance.*). -->
+    <Grid.Style>
+      <Style TargetType="Grid">
+        <Setter Property="TextElement.FontFamily" Value="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontFamilyKey}}" />
+        <Setter Property="TextElement.FontSize" Value="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontSizeKey}}" />
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding Appearance.TextSize}" Value="small">
+            <Setter Property="TextElement.FontSize" Value="{DynamicResource {x:Static styles:VsFonts.Environment90PercentFontSizeKey}}" />
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Appearance.TextSize}" Value="large">
+            <Setter Property="TextElement.FontSize" Value="{DynamicResource {x:Static styles:VsFonts.Environment111PercentFontSizeKey}}" />
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Appearance.HasCustomFont}" Value="True">
+            <Setter Property="TextElement.FontFamily" Value="{Binding Appearance.FontFamily}" />
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
+    </Grid.Style>
     <Grid.InputBindings>
       <KeyBinding Key="Escape" Command="{Binding StopCommand}" />
     </Grid.InputBindings>
@@ -59,7 +75,7 @@
         <Setter Property="SelectionBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemHighlightBrushKey}}" />
       </Style>
       <Style x:Key="CodeText" TargetType="TextBox" BasedOn="{StaticResource ReadOnlyText}">
-        <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New" />
+        <Setter Property="FontFamily" Value="{Binding DataContext.Appearance.CodeFontFamily, ElementName=Root, FallbackValue='Cascadia Mono, Consolas, Courier New'}" />
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Padding" Value="8,6" />
       </Style>
@@ -79,7 +95,7 @@
           </Border>
           <Border x:Name="Rule" Visibility="Collapsed" Height="1" Margin="0,6"
                   Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}" />
-          <Border x:Name="Code" Visibility="Collapsed" Margin="0,4" BorderThickness="1"
+          <Border x:Name="Code" Visibility="Collapsed" Margin="0,4" BorderThickness="1" CornerRadius="{Binding DataContext.Appearance.CornerRadius, ElementName=Root, FallbackValue=0}"
                   BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}"
                   Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}">
             <DockPanel>
@@ -145,9 +161,10 @@
 
       <!-- One conversation row: user, assistant, thought, tool, approval or notice. -->
       <DataTemplate x:Key="RowTemplate">
-        <Grid Margin="12,6">
+        <Grid x:Name="RowRoot" Margin="{Binding DataContext.Appearance.RowMargin, ElementName=Root, FallbackValue='12,6'}">
           <!-- user: a bubble on the right -->
-          <Border x:Name="User" Visibility="Collapsed" Padding="10,6" Margin="32,0,0,0" HorizontalAlignment="Right"
+          <Border x:Name="User" Visibility="Collapsed" Padding="{Binding DataContext.Appearance.CardPadding, ElementName=Root, FallbackValue='10,6'}" Margin="32,0,0,0" HorizontalAlignment="Right"
+                  CornerRadius="{Binding DataContext.Appearance.CornerRadius, ElementName=Root, FallbackValue=0}"
                   BorderThickness="1" BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}"
                   Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}"
                   AutomationProperties.Name="Your message">
@@ -180,7 +197,7 @@
                      Foreground="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}" />
           </Expander>
           <!-- tool call: status icon, title, state, Open -->
-          <Expander x:Name="Tool" Visibility="Collapsed" IsExpanded="False"
+          <Expander x:Name="Tool" Visibility="Collapsed" IsExpanded="{Binding DataContext.Appearance.ExpandToolSteps, ElementName=Root, Mode=OneWay}"
                     Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}">
             <Expander.Header>
               <DockPanel>
@@ -197,7 +214,8 @@
                      Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowCodeBlockBackgroundBrushKey}}" AutomationProperties.Name="Step output" />
           </Expander>
           <!-- approval card -->
-          <Border x:Name="Approval" Visibility="Collapsed" BorderThickness="1" Padding="10,8"
+          <Border x:Name="Approval" Visibility="Collapsed" BorderThickness="1" Padding="{Binding DataContext.Appearance.CardPadding, ElementName=Root, FallbackValue='10,8'}"
+                  CornerRadius="{Binding DataContext.Appearance.CornerRadius, ElementName=Root, FallbackValue=0}"
                   BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}"
                   AutomationProperties.Name="Approval request">
             <StackPanel>
@@ -283,6 +301,25 @@
           </DataTrigger>
           <DataTrigger Binding="{Binding HasLocation}" Value="True">
             <Setter TargetName="ToolOpen" Property="Visibility" Value="Visible" />
+          </DataTrigger>
+          <!-- Appearance (Tools > Options > LocalPilot): hidden tool steps, accent, reduced motion. -->
+          <MultiDataTrigger>
+            <MultiDataTrigger.Conditions>
+              <Condition Binding="{Binding Kind}" Value="tool" />
+              <Condition Binding="{Binding DataContext.Appearance.HideToolSteps, ElementName=Root}" Value="True" />
+            </MultiDataTrigger.Conditions>
+            <Setter TargetName="RowRoot" Property="Visibility" Value="Collapsed" />
+          </MultiDataTrigger>
+          <DataTrigger Binding="{Binding DataContext.Appearance.UseAccent, ElementName=Root}" Value="True">
+            <Setter TargetName="User" Property="BorderBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.AccentMediumBrushKey}}" />
+          </DataTrigger>
+          <DataTrigger Binding="{Binding DataContext.Appearance.ReducedMotion, ElementName=Root}" Value="True">
+            <Setter TargetName="Streaming" Property="IsIndeterminate" Value="False" />
+            <Setter TargetName="Streaming" Property="Value" Value="100" />
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="False">
+            <Setter TargetName="Streaming" Property="IsIndeterminate" Value="False" />
+            <Setter TargetName="Streaming" Property="Value" Value="100" />
           </DataTrigger>
         </DataTemplate.Triggers>
       </DataTemplate>
@@ -462,7 +499,7 @@
           <vs:EventHandler Event="ScrollChanged" Command="{Binding ScrollMaxCommand}" CommandParameter="{Binding ScrollableHeight, ElementName=Conversation}" />
         </vs:EventHandlerCollection>
       </vs:ExtensibilityUICommands.EventHandlers>
-      <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource RowTemplate}" Focusable="False" Margin="0,4" />
+      <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource RowTemplate}" Focusable="False" Margin="0,4" MaxWidth="{Binding Appearance.MessageMaxWidth}" />
     </ScrollViewer>
     <Button x:Name="JumpToLatest" Grid.Row="4" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" Padding="10,3"
             Visibility="Collapsed" Command="{x:Static ScrollBar.ScrollToBottomCommand}" CommandTarget="{Binding ElementName=Conversation}"
@@ -481,8 +518,8 @@
           <vs:Image Source="KnownMonikers.StatusInformation" VerticalAlignment="Top" Margin="0,1,6,0" />
           <TextBlock Text="{Binding FolderText}" TextWrapping="Wrap" Style="{StaticResource Secondary}" MaxWidth="460" />
         </StackPanel>
-        <TextBlock Text="Try" FontWeight="SemiBold" Margin="0,16,0,6" />
-        <ItemsControl ItemsSource="{Binding Suggestions}" Focusable="False">
+        <TextBlock Text="Try" FontWeight="SemiBold" Margin="0,16,0,6" Visibility="{Binding Appearance.ShowSuggestions, Converter={StaticResource BoolToVisibility}}" />
+        <ItemsControl ItemsSource="{Binding Suggestions}" Focusable="False" Visibility="{Binding Appearance.ShowSuggestions, Converter={StaticResource BoolToVisibility}}">
           <ItemsControl.ItemTemplate>
             <DataTemplate>
               <Button Command="{x:Static ScrollBar.ScrollToBottomCommand}" CommandTarget="{Binding ElementName=Conversation}"
@@ -576,7 +613,7 @@
     </StackPanel>
 
     <!-- 6. Composer: context chips, prompt, attach, mode, model, Send / Stop. -->
-    <Border Grid.Row="6" Margin="12,6,12,12" Padding="6" BorderThickness="1"
+    <Border Grid.Row="6" Margin="{Binding Appearance.ComposerMargin}" Padding="{Binding Appearance.ComposerPadding}" BorderThickness="1" CornerRadius="{Binding Appearance.CornerRadius}"
             BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}">
       <StackPanel>
         <WrapPanel>
@@ -653,7 +690,7 @@
         <Grid>
           <TextBox x:Name="PromptBox" Text="{Binding Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                    Style="{StaticResource {x:Static styles:VsResourceKeys.TextBoxStyleKey}}"
-                   AcceptsReturn="True" TextWrapping="Wrap" MinHeight="52" MaxHeight="200" VerticalScrollBarVisibility="Auto" Padding="4"
+                   AcceptsReturn="True" TextWrapping="Wrap" MinHeight="{Binding Appearance.ComposerMinHeight}" MaxHeight="200" VerticalScrollBarVisibility="Auto" Padding="4"
                    AutomationProperties.Name="Message to LocalPilot" AutomationProperties.HelpText="{Binding Placeholder}" ToolTip="{Binding Placeholder}">
             <TextBox.InputBindings>
               <!-- Enter sends (the parameter is the text as typed, so nothing is lost to binding latency); Shift+Enter adds a line. -->

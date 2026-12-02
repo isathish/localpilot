@@ -13,4 +13,11 @@ internal static class PackageIds
     public const int ExplainQuery = 0x0101;
     public const int AddQueryToChat = 0x0102;
     public const int ShowChatTools = 0x0103;
+
+    // Window > Move LocalPilot Chat To (Chat/SsmsChatLayout.cs).
+    public const int MoveChatDocked = 0x0110;
+    public const int MoveChatBottom = 0x0111;
+    public const int MoveChatDocument = 0x0112;
+    public const int MoveChatFloating = 0x0113;
+    public const int ResetChatPosition = 0x0114;
 }

@@ -68,6 +68,9 @@ public sealed class ChatPaneViewModel : Observable, IDisposable
 
     public ObservableCollection<RowViewModel> Rows { get; } = new();
 
+    /// <summary>The agent, for the chat layout's appearance sync (Chat/SsmsChatLayout.cs).</summary>
+    public AgentHost Agent => this.host;
+
     public ObservableCollection<SessionMode> Modes { get; } = new();
 
     public ObservableCollection<ModelChoice> Models { get; } = new();

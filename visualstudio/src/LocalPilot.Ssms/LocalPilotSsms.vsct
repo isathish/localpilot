@@ -10,6 +10,16 @@
   <Include href="KnownImageIds.vsct" />
 
   <Commands package="guidLocalPilotSsmsPackage">
+    <!-- Window > Move LocalPilot Chat To: the chat's positions and Reset Chat Position (Chat/SsmsChatLayout.cs). -->
+    <Menus>
+      <Menu guid="guidLocalPilotSsmsCmdSet" id="MoveChatMenu" priority="0x0200" type="Menu">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_WINDOW_LAYOUT" />
+        <Strings>
+          <ButtonText>Move LocalPilot Chat To</ButtonText>
+        </Strings>
+      </Menu>
+    </Menus>
+
     <Groups>
       <Group guid="guidLocalPilotSsmsCmdSet" id="QueryGroup" priority="0x0100">
         <Parent guid="queryWindowContextCommandSet" id="queryWindowContextMenu" />
@@ -19,6 +29,12 @@
       </Group>
       <Group guid="guidLocalPilotSsmsCmdSet" id="ToolsGroup" priority="0x0100">
         <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" priority="0x0100">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatMenu" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ResetChatGroup" priority="0x0200">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatMenu" />
       </Group>
     </Groups>
 
@@ -61,6 +77,41 @@
           <LocCanonicalName>.LocalPilot.AddQueryToChat</LocCanonicalName>
         </Strings>
       </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidMoveChatDocked" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" />
+        <Strings>
+          <ButtonText>Docked</ButtonText>
+          <LocCanonicalName>.Window.MoveLocalPilotChatDocked</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidMoveChatBottom" priority="0x0101" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" />
+        <Strings>
+          <ButtonText>Bottom, with Output</ButtonText>
+          <LocCanonicalName>.Window.MoveLocalPilotChatBottom</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidMoveChatDocument" priority="0x0102" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" />
+        <Strings>
+          <ButtonText>Document Tab</ButtonText>
+          <LocCanonicalName>.Window.MoveLocalPilotChatDocument</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidMoveChatFloating" priority="0x0103" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" />
+        <Strings>
+          <ButtonText>Floating Window</ButtonText>
+          <LocCanonicalName>.Window.MoveLocalPilotChatFloating</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidResetChatPosition" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ResetChatGroup" />
+        <Strings>
+          <ButtonText>Reset Chat Position</ButtonText>
+          <LocCanonicalName>.Window.ResetLocalPilotChatPosition</LocCanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
 
@@ -78,6 +129,14 @@
       <IDSymbol name="cmdidExplainQuery" value="0x0101" />
       <IDSymbol name="cmdidAddQueryToChat" value="0x0102" />
       <IDSymbol name="cmdidShowChatTools" value="0x0103" />
+      <IDSymbol name="MoveChatMenu" value="0x1030" />
+      <IDSymbol name="MoveChatGroup" value="0x1031" />
+      <IDSymbol name="ResetChatGroup" value="0x1032" />
+      <IDSymbol name="cmdidMoveChatDocked" value="0x0110" />
+      <IDSymbol name="cmdidMoveChatBottom" value="0x0111" />
+      <IDSymbol name="cmdidMoveChatDocument" value="0x0112" />
+      <IDSymbol name="cmdidMoveChatFloating" value="0x0113" />
+      <IDSymbol name="cmdidResetChatPosition" value="0x0114" />
     </GuidSymbol>
     <GuidSymbol name="queryWindowContextCommandSet" value="{33F13AC3-80BB-4ECB-85BC-225435603A5E}">
       <IDSymbol name="queryWindowContextMenu" value="0x0050" />

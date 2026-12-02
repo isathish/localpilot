@@ -1,3 +1,4 @@
+using LocalPilot.Acp.Chat;
 using LocalPilot.VisualStudio.Commands;
 using Microsoft.VisualStudio.Extensibility;
 using Microsoft.VisualStudio.Extensibility.Commands;
@@ -7,17 +8,17 @@ using Microsoft.VisualStudio.RpcContracts.RemoteUI;
 
 namespace LocalPilot.VisualStudio.ToolWindows;
 
-/// <summary>The LocalPilot chat, docked as a tab next to Solution Explorer and shown when Visual Studio starts.</summary>
+/// <summary>
+/// The LocalPilot chat, docked as a tab next to Solution Explorer and shown when Visual Studio starts. The other chat
+/// positions (Tools > Options > LocalPilot > Chat position and appearance, Move Chat To) are the windows in
+/// ChatPlacementWindows.cs: the same chat in a window whose default placement is elsewhere (see <see cref="ChatWindowBase"/>).
+/// </summary>
 [VisualStudioContribution]
-internal sealed class ChatToolWindow : ToolWindow
+internal sealed class ChatToolWindow : ChatWindowBase
 {
-    private readonly LocalPilotService service;
-    private bool shownOnce;
-
     public ChatToolWindow(LocalPilotService service)
+        : base(service, ChatPlacement.SolutionExplorer)
     {
-        this.service = service;
-        this.Title = "LocalPilot";
     }
 
     public override ToolWindowConfiguration ToolWindowConfiguration => new()
@@ -36,8 +37,9 @@ internal sealed class ChatToolWindow : ToolWindow
         Toolbar = new ToolWindowToolbar(Toolbar),
     };
 
+    /// <summary>The chat's toolbar, shared by every chat position.</summary>
     [VisualStudioContribution]
-    private static ToolbarConfiguration Toolbar => new("%LocalPilot.Toolbar%")
+    internal static ToolbarConfiguration Toolbar => new("%LocalPilot.Toolbar%")
     {
         Children =
         [
@@ -45,27 +47,62 @@ internal sealed class ChatToolWindow : ToolWindow
             ToolbarChild.Command<StopCommand>(),
             ToolbarChild.Separator,
             ToolbarChild.Command<RestartAgentCommand>(),
+            ToolbarChild.Command<MoveChatCommand>(),
             ToolbarChild.Command<OpenLocalPilotSettingsCommand>(),
         ],
     };
+}
+
+/// <summary>
+/// One chat window. Every position shows the same chat (one view model); only the window of the current position
+/// (<see cref="LocalPilotService.ChatPositionAsync"/>) stays open. A window Visual Studio shows for another position
+/// (its saved layout, the startup constraint) hands over to the current one, so there is never a second chat.
+/// </summary>
+internal abstract class ChatWindowBase : ToolWindow
+{
+    private bool shownOnce;
+
+    protected ChatWindowBase(LocalPilotService service, string placement)
+    {
+        this.Service = service;
+        this.Placement = placement;
+        this.Title = "LocalPilot";
+    }
+
+    /// <summary>The <see cref="ChatPlacement"/> this window stands for.</summary>
+    public string Placement { get; }
+
+    protected LocalPilotService Service { get; }
 
     public override async Task OnShowAsync(CancellationToken cancellationToken)
     {
         await base.OnShowAsync(cancellationToken);
         bool first = !this.shownOnce;
         this.shownOnce = true;
-        if (first && !this.service.ShowRequested && this.service.IsStartupShow && !await this.service.ShowOnStartupAsync(cancellationToken))
+        if (first && !this.Service.ShowRequested && this.Service.IsStartupShow && !await this.Service.ShowOnStartupAsync(cancellationToken))
         {
             // Shown by the startup constraint or the saved layout, and the user turned that off.
             await this.HideAsync(cancellationToken);
             return;
         }
 
-        this.service.EnsureStarted();
+        if (!await this.Service.OnChatWindowShownAsync(this.Placement, cancellationToken))
+        {
+            // Another position is the current one: this window handed the chat over and closed.
+            return;
+        }
+
+        this.Service.EnsureStarted();
+    }
+
+    public override async Task OnHideAsync(CancellationToken cancellationToken)
+    {
+        await base.OnHideAsync(cancellationToken);
+        this.Service.OnChatWindowHidden(this.Placement);
     }
 
     public override Task<IRemoteUserControl> GetContentAsync(CancellationToken cancellationToken) =>
-        Task.FromResult<IRemoteUserControl>(new ChatControl(this.service.ViewModel, this.service.UiContext));
+        Task.FromResult<IRemoteUserControl>(new ChatControl(this.Service.ViewModel, this.Service.UiContext));
 }
 
 /// <summary>The chat's Remote UI control (ChatControl.xaml).</summary>
