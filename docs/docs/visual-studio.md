@@ -2,7 +2,7 @@
 title: Visual Studio
 description: LocalPilot in Visual Studio 2022 and Visual Studio 2026, the local AI coding agent with chat, approvals, edits through the editor with Undo, and right-click Explain and Fix, on Ollama, LM Studio or your own key.
 permalink: /docs/visual-studio/
-keywords: Visual Studio AI agent, Visual Studio 2026 extension, Visual Studio local LLM, Ollama Visual Studio, Copilot alternative Visual Studio, offline AI Visual Studio
+keywords: Visual Studio AI agent, SSMS AI assistant, SQL Server Management Studio extension, Visual Studio 2026 extension, Visual Studio local LLM, Ollama Visual Studio, Copilot alternative Visual Studio, offline AI Visual Studio
 ---
 
 The **LocalPilot** extension for Visual Studio runs the same agent as VS Code and the `localpilot` CLI, with the same tools, skills, rules, memory, MCP servers, providers and settings, in a chat window inside Visual Studio. The extension bundles the CLI and talks to it over the [Agent Client Protocol](acp.md), so nothing else needs installing except Node.js.
@@ -19,6 +19,8 @@ Then install the extension in one of two ways:
 
 - **[Visual Studio Marketplace]({{ site.vs_marketplace }}).** In Visual Studio, open **Extensions > Manage Extensions**, search for **LocalPilot**, choose **Install** and restart Visual Studio.
 - **GitHub release.** Download `localpilot-visualstudio-<version>.vsix` from the [latest release](https://github.com/isathish/localpilot/releases/latest), close Visual Studio and double-click the file.
+
+For SQL Server Management Studio 21 and 22, which need a separate package, see [SQL Server Management Studio](#sql-server-management-studio).
 
 ## First run
 
@@ -143,6 +145,60 @@ Right-click in the editor and open **LocalPilot**, or right-click a file in Solu
 | **Open edited files in the editor** | on | Edits go through the editor (with Undo) by opening each file the agent changes. Off: files that are not open are written on disk. |
 
 Anything the page does not cover is in `%USERPROFILE%\.localpilot\config.json` (**Open settings file** in Advanced). The keys are listed in [Terminal & CLI](terminal-and-cli.md#settings). After a change that affects how the agent starts, press **Restart LocalPilot**.
+
+## SQL Server Management Studio
+
+SQL Server Management Studio (SSMS) is built on the Visual Studio shell, but it cannot use the Visual Studio extension. SSMS loads only classic in-process VSSDK packages. The Visual Studio extension is an out-of-process VisualStudio.Extensibility extension: SSMS's `VSIXInstaller.exe` passes that kind of package to the Visual Studio Installer, which does not recognize SSMS and rejects it (`UnsupportedProduct`). LocalPilot therefore ships a second, in-process package for SSMS, **LocalPilot for SQL Server Management Studio**, with the same bundled agent and the same settings.
+
+| SSMS | Visual Studio shell | LocalPilot |
+|---|---|---|
+| **SSMS 22** (22.x, current) | Visual Studio 2026 (18.x), 64-bit, x64 and Arm64 | `localpilot-ssms-<version>.vsix` |
+| **SSMS 21** (21.x) | Visual Studio 2022 (17.14), 64-bit | `localpilot-ssms-<version>.vsix` |
+| SSMS 20 and earlier | Visual Studio 2017 Isolated Shell, 32-bit | Not supported |
+
+Microsoft does not support third-party extensions in SSMS. SSMS does not block them, but it has no Marketplace and no **Manage Extensions**, and Microsoft's feedback site closes issues about third-party extensions without investigation. Report LocalPilot problems on [GitHub](https://github.com/isathish/localpilot/issues) instead.
+
+### Install in SSMS
+
+You need [Node.js](https://nodejs.org/en/download) 18.17 or newer and a model, the same as in Visual Studio (see [Install](#install)).
+
+1. Download `localpilot-ssms-<version>.vsix` from the [latest release](https://github.com/isathish/localpilot/releases/latest). The Visual Studio Marketplace does not deliver extensions to SSMS.
+2. Close SSMS.
+3. Install the package with SSMS's own `VSIXInstaller.exe`. Double-clicking the file opens Visual Studio's installer, not SSMS's.
+   - **SSMS 22**, from a command prompt opened with **Run as administrator**:
+     `"C:\Program Files\Microsoft SQL Server Management Studio 22\Release\Common7\IDE\VSIXInstaller.exe" /admin localpilot-ssms-<version>.vsix`
+   - **SSMS 21**:
+     `"C:\Program Files\Microsoft SQL Server Management Studio 21\Common7\IDE\VSIXInstaller.exe" localpilot-ssms-<version>.vsix`
+
+   If you installed SSMS somewhere else, use the `Common7\IDE` folder of that installation.
+4. Start SSMS and open **View > Other Windows > LocalPilot Chat** or **Tools > LocalPilot Chat**, or press <kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd>.
+
+To remove LocalPilot, run the same `VSIXInstaller.exe` with `/uninstall:LocalPilot.Ssms.4b62db89-7292-4122-bd47-0337c6489160` (add `/admin` for SSMS 22).
+
+### Use it in SSMS
+
+Right-click in a query window:
+
+| Command | What it does |
+|---|---|
+| **Explain Query with LocalPilot** | Sends the selection, or the whole query when nothing is selected, and asks the agent to explain it step by step. The answer points out anything that could be slow or wrong and what to check in the execution plan. The agent is told not to run the query or change files. |
+| **Add Query to LocalPilot Chat** | Puts the selection, or the whole query, in the chat box so you can type your own question. |
+
+Both commands include the query window's **server and database**, read from the window's title, and the kind of server: SQL Server, Azure SQL Database, Azure SQL Managed Instance, Azure Synapse Analytics or SQL in Microsoft Fabric. SSMS has no public API for a query window's connection, and LocalPilot does not use SSMS's private assemblies. If a database name contains a dot, the title cannot be split reliably and the database may be reported wrongly. A window that is not connected is sent as "not connected". Query results and credentials are never sent.
+
+The chat has the mode and model pickers, **New chat**, **Restart**, approval cards and **Stop** (<kbd>Esc</kbd>). <kbd>Enter</kbd> sends and <kbd>Shift+Enter</kbd> adds a line. Every code block in an answer has **Copy** and **Insert**. **Insert** puts the code at the cursor of the last active query window, replacing its selection, as one Undo step. The agent cannot run queries itself: run the query in SSMS and paste the results or messages into the chat if you want them discussed.
+
+**Tools > Options > LocalPilot > General** has **Node.js path**, **Extra CLI arguments** and **Default mode** (`agent`, `ask` or `plan`), with the same meaning as in Visual Studio. The agent works in the open solution's folder, or in `%USERPROFILE%\LocalPilot` when none is open, which is the usual case in SSMS. Providers, models, approvals and MCP servers are shared with the CLI, VS Code and Visual Studio through `~/.localpilot/config.json`. Change them in VS Code, in Visual Studio's **LocalPilot Settings**, or with `localpilot` in a terminal. The agent's log is in **Output > LocalPilot**.
+
+### Other Visual Studio products
+
+| Product | LocalPilot |
+|---|---|
+| Visual Studio 2022 17.14+ and Visual Studio 2026: Community, Professional, Enterprise | The Visual Studio extension (above). SQL Server Data Tools (SSDT), SSIS, SSAS and SSRS projects are Visual Studio workloads, so they are covered too. |
+| SSMS 21 and 22 | LocalPilot for SQL Server Management Studio. |
+| Visual Studio Build Tools, Team Explorer | Not supported. Build Tools has no IDE, and Team Explorer has no editor to chat in. |
+| Azure Data Studio | Retired by Microsoft on February 28, 2026. Use VS Code with the MSSQL extension and [LocalPilot for VS Code](getting-started.md). |
+| Visual Studio for Mac | Retired by Microsoft in August 2024. Use VS Code. |
 
 ## Troubleshooting
 
