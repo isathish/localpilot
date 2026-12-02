@@ -54,7 +54,7 @@ internal sealed class ChatToolWindow : ToolWindow
         await base.OnShowAsync(cancellationToken);
         bool first = !this.shownOnce;
         this.shownOnce = true;
-        if (first && !this.service.ShowRequested && !await this.service.ShowOnStartupAsync(cancellationToken))
+        if (first && !this.service.ShowRequested && this.service.IsStartupShow && !await this.service.ShowOnStartupAsync(cancellationToken))
         {
             // Shown by the startup constraint or the saved layout, and the user turned that off.
             await this.HideAsync(cancellationToken);

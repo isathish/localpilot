@@ -24,6 +24,15 @@ public static class SlashCommands
         return starts.Concat(contains).Take(max).ToList();
     }
 
+    /// <summary>
+    /// The list to show for <paramref name="prompt"/>: <see cref="Filter"/>, except while the prompt is still the text the
+    /// user closed the list on (Esc), so Esc closes it until the user types again.
+    /// </summary>
+    public static IReadOnlyList<SlashCommand> Visible(IReadOnlyList<SlashCommand> commands, string? prompt, string? dismissedFor) =>
+        dismissedFor is not null && string.Equals(prompt ?? string.Empty, dismissedFor, StringComparison.Ordinal)
+            ? Array.Empty<SlashCommand>()
+            : Filter(commands, prompt);
+
     /// <summary>The composer text after picking <paramref name="command"/>: <c>/name </c>, ready for its input.</summary>
     public static string Insert(SlashCommand command) => $"/{command.Name} ";
 

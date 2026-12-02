@@ -183,6 +183,7 @@ internal sealed class ChatRowViewModel : NotifyPropertyChangedObject
     private bool isStreaming;
     private string icon = string.Empty;
     private IAsyncCommand? retryCommand;
+    private bool hasLocation;
 
     public ChatRowViewModel(int id, string kind)
     {
@@ -281,6 +282,14 @@ internal sealed class ChatRowViewModel : NotifyPropertyChangedObject
     /// <summary>Opens the tool call's first file (if any) in the editor.</summary>
     [DataMember]
     public IAsyncCommand? OpenCommand { get; set; }
+
+    /// <summary>The tool call names a file (Open is shown).</summary>
+    [DataMember]
+    public bool HasLocation
+    {
+        get => this.hasLocation;
+        set => this.SetProperty(ref this.hasLocation, value);
+    }
 }
 
 [DataContract]
