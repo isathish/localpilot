@@ -4,6 +4,15 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+### Added
+- **Visual Studio: Complete Here.** <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+Enter</kbd> (or **LocalPilot > Complete Here** in the editor's menu) asks the completion model for what comes next at the cursor and inserts it as one edit, so <kbd>Ctrl+Z</kbd> takes it out. It is the same request as VS Code's gray-text completions; Visual Studio has no inline-suggestion API for extensions, so it runs when you ask instead of as you type.
+- **Visual Studio: Edit with LocalPilot.** <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+I</kbd> asks what to change, rewrites the selected lines (or the code around the cursor) with VS Code's inline-edit prompt, shows the change in the diff viewer and applies it through the editor after you confirm. The file joins **Changes to review**, so **Undo** puts it back.
+- **Visual Studio: code actions in the editor.** The editor's **LocalPilot** menu adds **Explain Selection**, **Fix Selection**, **Refactor Selection**, **Generate Tests** and **Generate Docs** with VS Code's prompts, and a **LocalPilot** CodeLens above C# and Visual Basic methods opens the same actions plus **Edit...** and **Add to chat** for that method. **Add Selection to Chat** gets <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+'</kbd>.
+- **Visual Studio: Generate Commit Message.** <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+G</kbd> (Extensions and Tools menus) writes a commit message for the solution's staged changes (or all changes) following your project's commit rules, and copies it for the Git Changes commit box.
+- **Visual Studio: see what the agent changed in the editor.** In a file still in **Changes to review**, the lines the agent added or changed are highlighted, and the editor's bottom bar shows how many lines changed with **Diff**, **Keep** and **Undo**.
+- **Tools > Options > LocalPilot** gains **Highlight the lines LocalPilot changed**, **Show the review bar in edited files**, **Show the LocalPilot CodeLens** and **Preview Edit with LocalPilot in the diff viewer**.
+- **CLI: editor methods over ACP.** `localpilot --acp` serves `_localpilot/complete`, `_localpilot/edit` and `_localpilot/commitMessage` (advertised in `agentCapabilities._meta.localpilot.methods`), using the same completion, inline-edit and commit-message code as VS Code.
+
 ## 1.13.0 — 2026-12-02
 
 ### Added

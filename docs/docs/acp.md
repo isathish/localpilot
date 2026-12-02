@@ -82,6 +82,9 @@ The agent also serves a few extension methods (ACP reserves names starting with 
 | `_localpilot/session/rename` | `sessionId`, `cwd`, `title` | `{}` |
 | `_localpilot/session/delete` | `sessionId`, `cwd` | `{}` (a chat that is running a prompt is refused) |
 | `_localpilot/code/plan` | `code`, `current` (the file's text, absent for a new file) | `kind`: `create`, `replace`, `merge` (with `text`, `from`, `to`), `partial` or `same`; the same rules as **Apply** on a code block in VS Code |
+| `_localpilot/complete` | `prefix` (text before the cursor), `suffix`, `path`, `language` | `text` to insert at the cursor (empty: nothing to add), `model`; the completion model's fill-in-the-middle with the post-processing of VS Code's gray text |
+| `_localpilot/edit` | `target` (whole lines to rewrite), `instruction`, `before`, `after` (up to 40 lines each), `path`, `language`, `editor` | `code`: the replacement for `target`; an error when the reply was cut off |
+| `_localpilot/commitMessage` | `cwd` (in a Git repository), `notes` | `message`, `staged` (false: it describes unstaged changes), `empty: true` when there is nothing to describe |
 
 Settings and management (used by the Visual Studio extension's **LocalPilot Settings** page). Each one runs the CLI's own command, the same code as `localpilot providers`, `secrets`, `mcp` and `/settings`, and the action methods answer `{ ok, message }` with what the command printed. Secret values are write-only: no method returns one.
 
