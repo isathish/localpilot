@@ -134,5 +134,15 @@ public sealed class TrackingFileSystem : IAcpFileSystem
     }
 
     /// <summary>Forgets the changes (a new chat).</summary>
-    public void Clear() => this.changes.Clear();
+    public void Clear()
+    {
+        this.changes.Clear();
+        this.Cleared?.Invoke();
+    }
+
+    /// <summary>Every file left the list at once (<see cref="Clear"/>).</summary>
+    public event Action? Cleared;
+
+    /// <summary>The pending change to a file, if the agent changed it and it is still to review.</summary>
+    public ChangedFile? Find(string path) => this.changes.TryGetValue(path, out var change) ? change : null;
 }
