@@ -4,6 +4,17 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+### Added
+- **SQL Server Management Studio: SQL commands.** A **LocalPilot SQL** menu in the query window's right-click menu and in Tools:
+  - **Write SQL with LocalPilot…** turns a request in plain words into T-SQL, inserted at the cursor for you to review (never run).
+  - **Optimize Query** suggests rewrites and indexes with their reasons.
+  - **Explain Execution Plan** works from a plan's XML, or from an estimated plan (`SET SHOWPLAN_XML`, compiled and not run) of a read-only `SELECT`.
+  - **Explain Error…** works from the Messages tab's text, taken from the clipboard.
+  - **Format SQL** is applied only when the model changed nothing but layout.
+  - **Database Object…** explains or documents a table, view, procedure or function, writes tSQLt tests for it, or generates SELECT and INSERT scripts from its metadata.
+
+  With your consent, prompts carry the schema of the tables the query uses: columns, keys, indexes and row counts, from the catalog views. By default this happens only for a model on your machine or network. LocalPilot's own connection uses .NET Framework's SqlClient and runs only statements that pass a read-only check, in a transaction that is always rolled back, with a timeout and a row cap. A SQL login's password stays in memory only. The new **Tools > Options > LocalPilot > SQL** page can turn database queries off entirely. See [SQL commands](https://isathish.github.io/localpilot/docs/visual-studio/#sql-commands).
+
 ## 1.13.0 — 2026-12-02
 
 ### Added

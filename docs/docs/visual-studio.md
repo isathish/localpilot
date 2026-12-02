@@ -191,6 +191,51 @@ Both commands include the query window's **server and database**, read from the 
 
 The chat has the mode and model pickers, **New chat**, **Restart**, approval cards and **Stop** (<kbd>Esc</kbd>). <kbd>Enter</kbd> sends and <kbd>Shift+Enter</kbd> adds a line. Every code block in an answer has **Copy** and **Insert**. **Insert** puts the code at the cursor of the last active query window, replacing its selection, as one Undo step. The agent cannot run queries itself: run the query in SSMS and paste the results or messages into the chat if you want them discussed.
 
+### SQL commands
+
+The **LocalPilot SQL** menu is in the query window's right-click menu and in **Tools**. LocalPilot never runs your queries: SQL it writes is inserted for you to review and run.
+
+| Command | What it does |
+|---|---|
+| **Write SQL with LocalPilot…** | Asks what you want in plain words. The answer's T-SQL is inserted at the cursor of the query window, as one Undo step, under a `-- LocalPilot:` comment that says to review it. A script that changes data or schema gets a `-- WARNING` line. If no query window is open, use **Insert** on the code block in the chat. |
+| **Optimize Query** | Suggests rewrites and indexes (`CREATE INDEX` with key and `INCLUDE` columns), each with its reason and trade-off, and shows the rewritten query. |
+| **Explain Execution Plan** | In a plan's XML (right-click a graphical plan, then **Show Execution Plan XML…**, or open a `.sqlplan` file as XML), explains that plan, estimated or actual. In a query window, LocalPilot asks the server for the **estimated** plan with `SET SHOWPLAN_XML ON`, which compiles the query without running it. It does this only for a read-only `SELECT`. LocalPilot sends a summary: costliest operators, warnings, missing indexes, and estimated against actual rows. |
+| **Explain Error…** | In SSMS's **Messages** tab, press <kbd>Ctrl+A</kbd> and <kbd>Ctrl+C</kbd>, then run the command. The box is filled in from the clipboard when it holds a SQL Server error. The query goes with it, numbered by line, and `[Batch Start Line n]` is mapped to the window's line. |
+| **Format SQL** | Reformats the selection, or the whole query, through the model. LocalPilot replaces the text only if the result has exactly the same tokens (identifiers, literals, comments and order; only whitespace and keyword case may change) and the text was not edited meanwhile. Undo reverts it. |
+| **Database Object…** | Lists the database's tables, views, procedures and functions to filter and pick. The object is preselected from the name selected in the query window, or from Object Explorer's selection when Object Explorer is active and its node exposes its name (best effort). Then choose **Explain**, **Document** or **Generate tSQLt tests** (in the chat, with the object's columns, keys, indexes and source), or **Generate SELECT** / **Generate INSERT**, which LocalPilot writes from the metadata without a model and inserts into the query window. |
+
+**Schema context.** With your consent, Optimize, Explain Plan, Explain Error, Write SQL and the object actions attach the schema of the objects the query names: columns and types, primary and foreign keys, indexes and approximate row counts. Write SQL fills up with the database's other tables and views. Schema is read from the catalog views (`sys.objects`, `sys.columns`, `sys.indexes`, `sys.foreign_keys`, `sys.partitions`, `sys.sql_modules`) and never includes table data. By default it is attached only when the chat's model runs on your machine or network. For a cloud model, the chat says it was left out.
+
+**How LocalPilot reads the database.** LocalPilot opens its own connection to the query window's server and database with .NET Framework's SqlClient. It does not reuse SSMS's connection, because SSMS has no public API for that.
+- **Windows authentication**, as the user SSMS runs as, uses integrated security.
+- **SQL Server login:** LocalPilot asks for the password once. It keeps the password in memory until SSMS closes, and never saves it or sends it to a model.
+- **Microsoft Entra ID** and **Windows authentication as another user** (`runas /netonly`) are not supported for this connection. The SQL commands still work, without schema or estimated plans.
+
+Every statement LocalPilot sends:
+- passes a read-only check, so it must be a `SELECT` with no keyword that could write, run code or change the session;
+- runs in a transaction that is always rolled back;
+- has a timeout and a row cap.
+
+The only exceptions are the two `SET SHOWPLAN_XML` statements around an estimated plan.
+
+**Tools > Options > LocalPilot > SQL**:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| **Allow read-only database queries** | True | False: LocalPilot never connects to a database. No schema context, no estimated plans, and no **Database Object…**. |
+| **Schema in prompts** | `LocalModelsOnly` | `Off`, `LocalModelsOnly` (only for a model on this machine or network; an unknown model counts as cloud), or `Always`. |
+| **Query timeout (seconds)** | 10 | Connection and command timeout. |
+| **Most objects in schema context** | 40 | Tables and views in one prompt; the ones the query names come first. |
+| **Most schema characters** | 24000 | The longest schema text in one prompt. |
+| **Encrypt connection** / **Trust server certificate** | True / False | As in SSMS's connection dialog. Turn on **Trust server certificate** only for a development server you trust that has a self-signed certificate. |
+
+What SSMS does not let LocalPilot do through a public API:
+- read the **Messages** or **Results** tabs, so you copy the errors;
+- use the query window's own connection;
+- add items to **Object Explorer**'s right-click menu.
+
+Community extensions do these through SSMS's private assemblies (`SqlWorkbench.Interfaces`, `SQLEditors`), which Microsoft marks as unsupported and which change between SSMS versions.
+
 **Tools > Options > LocalPilot > General** has **Node.js path**, **Extra CLI arguments** and **Default mode** (`agent`, `ask` or `plan`), with the same meaning as in Visual Studio. The agent works in the open solution's folder, or in `%USERPROFILE%\LocalPilot` when none is open, which is the usual case in SSMS. Providers, models, approvals and MCP servers are shared with the CLI, VS Code and Visual Studio through `~/.localpilot/config.json`. Change them in VS Code, in Visual Studio's **LocalPilot Settings**, or with `localpilot` in a terminal. The agent's log is in **Output > LocalPilot**.
 
 ### Other Visual Studio products
