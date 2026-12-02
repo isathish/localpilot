@@ -36,6 +36,21 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 - **Tools > Options > LocalPilot** gains **Highlight the lines LocalPilot changed**, **Show the review bar in edited files**, **Show the LocalPilot CodeLens** and **Preview Edit with LocalPilot in the diff viewer**.
 - **CLI: editor methods over ACP.** `localpilot --acp` serves `_localpilot/complete`, `_localpilot/edit` and `_localpilot/commitMessage` (advertised in `agentCapabilities._meta.localpilot.methods`), using the same completion, inline-edit and commit-message code as VS Code.
 
+- **Visual Studio: the chat catches up with VS Code's.**
+  - **Modes**: the picker adds **Auto** (each message picks Ask, Plan, Agent, Debug or a specialist, and the chat says which and why) and the specialists **Architect**, **Review**, **Test**, **Refactor**, **Explain**, **Terminal** and **Project**.
+  - **Plan card with Build**: a Plan-mode checklist is saved to `.localpilot/plans/` and shown as a card. **Build** switches to Agent mode and runs it; **Open plan** opens the file.
+  - **Workers**: Multitask and parallel subagents get a panel with one lane per worker, showing what it is doing, with **Stop** for each.
+  - **Typing while LocalPilot works**: <kbd>Enter</kbd> adds your message to the running turn (the agent reads it at its next step); <kbd>Alt+Enter</kbd> sends it after the turn. Queued messages show above the box with **Edit** and **Remove**, and **Stop** puts them back in the box.
+  - **Images**: **Add images** (PNG, JPEG, GIF, WebP) and **Paste image** (<kbd>Ctrl+Shift+V</kbd>, for screenshots), sent to models that see images.
+  - **`@` menu**: type `@` for files and folders of the solution, `@codebase`, `@workspace`, `@git` and web pages (`@https://…`, fetched after your approval).
+  - **Command cards**: `run_command` output streams live; the card shows the exit code, a test run's passed and failed counts with the failing tests, and **Re-run**.
+  - **Usage and context**: a line under each answer with tokens, cost, time and model; a context meter with **Compact** and the chat's totals in the strip at the top.
+  - **Checkpoints**: restore the files, the conversation or both to before any message; the message goes back in the box.
+  - **Retry with another model** on errors.
+  - **Chats**: search titles and messages, mark favourites (listed first) and **Export** a chat as Markdown.
+  - Notes in the conversation for compaction, saved memory, a fallback model, retries, spending limits and self-healing (updated in place).
+- **ACP: chat extensions for full chat clients.** Clients that set `clientCapabilities._meta.localpilot.events` receive `_localpilot/session/event` notifications (context, usage, workers, plan ready, steering, compaction, memory, fallbacks, retries, budget, self-healing); finished tool calls carry `_meta.localpilot` (exit code, duration, test counts); running commands stream their output. New methods: `_localpilot/session/steer`, `unsteer`, `stopWorker`, `turns`, `rewind`, `pin`, `export`, `search` and `_localpilot/mentions/search`. `session/set_mode` takes `auto` and the specialists. Other ACP clients see no change.
+
 ### Fixed
 - **Plan and Ask stay read-only.** `watch '…'`, `flock … -c '…'`, `strace`/`ltrace` with option values, `strace -o file` and `sh -ce '…'` could run a writing command in a read-only mode; their scripts are now checked like any other command. `bash --version` and `sh --help` are allowed again.
 - **Searching for SQL is not "destructive".** `grep 'DROP TABLE'` or `git log -S 'drop table'` was refused in Ask mode and asked for approval elsewhere; a `DROP` statement now counts only when a SQL client (psql, mysql, sqlite3, sqlcmd…) runs it. `sh -ce 'rm -rf /'` now always asks.

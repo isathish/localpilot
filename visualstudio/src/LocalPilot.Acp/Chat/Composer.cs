@@ -24,6 +24,20 @@ public static class Composer
         };
     }
 
+    /// <summary>
+    /// The composer while a turn may take more input (<paramref name="canQueue"/>): typing stays possible and Send adds
+    /// the message to the running turn (or queues it), next to Stop.
+    /// </summary>
+    public static ComposerState Compute(AgentStatus status, bool isBusy, bool hasText, int attachments, bool canQueue)
+    {
+        if (isBusy && canQueue)
+        {
+            return new ComposerState(hasText || attachments > 0, true, true, "LocalPilot is working. Enter adds your message to this turn, Alt+Enter sends it after this turn, Esc stops.");
+        }
+
+        return Compute(status, isBusy, hasText, attachments);
+    }
+
     /// <summary>A chat title from its first prompt: one line, at most <paramref name="max"/> characters.</summary>
     public static string TitleFrom(string prompt, int max = 60)
     {

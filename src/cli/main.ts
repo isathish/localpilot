@@ -93,6 +93,7 @@ import { sessionSlash } from './slash/sessions';
 import { infoSlash } from './slash/info';
 import { manageMethods } from './acpManage';
 import { editorMethods } from './acpEditor';
+import { autoRoute, chatMethods, endRun, expandMentions, mentionReader, registerRun, savePlan, usageEvent } from './acpChatExtra';
 import { ModelManager } from '../providers/modelManager';
 import { createCompleter } from './completer';
 import { exitSummary, gitState, nextMode, statusLineText } from './statusLine';
@@ -2176,6 +2177,8 @@ async function cmdAcp(args: Args): Promise<number> {
     // Settings and management for editors with a settings page (Visual Studio): the CLI's own commands, as JSON.
     // Editor features (complete, edit, commit message) for editors that cannot run VS Code's providers: acpEditor.ts.
     extensions: {
+      // Steering, checkpoints, @-mentions, chat search / favourites / export (acpChatExtra.ts).
+      ...chatMethods({ storeFor, session: (id) => core.sessions.get(id), tracker: core.tracker, checkpoints: core.runner.checkpoints, running: (id) => !!server?.isRunning(id), cwd: () => args.cwd }),
       ...manageMethods({
         version: VERSION,
         providers: core.providers,
@@ -2215,10 +2218,20 @@ async function cmdAcp(args: Args): Promise<number> {
       core.tracker.beginTurn(r.session.id, checkpoint);
       let completed = true;
       let error: { message: string; kind?: string } | undefined;
+      // Auto mode picks this message's mode; @codebase / @git / @https://… are read and attached; the run can be steered.
+      const auto = r.modelRef ? undefined : autoRoute(r.session, r.text, r.images.length);
+      if (auto) {
+        r.notify?.(auto.event);
+      }
+      const content = await expandMentions(r.text, mentionReader(core.workspace, r.cwd, r.text, async (url) => (await r.requestApproval(`Fetch ${url}`, `Read ${url} and attach it to the message`, 'network')) === true));
+      const fromIndex = r.session.messages.length;
+      let ended: Record<string, unknown> | undefined;
+      registerRun(r.session.id, control);
       try {
         await core.runner.run({
           session: r.session,
-          userMessage: { role: 'user', content: r.text, ...(r.images.length ? { images: r.images } : {}), meta: { checkpoint } },
+          userMessage: { role: 'user', content, ...(r.images.length ? { images: r.images } : {}), meta: { checkpoint, ...(content !== r.text ? { display: r.text } : {}) } },
+          ...(auto ? { mode: auto.route.mode, specialist: auto.route.specialist, taskRole: auto.route.role } : {}),
           modelRef: r.modelRef || r.session.model || undefined,
           // A custom command's allowed-tools skip the approval prompt; without --yes every approval goes to the editor.
           permissionAllow: args.yes ? r.permissionAllow : undefined,
@@ -2232,12 +2245,21 @@ async function cmdAcp(args: Args): Promise<number> {
             }
             if (e.type === 'turn_end' && !p.childId) {
               completed = p.completed !== false;
+              ended = p;
             }
             r.emit(e);
           },
           requestApproval: r.requestApproval,
         });
       } finally {
+        const leftover = endRun(r.session.id, control);
+        const usage = usageEvent(r.session, fromIndex, ended);
+        const plan = ended && completed ? savePlan(r.session, String(ended.text ?? ''), r.cwd) : undefined;
+        for (const ev of [usage, plan, leftover.length ? { kind: 'steer_leftover', texts: leftover } : undefined]) {
+          if (ev) {
+            r.notify?.(ev);
+          }
+        }
         control.dispose();
         st.save(r.session);
         await st.flush(r.session);

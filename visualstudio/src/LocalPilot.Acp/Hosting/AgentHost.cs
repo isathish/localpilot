@@ -244,6 +244,198 @@ public sealed class AgentHost : IAsyncDisposable
         return null;
     }
 
+    /// <summary>Messages still queued when a turn was stopped: they go back to the composer.</summary>
+    public event Action<IReadOnlyList<QueuedMessage>>? QueueReturned;
+
+    /// <summary>
+    /// Sends a prompt, then the messages queued while it ran (one turn each, oldest first), until the queue is empty, a
+    /// turn is stopped or one fails. A stopped turn hands the rest of the queue back through <see cref="QueueReturned"/>.
+    /// </summary>
+    public async Task<StopReason?> SendAndDrainAsync(string text, IReadOnlyList<JsonNode>? context = null, string? display = null, CancellationToken cancellationToken = default)
+    {
+        var reason = await this.SendAsync(text, context, display, cancellationToken).ConfigureAwait(false);
+        while (reason is not null and not StopReason.Cancelled && !cancellationToken.IsCancellationRequested && this.Chat.DequeueAfter() is { } next)
+        {
+            reason = await this.SendAsync(next.Text, next.Context, next.Display, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (reason is StopReason.Cancelled)
+        {
+            var back = this.Chat.TakeQueue();
+            if (back.Count > 0)
+            {
+                this.QueueReturned?.Invoke(back);
+            }
+        }
+
+        return reason;
+    }
+
+    /// <summary>
+    /// A message typed while a turn runs: given to the running prompt when the agent takes steering (it reads it at
+    /// its next step), otherwise queued as the next prompt. False when no turn runs (send it normally).
+    /// </summary>
+    public async Task<bool> SteerOrQueueAsync(string text, IReadOnlyList<JsonNode>? context, string? display, bool afterTurn = false, CancellationToken cancellationToken = default)
+    {
+        if (!this.Chat.IsBusy)
+        {
+            return false;
+        }
+
+        var ctx = context ?? Array.Empty<JsonNode>();
+        string shown = display ?? text;
+        if (!afterTurn && this.client is { } c && this.Chat.SessionId is { } sid && this.Supports(AcpMethods.SessionSteer))
+        {
+            // Files go as @mentions and images as images: a steering message is plain text for the loop.
+            var (steerText, images) = SteerContent(text, ctx);
+            string? id = null;
+            try
+            {
+                id = await c.SteerAsync(sid, steerText, images, cancellationToken).ConfigureAwait(false);
+            }
+            catch (JsonRpcException)
+            {
+                // An agent that refuses it: queue the message for the next turn instead.
+            }
+
+            if (id is not null)
+            {
+                this.Chat.Enqueue(new QueuedMessage(id, QueuedKind.Steer, text, shown, ctx));
+                return true;
+            }
+        }
+
+        this.Chat.Enqueue(new QueuedMessage(this.Chat.NextQueueId(), QueuedKind.After, text, shown, ctx));
+        return true;
+    }
+
+    /// <summary>Withdraws a queued message; null when the agent already read it.</summary>
+    public async Task<QueuedMessage?> RemoveQueuedAsync(string id, CancellationToken cancellationToken = default)
+    {
+        var m = this.Chat.Queue.FirstOrDefault(q => q.Id == id);
+        if (m is null)
+        {
+            return null;
+        }
+
+        if (m.Kind == QueuedKind.Steer && this.client is { } c && this.Chat.SessionId is { } sid)
+        {
+            bool removed = false;
+            try
+            {
+                removed = await c.UnsteerAsync(sid, id, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is JsonRpcException or IOException)
+            {
+                removed = false;
+            }
+
+            if (!removed)
+            {
+                return null;
+            }
+        }
+
+        return this.Chat.RemoveQueued(id);
+    }
+
+    /// <summary>Pure: a steering message's text and images from a prompt's text and context blocks.</summary>
+    public static (string Text, IReadOnlyList<string> Images) SteerContent(string text, IReadOnlyList<JsonNode> context)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            parts.Add(text.Trim());
+        }
+
+        var images = new List<string>();
+        foreach (var b in context)
+        {
+            switch (Json.Str(b["type"]))
+            {
+                case "image" when Json.Str(b["data"]) is { } data:
+                    images.Add(data);
+                    break;
+                case "resource_link" when Json.Str(b["uri"]) is { } uri:
+                    parts.Add($"@{FileUriPath(uri)}");
+                    break;
+                case "resource" when Json.Str(b["resource"]?["text"]) is { } body:
+                    parts.Add($"<file path=\"{FileUriPath(Json.Str(b["resource"]?["uri"]) ?? string.Empty)}\">\n{body}\n</file>");
+                    break;
+            }
+        }
+
+        return (string.Join("\n\n", parts), images);
+    }
+
+    private static string FileUriPath(string uri)
+    {
+        string p = uri.StartsWith("file://", StringComparison.Ordinal) ? Uri.UnescapeDataString(uri.Substring(7)) : uri;
+        return p.Length > 3 && p[0] == '/' && p[2] == ':' ? p.Substring(1) : p;
+    }
+
+    /// <summary>Stops one background worker of the running turn (the others go on).</summary>
+    public async Task<bool> StopWorkerAsync(string childId, CancellationToken cancellationToken = default) =>
+        this.client is { } c && this.Chat.SessionId is { } sid && await c.StopWorkerAsync(sid, childId, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>The current chat's turns with their checkpoints (<c>_localpilot/session/turns</c>).</summary>
+    public async Task<IReadOnlyList<ChatTurn>> TurnsAsync(CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        return this.Chat.SessionId is { } sid ? await c.TurnsAsync(sid, cancellationToken).ConfigureAwait(false) : Array.Empty<ChatTurn>();
+    }
+
+    /// <summary>
+    /// Restore checkpoint: the chat (<c>task</c>), the files (<c>workspace</c>) or <c>both</c> go back to before the turn
+    /// at message <paramref name="index"/>. When the chat is rewound it is loaded again, so the rows match.
+    /// </summary>
+    public async Task<RewindResult> RewindAsync(int index, string type, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        string sid = this.Chat.SessionId ?? throw new InvalidOperationException("No chat is open.");
+        if (this.Chat.IsBusy)
+        {
+            await this.StopTurnAndWaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        }
+
+        var r = await c.RewindAsync(sid, this.WorkingDirectory!, index, type, cancellationToken).ConfigureAwait(false);
+        if (type != "workspace")
+        {
+            await this.LoadChatAsync(sid, cancellationToken).ConfigureAwait(false);
+        }
+
+        return r;
+    }
+
+    public async Task PinChatAsync(string sessionId, bool pinned, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        await c.PinAsync(sessionId, this.WorkingDirectory!, pinned, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<(string Title, string Markdown)> ExportChatAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        return await c.ExportAsync(sessionId, this.WorkingDirectory!, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ChatSearchHit>> SearchChatsAsync(string query, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        return await c.SearchAsync(this.WorkingDirectory!, query, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The composer's <c>@</c> menu; empty when the agent has none (an older CLI) or is not running.</summary>
+    public async Task<IReadOnlyList<MentionItem>> MentionsAsync(string query, CancellationToken cancellationToken = default)
+    {
+        if (this.client is not { } c || this.WorkingDirectory is not { } cwd || !this.Supports(AcpMethods.MentionsSearch))
+        {
+            return Array.Empty<MentionItem>();
+        }
+
+        return await c.MentionsAsync(cwd, query, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Stop: cancels the running turn and answers open approval cards with "cancelled".</summary>
     public async Task StopTurnAsync()
     {
@@ -323,6 +515,7 @@ public sealed class AgentHost : IAsyncDisposable
         var c = new AcpClient(p.FromAgent, p.ToAgent, this.Files, this.Chat.RequestPermissionAsync);
         this.client = c;
         c.Update += this.Chat.Apply;
+        c.ChatEvent += this.Chat.Apply;
         c.ProtocolError += line => this.Log?.Invoke($"[protocol] {line}");
         c.Disconnected += _ => this.OnDisconnected(gen, p);
         try

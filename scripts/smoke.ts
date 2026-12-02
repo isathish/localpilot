@@ -74,6 +74,7 @@ import { markdownExport } from './smokeMarkdownExport';
 import { approvals } from './smokeApprovals';
 import { readTools } from './smokeReadTools';
 import { applyPatchChecks } from './smokeApplyPatch';
+import { acpChat } from './smokeAcpChat';
 import { toolsExtras } from './smokeToolsExtras';
 import { historySmoke } from './smokeHistory';
 import { continuitySmoke } from './smokeContinuity';
@@ -2717,6 +2718,7 @@ async function healingSmokes() {
   vscodeLm(check);
   await cliSlash(check);
   await automation(check);
+  await acpChat(check);
   await cliMcp(check);
   await healingSmokes();
   await pauseAndSteer();

@@ -57,6 +57,8 @@ Context goes with your message:
 - **The current file**: the chip above the box names the file in the editor you last used. It is sent with the message while ticked; untick it to leave it out.
 - **A selection**: right-click code, **LocalPilot > Ask LocalPilot** (focuses the chat) or **Add Selection to Chat** (stays in the editor).
 - **Files**: **Add files** (the paper clip) opens a file picker, **Add File to LocalPilot Chat** in Solution Explorer adds the selected file, and `#file:src/Program.cs` (or `#file:"My Folder/a.md"`) in your message adds a file by its path from the working folder.
+- **`@` mentions**: type `@` to list the solution's files and folders (fuzzy: `@prsr` finds `Parser.cs`), plus `@codebase` (the project's structure, imports and the files related to your message), `@workspace` (the file tree), `@git` (status and diff) and a web page (`@https://…`, fetched after your approval). <kbd>Up</kbd>/<kbd>Down</kbd> move, <kbd>Enter</kbd> or <kbd>Tab</kbd> picks, <kbd>Esc</kbd> closes. A file or folder becomes a chip above the box; the others stay in your text and are read when you send.
+- **Images**: **Add images** (the picture button) attaches PNG, JPEG, GIF or WebP files, and **Paste image** (<kbd>Ctrl+Shift+V</kbd> in the box) attaches the image on the clipboard, such as a screenshot from <kbd>Win+Shift+S</kbd>. Images go to models that see them; with another model, LocalPilot switches to one that does when your providers have one.
 
 Your messages appear on the right, LocalPilot's answers on the left with a progress line while they stream. The list follows the newest text while the answer streams; scroll up to read and it stays where you are, with **Jump to latest** to catch up (and follow again). Each code block has:
 
@@ -69,14 +71,24 @@ Your messages appear on the right, LocalPilot's answers on the left with a progr
 Below the answer you see:
 
 - **Thinking**: the model's reasoning, collapsed. Click it to expand.
-- **Steps**: one row per tool call (*Read Program.cs*, *Edit Program.cs*, *$ dotnet build*…) with a status icon and Waiting / Running / Done / Failed. Expand a row for the output, or use the open button to open its file.
-- **Plan**: the agent's checklist, above the box, updated as it works.
+- **Steps**: one row per tool call (*Read Program.cs*, *Edit Program.cs*, *$ dotnet build*…) with a status icon and Waiting / Running / Done / Failed. Expand a row for the output, or use the open button to open its file. A command's output streams while it runs; when it ends the row shows its exit code and, for a test run, the passed and failed counts (the failing tests head the output), with **Re-run**, which asks the agent to run it again.
+- **Usage**: a line under each answer with the tokens in and out, the cost (for priced cloud models), the time and the model. `~` marks an estimate.
+- **Prepared plan**: in Plan mode, the checklist is saved to `.localpilot/plans/` and shown as a card. **Build** switches to Agent mode and runs it (independent steps in parallel), **Open plan** opens the file.
+- **Workers**: in Multitask mode, or when the agent hands work to parallel subagents, a panel above the box shows one lane per worker: what it works on, what it is doing now, and **Stop** for that worker alone.
+- **Tasks**: the agent's checklist, above the box, with how many are done, updated as it works.
 - **Changes to review**: every file the agent wrote (see [Edits and Undo](#edits-and-undo)).
-- **Errors** have **Retry**, which sends the message again.
+- **Notes**: compaction, notes saved to memory, a fallback model answering, a model request being retried, a spending limit, and self-healing's progress (one note per problem, updated in place).
+- **Errors** have **Retry**, which sends the message again, and **Retry with**, which switches the chat to the model you pick and sends it again.
 
-Below the box are **Mode** (**Agent** reads, edits and runs commands; **Ask** gives read-only answers; **Plan** is read-only and writes a plan; **Debug** reproduces a bug and proves the fix; **Multitask** splits work across background workers) and **Model** (any model of your providers, for this chat).
+Below the box are **Mode** (**Agent** reads, edits and runs commands; **Ask** gives read-only answers; **Plan** is read-only and writes a plan; **Debug** reproduces a bug and proves the fix; **Multitask** splits work across background workers; **Auto** lets each message pick its mode and says which and why; the specialists **Architect**, **Review**, **Test**, **Refactor**, **Explain**, **Terminal** and **Project** add their playbook to the mode they run in, see [Agent modes](agent-modes.md)) and **Model** (any model of your providers, for this chat).
 
-**Chats** (top right) lists the chats of this folder, newest first, from the same store as the CLI and VS Code. Pick one to reopen it with its messages, **Rename** it, **Delete** it (after a confirmation), or choose **New chat**. With an older LocalPilot CLI that cannot list chats, the list shows the chats started from Visual Studio in this folder, without Rename and Delete. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
+**While LocalPilot works** you can keep typing. <kbd>Enter</kbd> (or **Send**) adds your message to the running turn: the agent reads it at its next step, and it appears in the conversation marked *Added while LocalPilot worked*. <kbd>Alt+Enter</kbd> (or **After turn**, next to **Stop**) sends it after the turn instead, as its own message. Waiting messages are listed above the box with **Edit** (back into the box) and **Remove**; a message the agent had no step left to read goes out after the turn, and **Stop** puts everything still waiting back in the box. A slash command typed during a turn always waits for the turn to end.
+
+**Context**: the strip at the top shows how full the model's context window is, with **Compact** (summarizes older messages, as `/compact`), and the chat's tokens and cost so far.
+
+**Checkpoints** (top right, next to **Chats**) lists your messages, newest first. Every message is a checkpoint: **Restore** puts the files back and rewinds the conversation to before it, **Files** puts only the files back, **Chat** rewinds only the conversation. A restore asks first, and the message goes back in the box so you can change it and send it again. Files come back from the git checkpoint LocalPilot records for each turn in a repository (commands' changes included), otherwise from the agent's snapshots of the files it edited.
+
+**Chats** (top right) lists the chats of this folder, newest first, from the same store as the CLI and VS Code. Pick one to reopen it with its messages, **Rename** it, **Delete** it (after a confirmation), or choose **New chat**. The search box filters by title and, from two characters on, searches the messages too, showing the matching line. The star marks a favourite, listed first (VS Code shows it pinned), and **Export** saves the chat as a Markdown file and opens it. With an older LocalPilot CLI that cannot list chats, the list shows the chats started from Visual Studio in this folder, without Rename and Delete. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
 
 The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot** and **LocalPilot Settings** (the gear). Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends), and every icon button has a name for screen readers.
 

@@ -5,7 +5,14 @@ using LocalPilot.Acp.Workspace;
 namespace LocalPilot.Acp.Chat;
 
 /// <summary>A chat this client started: the agent saves its conversation, <c>session/load</c> brings it back.</summary>
-public sealed record ChatThread(string SessionId, string Title, string Folder, DateTimeOffset Updated);
+public sealed record ChatThread(string SessionId, string Title, string Folder, DateTimeOffset Updated)
+{
+    /// <summary>A favourite (pinned chats list first).</summary>
+    public bool Pinned { get; init; }
+
+    /// <summary>The matching line of a search hit; empty otherwise.</summary>
+    public string Snippet { get; init; } = string.Empty;
+}
 
 /// <summary>
 /// The chats started from this client, newest first, kept in a small JSON file. ACP has no <c>session/list</c>, so the
