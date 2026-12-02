@@ -19,8 +19,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   # Deploys queue behind each other; a pull request only cancels its own older runs.
@@ -31,6 +29,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # configure-pages reads the Pages site; no OIDC token here, so no step of the build (Jekyll, lychee, the page
+    # view scripts) can mint one.
+    permissions:
+      contents: read
+      pages: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
@@ -89,6 +92,9 @@ jobs:
     needs: build
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write   # deploy-pages authenticates to Pages with an OIDC token
     # deploy-pages itself waits up to 20 minutes (below).
     timeout-minutes: 30
     environment:

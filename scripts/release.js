@@ -148,7 +148,8 @@ if (!flags.has('--no-verify')) {
   sh('npm run compile');
   sh('npm run smoke');
   const vsix = path.join(require('os').tmpdir(), `localpilot-release-check-${next}.vsix`);
-  sh(`npx @vscode/vsce package --no-dependencies --readme-path MARKETPLACE.md --out "${vsix}"`);
+  // The same pinned vsce as the workflows (VSCE in .github/workflows/release.yml).
+  sh(`npx --yes @vscode/vsce@4.1.1 package --no-dependencies --readme-path MARKETPLACE.md --out "${vsix}"`);
   fs.rmSync(vsix, { force: true });
 }
 
