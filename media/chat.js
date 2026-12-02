@@ -1673,7 +1673,9 @@
       if (!form) {
         form = el('form', 'err-guide rec-guide', '<input type="text" placeholder="What should LocalPilot do differently?" aria-label="Guidance to continue with"><button class="btn sm primary" type="submit">Continue</button><button class="btn sm ghost" type="button" data-x="1">Cancel</button>');
         form.onsubmit = (ev) => { ev.preventDefault(); const t = form.querySelector('input').value.trim(); if (!t || !state.session || state.session.id !== sid) { return; } els.input.value = t; autoGrow(); updateSendEnabled(); sendCurrent(); form.remove(); };
-        form.querySelector('[data-x]').onclick = () => form.remove();
+        form.querySelector('[data-x]').onclick = () => { form.remove(); b.focus(); };
+        // Esc cancels like the Edit & retry form; focus goes back to the button that opened it.
+        form.onkeydown = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); form.remove(); b.focus(); } };
         box.appendChild(form);
       }
       form.querySelector('input').focus();
@@ -2689,7 +2691,8 @@
         if (!form) {
           form = el('form', 'rec-guide', '<input type="text" placeholder="What should LocalPilot do differently?" aria-label="Guidance for the next attempt"><button class="btn sm primary" type="submit">Send</button><button class="btn sm ghost" type="button" data-x="1">Cancel</button>');
           form.onsubmit = (ev) => { ev.preventDefault(); const t = form.querySelector('input').value.trim(); if (t) { send('retryWithGuidance', t); } };
-          form.querySelector('[data-x]').onclick = () => form.remove();
+          form.querySelector('[data-x]').onclick = () => { form.remove(); b.focus(); };
+          form.onkeydown = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); form.remove(); b.focus(); } };
           box.appendChild(form);
         }
         form.querySelector('input').focus(); return;
@@ -5510,8 +5513,10 @@
     lastComposerKey = Date.now();
     // An IME (Japanese, Chinese, Korean …) uses Enter and the arrows to confirm or pick a candidate: not ours.
     if (e.isComposing || e.keyCode === 229) { return; }
-    // Tab from the composer goes straight to a waiting prompt, whose shortcuts only listen once focus is in it.
-    if (e.key === 'Tab' && !e.shiftKey && !menuState) { const card = els.approvals.firstElementChild; if (card && card._focusFirst) { e.preventDefault(); card._focusFirst(); return; } }
+    // Tab from the composer goes straight to a waiting prompt, whose shortcuts only listen once focus is in it. Once the
+    // prompt has had focus, Tab follows the page again: otherwise the pickers and Send after the composer could never be
+    // reached by keyboard while a prompt waits (Tab would loop prompt → panels → composer → prompt).
+    if (e.key === 'Tab' && !e.shiftKey && !menuState) { const card = els.approvals.firstElementChild; if (card && card._focusFirst && !card._visited) { e.preventDefault(); card._focusFirst(); return; } }
     if (menuState && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key) && !els.popover.querySelector('.search')) {
       if (e.key === 'Tab') { e.preventDefault(); const x = menuState.items[menuState.sel]; if (x) { closeMenu(); x.it.onPick && x.it.onPick(); } return; }
       if (e.key === 'Enter') { const x = menuState.items[menuState.sel]; if (x && x.it.label !== els.input.value.trim()) { e.preventDefault(); closeMenu(); x.it.onPick && x.it.onPick(); return; } closeMenu(); }
@@ -5947,6 +5952,7 @@
   /** Focus a new prompt's main button when the user isn't typing; otherwise say how to reach it. */
   function offerPromptFocus(d, first, hint) {
     d._focusFirst = () => { const b = first(); if (b) { b.focus(); } };
+    d.addEventListener('focusin', () => { d._visited = true; });
     const a = document.activeElement;
     const idle = !els.input.value.trim() && Date.now() - lastComposerKey > 1500 && (!a || a === document.body || a === els.input);
     if (idle && els.approvals.firstElementChild === d) { d._focusFirst(); return; }

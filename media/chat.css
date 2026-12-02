@@ -536,7 +536,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 /* Small buttons get small icons; the panels that size their own (.tool-fail, .rec-acts …) come later and win. */
 .btn.sm svg { width: 12px; height: 12px; } .notice .row .btn svg, .boot-hint .btn svg { width: 13px; height: 13px; }
 .btn.danger { color: var(--error-text); }
-.btn kbd { font-family: var(--mono); font-size: calc(9.5px * var(--fs-scale, 1)); line-height: 14px; min-width: 14px; text-align: center; padding: 0 3px; border-radius: 3px; background: color-mix(in srgb, currentColor 14%, transparent); opacity: .85; margin-left: 2px; }
+.btn kbd { font-family: var(--mono); font-size: calc(9.5px * var(--fs-scale, 1)); line-height: 14px; min-width: 14px; text-align: center; padding: 0 3px; border-radius: 3px; background: color-mix(in srgb, currentColor 14%, transparent); margin-left: 2px; }
 
 /* approvals (permission prompts) */
 #approvals { display: flex; flex-direction: column; gap: 6px; padding: 0; container-type: inline-size; }
@@ -1272,7 +1272,7 @@ pre.numbered .t { padding-right: 14px; }
 .afoot .info i { font-style: normal; opacity: .6; }
 .afoot .info span { overflow: hidden; text-overflow: ellipsis; }
 .afoot .mdl { color: var(--muted); max-width: 220px; }
-.afoot .info .mtag { opacity: .75; overflow: visible; }
+.afoot .info .mtag { opacity: .9; overflow: visible; }
 .afoot .acts { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
 /* The icon actions stay quiet until the turn is hovered; the View changes chip keeps full contrast. */
 .afoot .acts > button:not(.chg) { opacity: .6; transition: opacity .12s; }
@@ -1393,6 +1393,8 @@ body.vscode-light .afoot .acts > button:not(.chg) { opacity: .85; }
 body.vscode-light :is(.lane .ico, .work .chev, .task-row .rm) { opacity: .8; }
 body.vscode-light :is(.lane .who, .panel .chev svg, .step.subhost.workers .lane .who) { opacity: 1; }
 body.vscode-light pre.numbered .n { opacity: 1; }
+/* Muted text that the extra dimming took under 4.5:1 on a light sidebar: step facts, the run timer, the model tag. */
+body.vscode-light :is(.step .meta, .work .time, .afoot .info .mtag) { opacity: 1; }
 
 /* MCP servers button and popover (composer footer) */
 .ib.mcp-btn { width: auto; min-width: 26px; padding: 0 4px; display: inline-flex; align-items: center; gap: 2px; }
@@ -1874,6 +1876,9 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .rec { border-top-co
   .rec-ran li .n { max-width: 55%; }
 }
 body:is(.vscode-high-contrast, .vscode-high-contrast-light) :is(.tool-fail, .note.wait .lim, .tests-badge i, .work.paused .time) { opacity: 1; }
+/* More dimmed text that fell under 4.5:1 in high contrast: shortcut keys on buttons, the model tag, the retracted reply
+   (its strike-through still marks it) and the dot separators. */
+body:is(.vscode-high-contrast, .vscode-high-contrast-light) :is(.btn kbd, .afoot .info .mtag, .body.retracted, .term-next i, .tr-facts i) { opacity: 1; }
 body:is(.vscode-high-contrast, .vscode-high-contrast-light) .note.route { background: none; }
 /* While a step waits for approval nothing runs yet: its run controls and clock give way to "Needs approval · Review". */
 .step.term.running.needs > summary .cmdctl, .step.running.needs > summary .meta .el { display: none; }

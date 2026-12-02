@@ -392,6 +392,26 @@ suite('Chat: live regions, focus and labels that follow state', () => {
     state.paused.set('s1', { paused: true, holding: true }); sync(); assert.strictEqual(pause.getAttribute('aria-label'), 'Resume');
   });
 
+  test('Tab from the composer jumps to a waiting prompt only until the prompt has had focus', () => {
+    const d = docFor();
+    const input = d.doc.body.appendChild(new El('textarea')) as El & { value: string }; input.value = 'typing';
+    const card = d.doc.body.appendChild(new El('div'));
+    const allow = card.appendChild(new El('button'));
+    const sb: Record<string, unknown> = { document: d.document, el: elFn(d.document), els: { input, approvals: d.doc.body }, lastComposerKey: Date.now() };
+    vm.runInNewContext(`${cutChat('  function offerPromptFocus(', '  const GRANT_LABEL')}\nout_ = offerPromptFocus;`, sb);
+    (sb.out_ as (d: MiniElement, first: () => MiniElement, hint: string) => void)(card, () => allow, 'Y');
+    const c = card as MiniElement & { _focusFirst?: () => void; _visited?: boolean };
+    assert.ok(c._focusFirst && !c._visited, 'a prompt that appeared while typing is offered, not focused');
+    dispatch(allow, 'focusin');
+    assert.strictEqual(c._visited, true);
+    assert.match(read('media/chat.js'), /if \(e\.key === 'Tab' && !e\.shiftKey && !menuState\) \{ const card = els\.approvals\.firstElementChild; if \(card && card\._focusFirst && !card\._visited\)/);
+  });
+
+  test('the guidance forms close on Esc and give focus back to their button', () => {
+    const chat = read('media/chat.js');
+    assert.strictEqual((chat.match(/form\.onkeydown = \(ev\) => \{ if \(ev\.key === 'Escape'\) \{ ev\.preventDefault\(\); ev\.stopPropagation\(\); form\.remove\(\); b\.focus\(\); \} \};/g) || []).length, 2, 'Continue with guidance and the recovery card\'s Retry with guidance');
+  });
+
   test('a same-session refresh mid-run keeps focus on the live turn\'s control', () => {
     const chat = read('media/chat.js');
     const render = cutChat('  function renderSession() {', '  /** Continue / Discard changes under a turn');
