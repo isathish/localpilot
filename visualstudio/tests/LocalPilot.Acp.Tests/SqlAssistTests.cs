@@ -481,6 +481,6 @@ public class SqlFeaturePromptTests
         Assert.Contains(expected, p);
         Assert.Contains("Metadata (read-only", p);
         Assert.Contains("```sql\nCREATE VIEW v AS SELECT 1\n```", p);
-        Assert.Contains("could not read the object's metadata", SqlPrompts.ObjectAction(action, new SqlObjectName("dbo", "Orders"), "table", null, null, null));
+        Assert.Contains("metadata is not included", SqlPrompts.ObjectAction(action, new SqlObjectName("dbo", "Orders"), "table", null, null, null));
     }
 }

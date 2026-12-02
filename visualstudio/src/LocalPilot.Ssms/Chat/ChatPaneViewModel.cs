@@ -1,8 +1,10 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Text.Json.Nodes;
 using LocalPilot.Acp.Chat;
 using LocalPilot.Acp.FileSystem;
 using LocalPilot.Acp.Hosting;
+using LocalPilot.Acp.Management;
 using LocalPilot.Acp.Protocol;
 using LocalPilot.Acp.Workspace;
 using Microsoft.VisualStudio.Threading;
@@ -182,6 +184,48 @@ public sealed class ChatPaneViewModel : Observable, IDisposable
         await this.ApplyDefaultModeAsync().ConfigureAwait(false);
         await this.host.SendAsync(text, null, display).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// For the SQL commands (Write SQL, Format SQL): sends a prompt like <see cref="SendAsync"/>, so the turn shows in the
+    /// chat, and returns its answer (the assistant text after the prompt), or null if the turn did not end normally.
+    /// </summary>
+    public async Task<string?> AskAsync(string text, string display)
+    {
+        if (this.host.Chat.IsBusy)
+        {
+            this.host.Chat.AddNotice("LocalPilot is still working on the last message. Press Stop (Esc), then try again.");
+            return null;
+        }
+
+        await TaskScheduler.Default;
+        await this.host.StartAsync().ConfigureAwait(false);
+        await this.ApplyDefaultModeAsync().ConfigureAwait(false);
+        var reason = await this.host.SendAsync(text, null, display).ConfigureAwait(false);
+        if (reason != StopReason.EndTurn)
+        {
+            return null;
+        }
+
+        var items = this.host.Chat.Items;
+        int last = items.Select((item, i) => (item, i)).LastOrDefault(x => x.item is UserItem).i;
+        return string.Join("\n\n", items.Skip(last + 1).OfType<AssistantItem>().Select(a => a.Text));
+    }
+
+    /// <summary>The agent's <c>_localpilot/models/list</c> answer and the chat's model, for the SQL schema consent; nulls when not running.</summary>
+    public async Task<(JsonNode? Models, string? CurrentModelId)> GetModelsAsync()
+    {
+        await TaskScheduler.Default;
+        await this.host.StartAsync().ConfigureAwait(false);
+        if (this.host.Status != AgentStatus.Ready || !this.host.Supports(ManageMethods.ModelsList))
+        {
+            return (null, this.host.Chat.CurrentModelId);
+        }
+
+        return (await this.host.CallExtensionAsync(ManageMethods.ModelsList).ConfigureAwait(false), this.host.Chat.CurrentModelId);
+    }
+
+    /// <summary>Adds a note to the conversation (the SQL commands' outcome).</summary>
+    public void AddNotice(string text, bool isError = false) => this.host.Chat.AddNotice(text, isError);
 
     /// <summary>Puts text in the composer (after what is there), for the user to add a question to.</summary>
     public void AppendToDraft(string text)

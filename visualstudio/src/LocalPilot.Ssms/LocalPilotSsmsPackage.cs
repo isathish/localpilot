@@ -20,6 +20,7 @@ namespace LocalPilot.Ssms;
 [ProvideMenuResource("Menus.ctmenu", 1)]
 [ProvideToolWindow(typeof(ChatToolWindow), Style = VsDockStyle.Tabbed, Window = ToolWindowGuids.SolutionExplorer, Orientation = ToolWindowOrientation.Right)]
 [ProvideOptionPage(typeof(SsmsOptions), "LocalPilot", "General", 0, 0, true)]
+[ProvideOptionPage(typeof(Sql.SqlOptions), "LocalPilot", "SQL", 0, 0, true)]
 [Guid(PackageIds.PackageGuidString)]
 public sealed class LocalPilotSsmsPackage : AsyncPackage, IChatHostServices
 {
@@ -97,6 +98,20 @@ public sealed class LocalPilotSsmsPackage : AsyncPackage, IChatHostServices
         commands.AddCommand(new MenuCommand((_, _) => this.ShowChat(), new CommandID(PackageIds.CommandSet, PackageIds.ShowChatTools)));
         commands.AddCommand(this.QueryCommand(PackageIds.ExplainQuery, explain: true));
         commands.AddCommand(this.QueryCommand(PackageIds.AddQueryToChat, explain: false));
+
+        // The "LocalPilot SQL" menu: Write SQL, Optimize, Explain Plan, Explain Error, Format, Database Object.
+        var monitor = await this.GetServiceAsync(typeof(SVsShellMonitorSelection)) as IVsMonitorSelection;
+        if (this.dte is not null)
+        {
+            new Sql.SqlCommands(
+                this,
+                this.dte,
+                () => (Sql.SqlOptions)this.GetDialogPage(typeof(Sql.SqlOptions)),
+                () => this.ViewModel,
+                async () => await this.ShowChatAsync(),
+                monitor,
+                this.Log).Register(commands);
+        }
     }
 
     protected override void Dispose(bool disposing)

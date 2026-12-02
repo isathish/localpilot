@@ -262,7 +262,7 @@ public static class SqlPrompts
         }
         else
         {
-            sb.Append("\nLocalPilot could not read the object's metadata; say what you assume.\n");
+            sb.Append("\nThe object's metadata is not included (schema sharing is off for this model, or LocalPilot could not read it); say what you assume.\n");
         }
 
         if (!string.IsNullOrWhiteSpace(definition))

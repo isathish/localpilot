@@ -10,6 +10,17 @@
   <Include href="KnownImageIds.vsct" />
 
   <Commands package="guidLocalPilotSsmsPackage">
+    <!-- The "LocalPilot SQL" submenu (Sql/SqlCommands.cs): in the query editor's context menu, the code window's, and Tools. -->
+    <Menus>
+      <Menu guid="guidLocalPilotSsmsCmdSet" id="SqlMenu" priority="0x0100" type="Menu">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlMenuGroup" />
+        <Strings>
+          <ButtonText>LocalPilot SQL</ButtonText>
+          <CommandName>LocalPilot SQL</CommandName>
+        </Strings>
+      </Menu>
+    </Menus>
+
     <Groups>
       <Group guid="guidLocalPilotSsmsCmdSet" id="QueryGroup" priority="0x0100">
         <Parent guid="queryWindowContextCommandSet" id="queryWindowContextMenu" />
@@ -19,6 +30,15 @@
       </Group>
       <Group guid="guidLocalPilotSsmsCmdSet" id="ToolsGroup" priority="0x0100">
         <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="SqlMenuGroup" priority="0x0101">
+        <Parent guid="queryWindowContextCommandSet" id="queryWindowContextMenu" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="SqlCommandsGroup" priority="0x0100">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlMenu" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="SqlObjectGroup" priority="0x0200">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlMenu" />
       </Group>
     </Groups>
 
@@ -61,8 +81,73 @@
           <LocCanonicalName>.LocalPilot.AddQueryToChat</LocCanonicalName>
         </Strings>
       </Button>
+      <!-- The "LocalPilot SQL" submenu's commands. -->
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidWriteSql" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlCommandsGroup" />
+        <Icon guid="ImageCatalogGuid" id="Edit" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Write SQL with LocalPilot...</ButtonText>
+          <LocCanonicalName>.LocalPilot.Sql.WriteSql</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidOptimizeQuery" priority="0x0101" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlCommandsGroup" />
+        <Icon guid="ImageCatalogGuid" id="Performance" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Optimize Query</ButtonText>
+          <LocCanonicalName>.LocalPilot.Sql.OptimizeQuery</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidExplainPlan" priority="0x0102" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlCommandsGroup" />
+        <Icon guid="ImageCatalogGuid" id="DatabasePerformane" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Explain Execution Plan</ButtonText>
+          <LocCanonicalName>.LocalPilot.Sql.ExplainPlan</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidExplainError" priority="0x0103" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlCommandsGroup" />
+        <Icon guid="ImageCatalogGuid" id="StatusError" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Explain Error...</ButtonText>
+          <LocCanonicalName>.LocalPilot.Sql.ExplainError</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidFormatSql" priority="0x0104" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlCommandsGroup" />
+        <Icon guid="ImageCatalogGuid" id="FormatDocument" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Format SQL</ButtonText>
+          <LocCanonicalName>.LocalPilot.Sql.FormatSql</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidDatabaseObject" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlObjectGroup" />
+        <Icon guid="ImageCatalogGuid" id="Table" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Database Object...</ButtonText>
+          <LocCanonicalName>.LocalPilot.Sql.DatabaseObject</LocCanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
+
+  <CommandPlacements>
+    <!-- The same submenu in the code window's context menu (other editors, such as a plan's XML) and in Tools. -->
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="SqlMenuGroup" priority="0x0601">
+      <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_CODEWIN" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="SqlMenu" priority="0x0101">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolsGroup" />
+    </CommandPlacement>
+  </CommandPlacements>
 
   <KeyBindings>
     <!-- The same chord as in Visual Studio: Ctrl+\, Ctrl+L opens the chat. -->
@@ -78,6 +163,16 @@
       <IDSymbol name="cmdidExplainQuery" value="0x0101" />
       <IDSymbol name="cmdidAddQueryToChat" value="0x0102" />
       <IDSymbol name="cmdidShowChatTools" value="0x0103" />
+      <IDSymbol name="SqlMenu" value="0x1030" />
+      <IDSymbol name="SqlMenuGroup" value="0x1031" />
+      <IDSymbol name="SqlCommandsGroup" value="0x1032" />
+      <IDSymbol name="SqlObjectGroup" value="0x1033" />
+      <IDSymbol name="cmdidWriteSql" value="0x0110" />
+      <IDSymbol name="cmdidOptimizeQuery" value="0x0111" />
+      <IDSymbol name="cmdidExplainPlan" value="0x0112" />
+      <IDSymbol name="cmdidExplainError" value="0x0113" />
+      <IDSymbol name="cmdidFormatSql" value="0x0114" />
+      <IDSymbol name="cmdidDatabaseObject" value="0x0115" />
     </GuidSymbol>
     <GuidSymbol name="queryWindowContextCommandSet" value="{33F13AC3-80BB-4ECB-85BC-225435603A5E}">
       <IDSymbol name="queryWindowContextMenu" value="0x0050" />

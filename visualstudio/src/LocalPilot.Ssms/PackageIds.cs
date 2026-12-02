@@ -13,4 +13,12 @@ internal static class PackageIds
     public const int ExplainQuery = 0x0101;
     public const int AddQueryToChat = 0x0102;
     public const int ShowChatTools = 0x0103;
+
+    // The "LocalPilot SQL" menu (Sql/SqlCommands.cs).
+    public const int WriteSql = 0x0110;
+    public const int OptimizeQuery = 0x0111;
+    public const int ExplainPlan = 0x0112;
+    public const int ExplainError = 0x0113;
+    public const int FormatSql = 0x0114;
+    public const int DatabaseObject = 0x0115;
 }
