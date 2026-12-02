@@ -82,6 +82,19 @@ The agent also serves a few extension methods (ACP reserves names starting with 
 | `_localpilot/session/rename` | `sessionId`, `cwd`, `title` | `{}` |
 | `_localpilot/session/delete` | `sessionId`, `cwd` | `{}` (a chat that is running a prompt is refused) |
 | `_localpilot/code/plan` | `code`, `current` (the file's text, absent for a new file) | `kind`: `create`, `replace`, `merge` (with `text`, `from`, `to`), `partial` or `same`; the same rules as **Apply** on a code block in VS Code |
+| `_localpilot/session/steer` | `sessionId`, `text`, `images` (base64, optional) | `queued: true` and an `id` when a prompt runs (the loop reads the message at its next step), else `queued: false` |
+| `_localpilot/session/unsteer` | `sessionId`, `id` | `removed`: false when the loop already read it |
+| `_localpilot/session/stopWorker` | `sessionId`, `childId` | `stopped`: one background worker of the running prompt stops, the rest go on |
+| `_localpilot/session/turns` | `sessionId` | `turns`: `n`, `index` (message index), `prompt`, `checkpoint` (files can be restored), `files` |
+| `_localpilot/session/rewind` | `sessionId`, `cwd`, `index`, `type`: `both`, `workspace` (files) or `task` (conversation) | `ok`, `message`, `prompt` (the turn's message); `session/load` then replays the rewound chat |
+| `_localpilot/session/pin` | `sessionId`, `cwd`, `pinned` | `pinned` |
+| `_localpilot/session/export` | `sessionId`, `cwd` | `title`, `markdown` |
+| `_localpilot/session/search` | `cwd`, `query` | `sessions`: `sessionId`, `title`, `updatedAt`, `snippet` (the matching line), `pinned` |
+| `_localpilot/mentions/search` | `cwd`, `query` (what follows `@`) | `items`: `ref`, `label`, `detail`, `kind` (`file`, `folder`, `special` for `codebase`/`workspace`/`git`, `url`) |
+
+`session/set_mode` (and `/mode`) also take `auto` (each message picks its mode with the task router) and the specialists (`architect`, `review`, `test`, `refactor`, `explain`, `terminal`, `project`), which run in their base mode. A prompt's `@codebase`, `@workspace`, `@git` and `@https://…` mentions are read and attached (a URL after a network approval).
+
+**Chat events.** A client that sets `clientCapabilities._meta.localpilot.events: true` in `initialize` also receives `_localpilot/session/event` notifications, `{ sessionId, event: { kind, … } }`: `context` (`contextTokens`, `contextWindow`), `usage` after each turn (`in`, `out`, `cached`, `costUsd`, `durationMs`, `model`, the chat's `totalTokens` and `totalCostUsd`), `worker` (`childId`, `status`, `agent`, `label`, `activity`), `plan_ready` (`title`, `summary`, `file`, `steps`), `steer` (`ids` the loop read), `steer_leftover` (`texts` it never read; send them as the next prompt), `auto_mode`, `compaction`, `memory`, `route`, `retry`, `budget` and `recovery`. Finished tool calls carry `_meta.localpilot` (`exitCode`, `durationMs`, `tests` with `passed`, `failed`, `skipped`, `failures`), and a running command's `tool_call_update` carries its output so far. Clients that do not opt in get none of this.
 
 Settings and management (used by the Visual Studio extension's **LocalPilot Settings** page). Each one runs the CLI's own command, the same code as `localpilot providers`, `secrets`, `mcp` and `/settings`, and the action methods answer `{ ok, message }` with what the command printed. Secret values are write-only: no method returns one.
 
