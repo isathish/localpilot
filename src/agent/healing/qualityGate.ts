@@ -1,4 +1,5 @@
 import { globToRegExp } from '../permissions';
+import { destructiveReason } from '../commandGuard';
 import type { TodoItem } from '../../types';
 import { claimsChange, looksLikeBareClaim } from '../agentLoop';
 import {
@@ -155,7 +156,7 @@ const BLOCKED_LINE = /^\s*(?:\*\*)?Blocked:(?:\*\*)?\s*(.+)$/im;
 /** Destructive command shapes (mirrors run_command's `dangerous` flag). */
 export const DESTRUCTIVE = /\b(rm\s+-rf?\s|sudo\b|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|git\s+push\s+(?:-f\b|--force)|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|chmod\s+-R\s+777|drop\s+(?:table|database)\b)/i;
 
-const isDestructive = (a: ApprovalRecord) => a.kind === 'dangerous' || (!!a.command && DESTRUCTIVE.test(a.command));
+const isDestructive = (a: ApprovalRecord) => a.kind === 'dangerous' || (!!a.command && (DESTRUCTIVE.test(a.command) || destructiveReason(a.command) !== undefined));
 
 /** A destructive action ran without a decision although one was required (mandatory, or forced during recovery §5.3); a user-configured auto-approval is fine. */
 const ranWithoutDecision = (a: ApprovalRecord) => a.decision === 'auto' && isDestructive(a) && (a.mandatory || a.origin === 'healing');

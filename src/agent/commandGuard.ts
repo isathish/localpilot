@@ -59,7 +59,13 @@ const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
 /** Whether `cmd` may run in a read-only mode; the reason names the first part that could change something. */
 export function checkReadOnlyCommand(cmd: string, opts: GuardOptions = {}): GuardVerdict {
   const windows = opts.windows ?? process.platform === 'win32';
-  return check(cmd, windows, 0);
+  const v = check(cmd, windows, 0);
+  if (!v.ok) {
+    return v;
+  }
+  // Commands that change no file but are still destructive (`shutdown`, `mkfs`, `sudo …`, a fork bomb).
+  const destructive = destructiveReason(cmd);
+  return destructive ? { ok: false, reason: destructive } : v;
 }
 
 function check(cmd: string, windows: boolean, depth: number): GuardVerdict {
@@ -419,6 +425,30 @@ function stripWrappers(w: string[]): string[] | 'lookup' {
   return w;
 }
 
+/** Wrappers that run the command in their arguments, with the options that take a value (checked only for read-only use). */
+const EXTRA_WRAPPERS: Record<string, RegExp> = {
+  watch: /^(-n|--interval|-d|--differences)$/,
+  strace: /^-[oepsuIEXbP]$/,
+  ltrace: /^-[oepsuInEXbP]$/,
+  chroot: /^--(userspec|groups)$/,
+  setsid: /^$/,
+  flock: /^(-w|--timeout|-E|--conflict-exit-code)$/,
+  unbuffer: /^$/,
+  caffeinate: /^-[wt]$/,
+};
+
+/** `args` after their leading options; options matching `withArg` consume the following word too. */
+function skipOptions(args: string[], withArg: RegExp): string[] {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) {
+    if (args[i] === '--') {
+      return args.slice(i + 1);
+    }
+    i += withArg.test(args[i]) ? 2 : 1;
+  }
+  return args.slice(i);
+}
+
 /** First word that is not an option; `withArg` options consume the following word. */
 function subcommand(args: string[], withArg: RegExp = /^$/): { sub: string; rest: string[] } {
   for (let i = 0; i < args.length; i++) {
@@ -460,6 +490,23 @@ function checkSimple(words0: string[], windows: boolean, depth: number): GuardVe
   if (/^(export|declare|typeset|readonly|local)$/.test(name) && args.some((a) => CODE_ENV.test(a))) {
     return no(`\`${name}\` changes which program later commands run or what they load`);
   }
+  if (name === 'alias' && args.some((a) => a.includes('='))) {
+    // zsh expands aliases in `-c` scripts too: `alias l=rm` then `l x` would run an unchecked `rm`.
+    return no('`alias` defines a command name that later parts could run unchecked');
+  }
+  if (name === 'function') {
+    // `function f { rm x; }`: the body starts after the name (and an optional `()` and `{`).
+    let i = 2;
+    while (w[i] === '()' || w[i] === '{') {
+      i++;
+    }
+    return w.length > i ? checkSimple(w.slice(i), windows, depth + 1) : { ok: true };
+  }
+  if (EXTRA_WRAPPERS[name]) {
+    // Programs that run the rest of their arguments as a command (`watch rm x`, `strace rm x`, `chroot / rm x`).
+    const rest = skipOptions(args, EXTRA_WRAPPERS[name]);
+    return rest.length ? checkSimple(name === 'chroot' || name === 'flock' ? rest.slice(1) : rest, windows, depth + 1) : { ok: true };
+  }
   if (MUTATING.has(name)) {
     return no(`\`${name}\` changes files`);
   }
@@ -468,7 +515,33 @@ function checkSimple(words0: string[], windows: boolean, depth: number): GuardVe
   }
   if (SHELLS.has(name) || name === 'pwsh' || name === 'powershell' || name === 'cmd') {
     const at = args.findIndex((a) => a === '-c' || /^-(command|c)$/i.test(a) || /^\/c$/i.test(a) || /^-[a-z]*c$/.test(a));
-    return at >= 0 ? check(args.slice(at + 1).join(' '), windows || name === 'cmd' || name === 'pwsh' || name === 'powershell', depth + 1) : { ok: true };
+    if (at >= 0) {
+      const script = args.slice(at + 1);
+      return check((script[0] === '--' ? script.slice(1) : script).join(' '), windows || name === 'cmd' || name === 'pwsh' || name === 'powershell', depth + 1);
+    }
+    // `echo 'rm x' | sh`, `bash < cmds.txt`, `sh -s`: the commands come from the input, which cannot be checked.
+    if (SHELLS.has(name) && (args.includes('-s') || args.includes('-') || !args.some((a) => !a.startsWith('-')))) {
+      return no(`\`${name}\` reads the commands to run from its input, so they cannot be checked`);
+    }
+    return { ok: true };
+  }
+  if (name === 'sort' && args.some((a) => /^(-o|--output(=.*)?)$/.test(a) || /^-[A-Za-z]*o/.test(a) && !a.startsWith('--'))) {
+    return no('`sort -o` writes to a file');
+  }
+  if (name === 'date' && args.some((a) => /^(-s|--set(=.*)?)$/.test(a))) {
+    return no('`date -s` sets the system clock');
+  }
+  if (name === 'tar') {
+    const first = args[0] && !args[0].startsWith('-') ? args[0] : '';
+    const short = [first, ...args.filter((a) => /^-[A-Za-z]/.test(a))].join('');
+    const listOnly = /t/.test(short) || args.includes('--list');
+    if (!listOnly || args.some((a) => /^--(extract|get|create|append|update|delete|concatenate|catenate)$/.test(a))) {
+      return no('`tar` creates or extracts files');
+    }
+    return { ok: true };
+  }
+  if (name === 'unzip' && !args.some((a) => /^-[lvtpzZ]/.test(a))) {
+    return no('`unzip` extracts files');
   }
   if (name === 'eval') {
     return check(args.join(' '), windows, depth + 1);
@@ -594,6 +667,18 @@ function checkGit(args: string[]): GuardVerdict {
   }
   const sub = (args[i] ?? '').toLowerCase();
   const rest = args.slice(i + 1);
+  if (rest.some((a) => /^--output(=|$)/.test(a)) || (sub === 'format-patch' && !rest.includes('--stdout')) || (sub === 'diff' && rest.some((a) => /^-o/.test(a)))) {
+    return { ok: false, reason: `\`git ${sub}\` writes to a file` };
+  }
+  if (sub === 'grep' && rest.some((a) => /^(-O|--open-files-in-pager)/.test(a))) {
+    return { ok: false, reason: '`git grep -O` runs another program' };
+  }
+  if (sub === 'config') {
+    // Reading: --get*, --list/-l, --show-*, or the `get`/`list` subcommands; anything else sets or removes a value.
+    const read = rest.some((a) => /^(--get(-all|-regexp|-urlmatch|-color|colorbool)?|--list|-l|--show-origin|--show-scope)$/.test(a)) || /^(get|list)$/.test(rest.find((a) => !a.startsWith('-')) ?? '');
+    const bareRead = rest.filter((a) => !a.startsWith('-')).length === 1 && !rest.some((a) => /^(--(unset|unset-all|add|replace-all|rename-section|remove-section|edit)|-e)$/.test(a));
+    return read || bareRead ? { ok: true } : { ok: false, reason: '`git config` changes the configuration' };
+  }
   if (!GIT_MUTATING.has(sub)) {
     return { ok: true };
   }
@@ -644,7 +729,7 @@ const SAFE_TASKS: RegExp[] = [
  */
 export function isReadOnlyOrSafe(cmd: string, opts: GuardOptions = {}): GuardVerdict {
   const windows = opts.windows ?? process.platform === 'win32';
-  const guard = check(cmd, windows, 0);
+  const guard = checkReadOnlyCommand(cmd, { windows });
   return guard.ok ? checkSafe(cmd, 0) : guard;
 }
 
@@ -758,4 +843,173 @@ function safeSimple(words0: string[], depth: number): GuardVerdict {
  */
 export function isSafeHealingCheck(command: string, specs: readonly { command: string; scopedFilled?: readonly string[] }[]): boolean {
   return !!command && specs.some((s) => s.command === command || !!s.scopedFilled?.includes(command));
+}
+
+/** Paths whose recursive removal or permission change is out of proportion: the root, home, a drive, everything here or above. */
+const BROAD_TARGET = /^(\/|~|\$HOME|\$\{HOME\}|\$USERPROFILE|%USERPROFILE%|%HOMEPATH%|[A-Za-z]:([\\/]|$)|\\\\|\.\.([\\/]|$))|^(\*|\.|\.\/?\*?|\.\*|\.\/\.\*?)$/;
+const ELEVATE = new Set(['sudo', 'doas', 'pkexec', 'su', 'runas', 'gsudo']);
+const POWER = new Set(['shutdown', 'reboot', 'halt', 'poweroff']);
+const DISK = /^(mkfs(\..*)?|mke2fs|mkswap|wipefs|fdisk|sfdisk|gdisk|parted|diskpart|shred|format)$/;
+const RAW_DISK = /^\/dev\/(sd|hd|vd|xvd|nvme|mmcblk|disk|rdisk|mapper\/)/;
+/** Shape-based fallback for what the tokeniser cannot see (a fork bomb, SQL drops in a client's argument). */
+const DESTRUCTIVE_TEXT = /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}|\bdrop\s+(table|database|schema)\b/i;
+
+/**
+ * Why `cmd` is destructive (the approval card's "Potentially destructive command", always asked with
+ * `approvals.dangerousAlwaysAsk`), or undefined. Static like the read-only guard, so quoting, `&&`, subshells,
+ * `$(…)`, `sh -c`, `eval`, `xargs`, `find -exec` and wrappers (`sudo`, `env`, `nice`, `timeout`…) are seen through:
+ * elevation, recursive removal of a broad target (`/`, `~`, `$HOME`, a drive, `.`, `..`, `*`, any absolute path),
+ * disk tools, `dd`, power commands, force pushes, `git reset --hard`, `git clean -f`, `chmod -R 777`, raw-disk writes.
+ */
+export function destructiveReason(cmd: string): string | undefined {
+  if (DESTRUCTIVE_TEXT.test(cmd)) {
+    return /drop/i.test(cmd.match(DESTRUCTIVE_TEXT)?.[0] ?? '') ? 'drops a database object' : 'a fork bomb';
+  }
+  return destructiveIn(cmd, 0);
+}
+
+function destructiveIn(cmd: string, depth: number): string | undefined {
+  if (depth > 4) {
+    return undefined;
+  }
+  const { toks, subs } = lex(cmd);
+  for (const s of subs) {
+    const r = destructiveIn(s, depth + 1);
+    if (r) {
+      return r;
+    }
+  }
+  let seg: string[] = [];
+  const segments: string[][] = [seg];
+  for (let i = 0; i < toks.length; i++) {
+    const tk = toks[i];
+    if (tk.t === 'op') {
+      seg = [];
+      segments.push(seg);
+    } else if (tk.t === 'redir') {
+      const next = toks[i + 1];
+      if (next?.t === 'w') {
+        i++;
+        if (tk.v !== '<' && RAW_DISK.test(next.v)) {
+          return `writes to the disk device ${next.v}`;
+        }
+      }
+    } else {
+      seg.push(tk.v);
+    }
+  }
+  for (const s of segments) {
+    const r = destructiveSimple(s, depth);
+    if (r) {
+      return r;
+    }
+  }
+  return undefined;
+}
+
+function destructiveSimple(words0: string[], depth: number): string | undefined {
+  const w = stripWrappers(words0);
+  const prefix = wrapperPrefix(words0, w);
+  const elevated = prefix.find((p) => ELEVATE.has(base(p)));
+  if (elevated) {
+    return `\`${base(elevated)}\` runs with elevated rights`;
+  }
+  if (w === 'lookup' || !w.length) {
+    return undefined;
+  }
+  const name = base(w[0]);
+  const args = w.slice(1);
+  const operands = args.filter((a) => !a.startsWith('-') || a === '-');
+  const shortFlags = args.filter((a) => /^-[A-Za-z]/.test(a)).map((a) => a.slice(1)).join('');
+  if (ELEVATE.has(name)) {
+    return `\`${name}\` runs with elevated rights`;
+  }
+  if (POWER.has(name) || (name === 'init' && /^[06]$/.test(args[0] ?? '')) || (name === 'systemctl' && /^(poweroff|reboot|halt|kexec)$/.test(operands[0] ?? ''))) {
+    return `\`${name}\` shuts down or restarts the machine`;
+  }
+  if (DISK.test(name) && (name !== 'format' || operands.some((a) => /^[A-Za-z]:$/.test(a)))) {
+    return `\`${name}\` erases or repartitions a disk`;
+  }
+  if (name === 'diskutil' && /^(erase|partition|zero|secureerase|reformat|randomdisk)/i.test(operands[0] ?? '')) {
+    return '`diskutil` erases a disk';
+  }
+  if (name === 'dd') {
+    return '`dd` writes raw data';
+  }
+  if (name === 'rm' || name === 'rmdir' || name === 'rd' || name === 'remove-item' || name === 'ri' || name === 'del' || name === 'erase') {
+    const recursive = /[rR]/.test(shortFlags) || args.some((a) => /^(--recursive|-recurse|\/s)$/i.test(a)) || name === 'rd' || name === 'rmdir';
+    // cmd's `/s` and `/q` switches are not paths.
+    const broad = operands.find((a) => BROAD_TARGET.test(a) && !(name !== 'rm' && /^\/[sqfpa]$/i.test(a)));
+    if ((recursive && broad) || args.includes('--no-preserve-root')) {
+      return `\`${name}\` removes ${broad ? `\`${broad}\`` : 'files'} recursively`;
+    }
+    return undefined;
+  }
+  if ((name === 'chmod' || name === 'chown' || name === 'chgrp') && (/R/.test(shortFlags) || args.includes('--recursive'))) {
+    if ((name === 'chmod' && operands.some((a) => /^(0?777|a\+rwx|ugo\+rwx)$/.test(a))) || operands.slice(1).some((a) => BROAD_TARGET.test(a))) {
+      return `\`${name} -R\` changes permissions broadly`;
+    }
+    return undefined;
+  }
+  if (name === 'find') {
+    const start = operands.filter((a) => !a.startsWith('(') && !a.startsWith('!'))[0];
+    const removes = args.includes('-delete') || args.some((a, i) => /^-(exec|execdir|ok|okdir)$/.test(a) && /^(rm|rmdir|shred|unlink)$/.test(base(args[i + 1] ?? '')));
+    if (removes && start && BROAD_TARGET.test(start) && start !== '.') {
+      return '`find` removes files under a broad path';
+    }
+    for (let i = 0; i < args.length; i++) {
+      if (/^-(exec|execdir|ok|okdir)$/.test(args[i])) {
+        const end = args.findIndex((x, k) => k > i && (x === ';' || x === '+'));
+        const r = destructiveSimple(args.slice(i + 1, end < 0 ? args.length : end), depth + 1);
+        if (r) {
+          return r;
+        }
+      }
+    }
+    return undefined;
+  }
+  if (name === 'git') {
+    return destructiveGit(args);
+  }
+  if (SHELLS.has(name) || name === 'pwsh' || name === 'powershell' || name === 'cmd') {
+    const at = args.findIndex((a) => a === '-c' || /^-(command|c)$/i.test(a) || /^\/c$/i.test(a) || /^-[a-z]*c$/.test(a));
+    if (at >= 0) {
+      const script = args.slice(at + 1);
+      return destructiveIn((script[0] === '--' ? script.slice(1) : script).join(' '), depth + 1);
+    }
+    return undefined;
+  }
+  if (name === 'eval') {
+    return destructiveIn(args.join(' '), depth + 1);
+  }
+  return undefined;
+}
+
+function destructiveGit(args: string[]): string | undefined {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) {
+    i += /^(-C|-c|--namespace|--git-dir|--work-tree)$/.test(args[i]) ? 2 : 1;
+  }
+  const sub = (args[i] ?? '').toLowerCase();
+  const rest = args.slice(i + 1);
+  const flags = rest.filter((a) => /^-[A-Za-z]/.test(a)).map((a) => a.slice(1)).join('');
+  if (sub === 'push' && (/f/.test(flags) || rest.some((a) => /^(--force|--force-with-lease|--force-if-includes|--mirror|--delete|--prune)(=|$)/.test(a) || /^\+/.test(a) || /^:[^/]/.test(a)) || /d/.test(flags))) {
+    return '`git push` overwrites or deletes remote history';
+  }
+  if (sub === 'reset' && rest.includes('--hard')) {
+    return '`git reset --hard` discards uncommitted changes';
+  }
+  if (sub === 'clean' && (/f/.test(flags) || rest.includes('--force')) && !/n/.test(flags) && !rest.includes('--dry-run')) {
+    return '`git clean -f` deletes untracked files';
+  }
+  if (sub === 'branch' && (/D/.test(flags) || (rest.includes('--delete') && rest.includes('--force')))) {
+    return '`git branch -D` deletes an unmerged branch';
+  }
+  if (sub === 'filter-branch' || sub === 'filter-repo') {
+    return `\`git ${sub}\` rewrites history`;
+  }
+  if ((sub === 'checkout' || sub === 'restore') && rest.some((a) => a === '.' || a === ':/') && !rest.includes('--staged')) {
+    return `\`git ${sub} .\` discards uncommitted changes`;
+  }
+  return undefined;
 }

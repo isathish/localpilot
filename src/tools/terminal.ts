@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { getConfig } from '../config';
-import { checkReadOnlyCommand, isReadOnlyOrSafe } from '../agent/commandGuard';
+import { checkReadOnlyCommand, destructiveReason, isReadOnlyOrSafe } from '../agent/commandGuard';
 import { summarizeTests, type TestSummary } from '../agent/healing/parsers/testSummary';
 import { profileInvocation } from '../terminal/profiles';
 import { agentTerminalProfile } from '../terminal/profileSetting';
@@ -78,7 +78,8 @@ export const runCommandTool: Tool = {
     }
     // Synthetic self-healing check: set by the engine only, never derived from the model's arguments.
     const healing = ctx.healingExec?.origin === 'healing' ? ctx.healingExec : undefined;
-    const dangerous = DANGEROUS.test(command);
+    // The regex catches the classic shapes; the tokenised check sees through quoting, `&&`, subshells, `sh -c` and wrappers.
+    const dangerous = DANGEROUS.test(command) || destructiveReason(command) !== undefined;
     const confirm = args.requires_approval === true || args.requires_approval === 'true';
     const ok = await ctx.requestApproval(
       dangerous ? 'Potentially destructive command' : 'Run command',
