@@ -1,8 +1,10 @@
 import * as assert from 'assert';
 import * as http from 'http';
+import * as os from 'os';
+import * as path from 'path';
 import { AddressInfo } from 'net';
 import * as vscode from 'vscode';
-import { browserInspectTool, browserScreenshotTool, captureUrl, findHeadlessBrowser, normalizeUrl, openBrowserTool } from '../tools/browser';
+import { browserInspectTool, browserScreenshotTool, captureUrl, findHeadlessBrowser, normalizeUrl, openBrowserTool, toolUrl } from '../tools/browser';
 import { formatReport, hasWebSocket, InspectReport } from '../tools/cdp';
 import { ToolContext } from '../types';
 
@@ -45,12 +47,32 @@ suite('LocalPilot browser view & web-page screenshots', () => {
   });
 
   test('normalizeUrl accepts bare hosts, localhost:port and rejects odd schemes', () => {
+    // A Windows drive or UNC path is a file, not a URL with the scheme "c:" (it threw "Unsupported URL scheme c:").
+    for (const p of ['C:\\work\\site\\index.html', 'c:/work/site/index.html', '\\\\server\\share\\page.html']) {
+      assert.strictEqual(new URL(normalizeUrl(p)).protocol, 'file:', p);
+    }
     assert.strictEqual(normalizeUrl('localhost:3000'), 'http://localhost:3000/');
     assert.strictEqual(normalizeUrl('127.0.0.1:8080/app'), 'http://127.0.0.1:8080/app');
     assert.strictEqual(normalizeUrl('example.com/docs'), 'https://example.com/docs');
     assert.strictEqual(normalizeUrl('https://a.b/c?d=1'), 'https://a.b/c?d=1');
     assert.throws(() => normalizeUrl(''), /required/);
     assert.throws(() => normalizeUrl('javascript:alert(1)'), /Unsupported/);
+  });
+
+  test('the browser tools only open local files inside the workspace, and open_browser only pages, images and PDFs', async () => {
+    const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
+    const c: ToolContext = { ...ctx, workspaceRoot: root };
+    const local = toolUrl('docs/index.html', c);
+    assert.ok(local.startsWith('file:') && local.endsWith('/docs/index.html') && vscode.Uri.parse(local).fsPath.toLowerCase().startsWith(root.toLowerCase()), `a bare path resolves in the workspace: ${local}`);
+    assert.throws(() => toolUrl(`file://${path.join(os.homedir(), '.ssh', 'id_rsa')}`, c), /outside the workspace/);
+    assert.throws(() => toolUrl('/etc/passwd', c), /outside the workspace/);
+    assert.throws(() => toolUrl('../../etc/passwd', c), /outside the workspace/);
+    assert.throws(() => toolUrl('tools/run.command', c, true), /not a page, image or PDF/);
+    assert.strictEqual(toolUrl('http://localhost:3000', c), 'http://localhost:3000/');
+    const shot = await browserScreenshotTool.execute({ url: '/etc/passwd' }, c);
+    assert.ok(shot.isError && /outside the workspace/.test(shot.content), shot.content);
+    const opened = await openBrowserTool.execute({ url: `file://${path.join(os.homedir(), 'Downloads', 'x.app')}`, external: true }, c);
+    assert.ok(opened.isError, opened.content);
   });
 
   test('browser tools are registered in every mode and commands exist', async () => {

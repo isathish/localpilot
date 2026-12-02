@@ -92,11 +92,13 @@ An installed Ollama that is not running is started by the CLI when a run or `loc
 | `localpilot models` | Lists models from every reachable provider. Cloud models are marked `cloud` |
 | `localpilot doctor` | Checks providers (reachability and key state), settings and tools. `--json` prints the same as JSON; `doctor log` prints the log file's path and opens it. Warns when this CLI is older than the newest LocalPilot extension installed in VS Code, Cursor or VSCodium |
 | `localpilot config [kind] [--json]` | Lists what is in force, with source path and on/off state: `rules`, `skills`, `agents`, `commands`, `hooks`, `mcp`, `tools` (with the approval each needs) or `plugins`. Without a kind, all of them |
+| `localpilot plugin search\|install\|remove\|enable\|disable\|list\|new\|validate` | Plugins in the Claude Code format from plugin marketplaces; `--project` works on this folder's plugins. See [Plugins](claude-code-compatibility.md#plugins) |
 | `localpilot providers` | Lists providers under **Local** and **Cloud** with reachability, model count and where each key comes from. Never prints a key |
 | `localpilot providers presets` | Lists what `providers add` accepts: local servers, cloud APIs and gateways |
 | `localpilot providers add <preset\|url>` | Adds a provider: a preset (`openai`, `anthropic`, `gemini`, `openrouter`, `groq`, `omniroute`…) or any OpenAI-compatible URL; a close name such as `hf` picks the matching preset and says which. Options: `--key <key>`, `--key-env VAR` (copies the variable's value into the secret store once), `--url <url>`, `--region <aws-region>` (Amazon Bedrock), `--id <id>`, `--name <name>`, `--type ollama\|openai\|anthropic`, `--cloud` / `--no-cloud`. Checks the connection and lists the models |
 | `localpilot providers key <id> [key]` | Sets a provider's API key: as an argument, typed at a hidden prompt, or piped in (`pass openai \| localpilot providers key openai`). `--key-env VAR` copies it from a variable instead (the variable is not read again); `--remove-key` deletes it. Keys go to the encrypted [secret store](#secrets) |
 | `localpilot providers test [id]` | Checks one provider, or all, and lists their models |
+| `localpilot providers enable <id>` / `disable <id>` | Turns a provider on or off for the CLI (and the editors that run it); your organization's providers cannot be disabled |
 | `localpilot providers remove <id>` | Removes a provider added from the CLI, with its stored key. A provider from VS Code settings is disabled for the CLI only |
 | `localpilot mcp [list] [--json]` | Lists the MCP servers in force: transport, command or URL, on/off state, where each comes from (your organization's policy, the setting, a file or a plugin) and any definition it overrides. Without arguments in a terminal, a numbered menu to add, remove, enable, disable or sign in |
 | `localpilot mcp add <name> [--env K=V]… -- <command> [args…]` | Adds a local (stdio) server to `~/.localpilot/mcp.json`, or to `./.mcp.json` with `--scope project`. Everything after `--` is the server's command line. `--force` replaces a server of the same name |
@@ -204,6 +206,7 @@ In the chat, `/scan` runs the same scan and fixes what is safe to fix: it upgrad
 | Option | Meaning |
 |---|---|
 | `--agent`, `--ask`, `--plan`, `--multitask`, `--debug` | Mode (default `agent`) |
+| `--auto` | Each message picks its mode (Ask, Plan, Agent, Debug, a specialist…) from what it asks |
 | `-i`, `--isolate` | Work in an isolated git worktree. Your checkout is untouched while the agent works. A one-shot run applies the result back as uncommitted changes when it ends. Continuing the session later (`-c`, `-r`, `/resume`) works in your checkout again |
 | `--no-apply` | With `--isolate`: leave the result in the worktree and print its path |
 | `-c`, `--continue` | Continue the most recent session in this folder. With a task, it runs in that session; without one, the REPL opens in it. When that session has an interrupted or unfinished recovery, its state is printed first |
@@ -295,13 +298,16 @@ Run `localpilot` with no task to start a session. These commands are available:
 | `/isolate`, `/apply`, `/discard` | Move to a git worktree; bring its changes into your checkout; throw them away |
 | `/commands`, `/permissions`, `/hooks` | Custom commands, permission rules, hooks (see [Claude Code compatibility]({{ '/docs/claude-code-compatibility/' | relative_url }})) |
 | `/clear` | Clear the conversation |
+| `/sync [status\|now\|pause\|resume]` | Sync with your other devices (set it up with `localpilot sync setup`) |
+| `/prompts [words]` | Saved prompts, with a search |
+| `/newrule` | Write a project rule |
 | `/history` | List the saved sessions in this folder; `/history search <words>` searches every conversation |
 | `/trash` | Conversations in Trash; `/trash restore <id>` brings one back |
 | `/branch` | This chat's branches; `/branch switch <n>`, `/branch from <messageId>` (continue from a message on a new branch) |
 | `/resume [N\|id]` | Switch to a saved session (without an argument, pick from the list) |
 | `/fork [name]` | Copy this session and continue in the copy; the original stays as it was. History shows "forked from …" |
 | `/doctor` | Run the checks from `localpilot doctor` |
-| `/recovery [status\|history\|resume\|rollback]` | This session's self-healing state: the current phase, attempt N/M and failures (`status`, the default), past attempts with root causes (`history`), continue an interrupted or unfinished recovery (`resume`), or undo the fix attempts (`rollback`) |
+| `/recovery [status\|history\|resume [guidance]\|rollback [attempt]\|dismiss]` | This session's self-healing state: the current phase, attempt N/M and failures (`status`, the default), past attempts with root causes (`history`), continue an interrupted or unfinished recovery with optional guidance (`resume`), undo the fix attempts or one of them (`rollback`), or set the recovery aside (`dismiss`) |
 | `/compact` (`/smol`) | Summarise older messages to free context, as in the chat |
 | `/context`, `/memory` | Context use; the instruction files in force and the saved memory notes (the same text as in the chat) |
 | `/cost` (`/usage`) | Tokens and cost of this session: the total with cache reads and writes, the cost (a lower bound with the number of unpriced cloud requests when some had no price) and whether it is reported by the provider or estimated from list prices, a breakdown per model, subagents, side requests (compaction, reviews, memory), the team total of worker chats, the provider's quota left, and API time against the turns' wall time. The same report as `/cost` in the chat |
@@ -312,7 +318,10 @@ Run `localpilot` with no task to start a session. These commands are available:
 | `/settings [filter]` | The effective settings (keys masked); `/settings set <key> <value>` and `/settings unset <key>` write `~/.localpilot/config.json` |
 | `/help`, `/exit` (`/quit`, `/q`) | Help, leave |
 | `/<custom-command> …` | Run a custom slash command or Cline workflow (also when named mid-message: `fix it, then /review`) |
+| `/skill <name> <task>`, `/agent <name> <task>` | Run a task with a skill preloaded, or hand it to a subagent (also as `-p "/skill …"`) |
 | `/<skill-name> <task>` | Run a task with that skill, like `/skill <name> <task>` |
+| `/mcp:<server>:<prompt> args…` | Run an MCP server's prompt (arguments by position or `key=value`) |
+| `/queue`, `/queue rm N` | List the queued messages, or cancel one (see Run control below) |
 | `/deep-planning <task>` | Plan in Plan mode for one turn; the plan is saved as `implementation_plan.md` |
 
 A dim status line above each prompt shows the model, mode, context use, git branch with uncommitted lines (`main +3 −1`), auto-approve and the session's cost: `ollama/qwen3:8b · agent · ctx 34% · main +3 −1 · auto:off` (with a cloud model, `… · $0.02`; `≥ $0.02 · 2 unpriced` when some requests were to a cloud model without a known price, `~$0.02` when some counts were estimated). **Tab** completes `/commands` (built-ins, custom commands, skills, MCP prompts) and `@paths` in the workspace (fuzzy, like the chat's @ menu); an `@path` in a message attaches that file, or sends that image. **Shift+Tab** switches to the next mode. On exit the CLI prints the session id, message count, tokens, cost and the command to resume it.

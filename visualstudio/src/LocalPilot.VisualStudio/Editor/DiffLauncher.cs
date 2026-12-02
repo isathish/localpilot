@@ -20,22 +20,45 @@ internal static class DiffLauncher
         File.WriteAllText(before, change.Before ?? string.Empty);
         string leftTitle = change.IsNew ? $"{name} (new file)" : $"{name} (before LocalPilot)";
         string rightTitle = $"{name} (now)";
+        OpenTool(before, change.Path, leftTitle, rightTitle);
+    }
+
+    private static void OpenTool(string left, string right, string leftTitle, string rightTitle)
+    {
         string? ide = IdeDirectory();
         string? diffMerge = ide is null ? null : Path.Combine(ide, "CommonExtensions", "Microsoft", "TeamFoundation", "Team Explorer", "vsDiffMerge.exe");
         if (diffMerge is not null && File.Exists(diffMerge))
         {
-            Start(diffMerge, "/t", before, change.Path, leftTitle, rightTitle);
+            Start(diffMerge, "/t", left, right, leftTitle, rightTitle);
             return;
         }
 
         string? devenv = ide is null ? null : Path.Combine(ide, "devenv.exe");
         if (devenv is not null && File.Exists(devenv))
         {
-            Start(devenv, "/diff", before, change.Path, leftTitle, rightTitle);
+            Start(devenv, "/diff", left, right, leftTitle, rightTitle);
             return;
         }
 
         throw new FileNotFoundException("Visual Studio's diff tool (vsDiffMerge.exe) was not found.");
+    }
+
+    /// <summary>
+    /// Shows a proposed change before it is written: the file's current text against the text Apply would write, in
+    /// Visual Studio's diff viewer (both sides are temp files, so nothing changes until the user confirms).
+    /// </summary>
+    public static void OpenProposed(string path, string current, string proposed)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "LocalPilot", "diff", Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        string name = Path.GetFileName(path);
+        string stem = Path.GetFileNameWithoutExtension(name);
+        string ext = Path.GetExtension(name);
+        string left = Path.Combine(dir, $"{stem}.current{ext}");
+        string right = Path.Combine(dir, $"{stem}.proposed{ext}");
+        File.WriteAllText(left, current);
+        File.WriteAllText(right, proposed);
+        OpenTool(left, right, $"{name} (now)", $"{name} (after Apply)");
     }
 
     /// <summary>Common7\IDE of the running Visual Studio.</summary>

@@ -111,6 +111,82 @@ public sealed class AgentHost : IAsyncDisposable
         this.Chat.Reset(state);
     }
 
+    /// <summary>Whether the running agent serves an extension method (false for an older CLI).</summary>
+    public bool Supports(string method) => this.client?.Agent?.Supports(method) == true;
+
+    /// <summary>Calls a <c>_localpilot/…</c> method of the running agent.</summary>
+    public async Task<JsonNode?> CallExtensionAsync(string method, JsonObject? parameters = null, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        return await c.CallExtensionAsync(method, parameters, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The agent's plan for applying a code block; a whole-file replace when the agent has no planner.</summary>
+    public async Task<CodePlan> PlanCodeAsync(string? current, string code, CancellationToken cancellationToken = default)
+    {
+        if (this.client is { } c && this.Supports(AcpMethods.CodePlan))
+        {
+            return await c.PlanCodeAsync(current, code, cancellationToken).ConfigureAwait(false);
+        }
+
+        return CodePlan.Fallback(current, code);
+    }
+
+    /// <summary>The folder's saved chats, from the agent's own store (<c>_localpilot/session/list</c>).</summary>
+    public async Task<IReadOnlyList<SavedChat>> ListChatsAsync(CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        return await c.ListSessionsAsync(this.WorkingDirectory!, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task RenameChatAsync(string sessionId, string title, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        await c.RenameSessionAsync(sessionId, this.WorkingDirectory!, title, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Deletes a saved chat; deleting the open one starts a new chat.</summary>
+    public async Task DeleteChatAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        bool current = sessionId == this.Chat.SessionId;
+        if (current && this.Chat.IsBusy)
+        {
+            // The agent refuses to delete a chat that still runs a prompt: wait for the cancel to land.
+            await this.StopTurnAndWaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        }
+
+        await c.DeleteSessionAsync(sessionId, this.WorkingDirectory!, cancellationToken).ConfigureAwait(false);
+        if (current)
+        {
+            await this.NewChatAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Opens a saved chat (<c>session/load</c>): the rows are cleared, the agent replays the conversation into
+    /// <see cref="Chat"/>, then its modes and models apply. Needs an agent that advertises <c>loadSession</c>.
+    /// </summary>
+    public async Task LoadChatAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        await this.StartAsync(cancellationToken).ConfigureAwait(false);
+        var c = this.client ?? throw new InvalidOperationException("LocalPilot is not running.");
+        if (c.Agent is { LoadSession: false })
+        {
+            throw new InvalidOperationException("This LocalPilot version cannot reopen saved chats.");
+        }
+
+        if (this.Chat.IsBusy)
+        {
+            await this.StopTurnAsync().ConfigureAwait(false);
+        }
+
+        this.Files.Clear();
+        this.Chat.Reset(new SessionState(sessionId, Array.Empty<SessionMode>(), null, Array.Empty<ModelChoice>(), null));
+        var state = await c.LoadSessionAsync(sessionId, this.WorkingDirectory!, cancellationToken).ConfigureAwait(false);
+        this.Chat.SetState(state);
+    }
+
     /// <summary>
     /// Sends a prompt (text plus context blocks such as a selection or a file) and waits for the end of the turn. The
     /// turn's rows stream into <see cref="Chat"/>. Errors end the turn with an error row instead of throwing.
@@ -122,7 +198,7 @@ public sealed class AgentHost : IAsyncDisposable
         string? sid = this.Chat.SessionId;
         if (c is null || sid is null)
         {
-            this.Chat.AddNotice($"LocalPilot is not running. {this.StatusDetail}", isError: true);
+            this.Chat.AddNotice($"LocalPilot is not running. {this.StatusDetail}".Trim(), isError: true, canRetry: true);
             return null;
         }
 
@@ -137,25 +213,32 @@ public sealed class AgentHost : IAsyncDisposable
             blocks.AddRange(context);
         }
 
-        this.Chat.BeginTurn(display ?? text);
+        // The turn's own number: a chat reset (new chat, restart, open) while it runs makes its late end a no-op.
+        int turn = this.Chat.BeginTurn(display ?? text).Turn;
         try
         {
             var reason = await c.PromptAsync(sid, blocks, cancellationToken).ConfigureAwait(false);
-            this.Chat.EndTurn(reason);
+            this.Chat.EndTurn(reason, turn);
             return reason;
         }
         catch (JsonRpcException e)
         {
-            this.Chat.FailTurn(e.Message);
+            this.Chat.FailTurn(e.Message, turn);
         }
         catch (OperationCanceledException)
         {
-            this.Chat.EndTurn(StopReason.Cancelled);
+            this.Chat.EndTurn(StopReason.Cancelled, turn);
             return StopReason.Cancelled;
         }
         catch (IOException e)
         {
-            this.Chat.FailTurn($"{e.Message} {this.process?.StderrTail}".Trim());
+            this.Chat.FailTurn($"{e.Message} {this.process?.StderrTail}".Trim(), turn);
+        }
+        catch (Exception e)
+        {
+            // Anything else (the connection was disposed mid-write by a restart…) must still end the turn, or the
+            // composer would stay on Stop for good.
+            this.Chat.FailTurn(e.Message, turn);
         }
 
         return null;
@@ -167,7 +250,25 @@ public sealed class AgentHost : IAsyncDisposable
         this.Chat.CancelPendingPermissions();
         if (this.client is { IsConnected: true } c && this.Chat.SessionId is { } sid)
         {
-            await c.CancelAsync(sid).ConfigureAwait(false);
+            try
+            {
+                await c.CancelAsync(sid).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException)
+            {
+                // The agent went away while stopping: the disconnect ends the turn.
+            }
+        }
+    }
+
+    /// <summary>Stop, then wait (up to <paramref name="timeout"/>) for the agent to end the turn.</summary>
+    public async Task StopTurnAndWaitAsync(TimeSpan timeout)
+    {
+        await this.StopTurnAsync().ConfigureAwait(false);
+        var until = DateTime.UtcNow + timeout;
+        while (this.Chat.IsBusy && DateTime.UtcNow < until)
+        {
+            await Task.Delay(50).ConfigureAwait(false);
         }
     }
 
@@ -234,12 +335,23 @@ public sealed class AgentHost : IAsyncDisposable
             this.Chat.Reset(state);
             this.SetStatus(AgentStatus.Ready, $"{info.Title} {info.Version}".Trim());
         }
-        catch (Exception e) when (e is JsonRpcException or IOException or OperationCanceledException or InvalidOperationException)
+        catch (Exception e)
         {
-            // Give the process a moment to flush its last stderr lines before reporting them.
+            // Any failure here (not only protocol errors: a malformed answer too) must leave the Error state with the
+            // reason, never "Starting" for good. Give the process a moment to flush its last stderr lines first.
             await Task.Delay(300, CancellationToken.None).ConfigureAwait(false);
-            string why = e is OperationCanceledException ? "LocalPilot did not answer within 60 seconds." : e.Message;
-            this.SetStatus(AgentStatus.Error, WithTail(why, p.StderrTail));
+            string why = e is OperationCanceledException
+                ? (cancellationToken.IsCancellationRequested ? "Starting LocalPilot was cancelled." : "LocalPilot did not answer within 60 seconds.")
+                : e.Message;
+            string tail = p.StderrTail;
+
+            // The half-started agent is of no use: stop it (a later start launches a fresh one).
+            this.generation++;
+            this.client = null;
+            this.process = null;
+            await c.DisposeAsync().ConfigureAwait(false);
+            await p.DisposeAsync().ConfigureAwait(false);
+            this.SetStatus(AgentStatus.Error, WithTail(why, tail));
         }
     }
 

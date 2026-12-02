@@ -19,6 +19,24 @@ permalink: /docs/troubleshooting/
 - **"key missing"**: the key is not in the secret store, for example after moving to a new machine. Paste it again, run *LocalPilot: Set Provider API Key…*, or `localpilot providers key <id>`. `localpilot secrets list` shows what is stored.
 - **HTTP 401 / "invalid x-api-key"**: the key is wrong or revoked. Paste a new one.
 - **Azure OpenAI**: replace `YOUR-RESOURCE` in the Base URL with your resource name.
+- **Azure OpenAI shows no models**: LocalPilot lists the resource's deployments, not the base models it could deploy. Make sure at least one deployment has finished provisioning in Azure AI Foundry, then **Test connection**. If the resource still lists none, type the deployment names in the card's **Deployments** field. See [Azure OpenAI and Claude on Azure]({{ '/docs/models/' | relative_url }}#azure-openai-and-claude-on-azure).
+
+## "… is not a registered configuration" after an update
+
+VS Code can update LocalPilot without reloading the window. Until the window reloads, VS Code does not know the new version's settings (such as **Appearance**), so saving one fails with *"… is not a registered configuration"*. Run **Developer: Reload Window**. Settings now notices this and says once that the window needs a reload, with a **Reload window** button.
+
+## "The provider rejected the request" or "the model server is unavailable"
+
+A failed model request shows one card: what happened, the next step, **Retry**, and the fix that fits. The provider's own error is under **Details**. Two cases look alike but need different fixes:
+
+- **"The model server is unavailable"**: nothing answered. A local server is stopped, or the URL or network is wrong. Start the server (the card offers **Start Ollama** for Ollama), check the provider's URL in **Settings → Providers**, then **Retry**.
+- **"The provider rejected the request"**: the server answered but refused this request, for example a model or deployment name it does not know, or an API the model does not support. Starting anything will not help. Use **Pick another model**, or check the provider's endpoint, API type and model or deployment name in **Settings → Providers**, then **Retry**.
+
+A rejected key (**Set API key**) and an exhausted quota have their own wording; see [rate limiting and keys](#rate-limiting-rejected-the-api-key-or-out-of-credits).
+
+## "Model not installed"
+
+*"The model … is not installed on its server"* means the server is running but does not have that model, for example after `ollama rm`, or when a default model was set on another machine. Install it from **Settings → Models → Model gallery** (or `ollama pull <model>`), or pick another model in the chat's picker.
 
 ## The secret store is locked
 
@@ -31,9 +49,13 @@ API keys, MCP sign-in tokens and sync credentials are kept in `~/.localpilot/sec
 - **`LOCALPILOT_KEYCHAIN=none`** turns the keychain off on purpose; the store then needs `LOCALPILOT_SECRETS_PASSPHRASE`.
 - **`~/.localpilot/keys.json` is still there**: it is moved into the store and deleted the first time the store opens. When it stays, it is not valid JSON (fix or delete it) or the store is locked; the CLI keeps reading it until the store can open.
 
+## macOS asks for your keychain password
+
+LocalPilot's own use of headless Chrome should never show a prompt to "create a new keychain" or a "Keychain Not Found" dialog: the browser tools and Markdown → PDF export start it with a throwaway profile and keep it off the keychain. When you develop LocalPilot, the test instances of VS Code use a mock keychain, and the tests never touch `~/.localpilot`. If you still see such a prompt, update LocalPilot (releases before 1.11.1 could cause it) or pull the latest source. The secret store's own entry (`LocalPilot` / `secret-store-key`) is described under [The secret store is locked](#the-secret-store-is-locked).
+
 ## "rate limiting", "rejected the API key" or "out of credits"
 
-- **Rate limiting (HTTP 429).** LocalPilot waits as long as the provider asks in its `retry-after` header (5 s, then 10 s, when it does not say; at most 60 s) and retries twice. If it keeps happening, your plan's requests-per-minute limit is lower than the agent's pace. Pick a smaller *max concurrent tools / subagents* under **Agent & approvals**, or use a local model for subagents.
+- **Rate limiting (HTTP 429).** LocalPilot waits as long as the provider asks in its `retry-after` header (5 s, then 10 s, 15 s… when it does not say; at most 60 s) and retries up to `localpilot.agent.modelRetries` times (default 3). If it keeps happening, your plan's requests-per-minute limit is lower than the agent's pace. Pick a smaller *max concurrent tools / subagents* under **Agent & approvals**, or use a local model for subagents.
 - **"The provider rejected the API key"** (401/403). The key is wrong, revoked, or lacks access to that model. Set a new one in the provider card, or with `localpilot providers key <id>`. It is not retried.
 - **"Out of credits or quota"**: OpenAI's `insufficient_quota` or Anthropic's "credit balance is too low". Waiting does not help, so it is not retried. Add credits with the provider or pick another model.
 
@@ -117,7 +139,7 @@ The model is loading into memory.
 
 While nothing has arrived, the status line counts the seconds, for example *Waiting for qwen2.5-coder · 45s (loading the model or a long prompt)…*. After 3 minutes with no output, the request is cancelled and retried. The limit grows when requests are queued, and is longer for colibri.
 
-## "Retrying (1/2)" notes, or "the model stopped responding"
+## "Retrying (1/3)" notes, or "the model stopped responding"
 
 LocalPilot retries a model request itself when:
 
@@ -126,11 +148,11 @@ LocalPilot retries a model request itself when:
 - the stream goes silent for 90 seconds,
 - the model returns an empty completion.
 
-It retries twice, with a short back-off, before showing an error. Each retry adds a *Retrying (n/2): reason* note to the transcript. If the server says the prompt is too long, LocalPilot compacts the conversation once and sends it again. When an error does surface, a **Retry** button replays your last message.
+It retries up to 3 times (`localpilot.agent.modelRetries`, 0–8), with a back-off from 0.8 s doubling up to 20 s, before showing an error. Each retry adds a *Retrying (n/3)* note to the transcript. If the server says the prompt is too long, LocalPilot compacts the conversation once and sends it again. When an error does surface, a **Retry** button replays your last message.
 
 Repeated stalls usually mean the model is too large for the machine (watch memory) or the server is stuck. Restart the server.
 
-Two loop guards also apply. A tool called with the exact same arguments more than three times in one turn is refused. After 40 model steps in one turn, the agent stops and asks you to say *continue*.
+Two loop guards also apply. A tool called with the exact same arguments more than three times in one turn is refused. After `localpilot.maxIterations` model steps in one turn (default 40), the agent stops and asks you to say *continue*.
 
 ## Parallel agents are slow
 
@@ -152,6 +174,14 @@ Install one of `gnome-screenshot`, `spectacle`, `scrot`, or `grim` + `slurp` (Wa
 2. Make sure a FIM-capable model is installed. Routing picks the smallest one automatically. If there is none, install `qwen2.5-coder:1.5b` or `starcoder2:3b` from the catalog, or pin one in `localpilot.inlineCompletion.model`. colibri models cannot do fill-in-the-middle.
 3. Check that no other completion provider (for example Copilot) takes precedence.
 
+## Visual Studio
+
+- **The LocalPilot chat does not open.** It docks next to Solution Explorer when Visual Studio starts, unless you closed it (it then stays closed until the next start) or turned off **Show the chat when Visual Studio starts** in **Tools > Options > LocalPilot**. Open it with **View > LocalPilot Chat**, the Standard toolbar, **Extensions > LocalPilot Chat** or <kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd>. If it is not in those menus, check **Extensions > Manage Extensions > Installed**: the extension needs Visual Studio 2022 version 17.14 or later, or Visual Studio 2026.
+- **The shortcut does nothing or opens something else.** Visual Studio uses <kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd>, not VS Code's <kbd>Ctrl+Alt+L</kbd> (that is Solution Explorer in Visual Studio). If another extension took the chord, assign a different one to `LocalPilot Chat` in **Tools > Options > Environment > Keyboard**.
+- **A bar under the status strip.** That is the setup bar, and it names the problem with its fix: **Download Node.js** (Node.js 18.17 or newer is missing), **Help**, **Start Ollama**, **Open settings** or **Retry** (the model server does not answer, or there are no models), **Restart LocalPilot** (the agent stopped). The agent's log is in **Output > LocalPilot**.
+
+More in [Visual Studio → Troubleshooting]({{ '/docs/visual-studio/' | relative_url }}#troubleshooting).
+
 ## Where are the logs?
 
 - **LocalPilot: Show Logs** opens the output channel with provider errors, MCP server output and tool failures.
@@ -159,4 +189,4 @@ Install one of `gnome-screenshot`, `spectacle`, `scrot`, or `grim` + `slurp` (Wa
 
 ## Reset everything
 
-Chats live in the workspace storage folder. Run *Developer: Open Extension Logs Folder*, then go to the sibling folder `workspaceStorage/<id>/localpilot.localpilot-agent/sessions`. Deleting that folder clears all chats for the workspace.
+Chats live in the workspace storage folder. Run *Developer: Open Extension Logs Folder*, then go to the sibling folder `workspaceStorage/<id>/localpilot.localpilot-agent/sessions`. Deleting that folder clears the workspace's chat files. Conversations are also recorded in the shared conversation store (`~/.localpilot/continuity`), so remove them there too with the navigator's Trash or `localpilot history trash` / `purge`.

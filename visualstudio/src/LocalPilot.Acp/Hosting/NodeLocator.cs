@@ -39,7 +39,7 @@ public static partial class NodeLocator
             list.Add(Directory.Exists(c) ? System.IO.Path.Combine(c, exe) : c);
         }
 
-        foreach (string dir in (pathVariable ?? string.Empty).Split(windows ? ';' : ':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (string dir in (pathVariable ?? string.Empty).Split(windows ? ';' : ':').Select(d => d.Trim()).Where(d => d.Length > 0))
         {
             // VS Code's install folder can be on PATH (its `bin` has the `code` launcher, not a node runtime).
             if (dir.Contains("Microsoft VS Code", StringComparison.OrdinalIgnoreCase))
@@ -86,7 +86,7 @@ public static partial class NodeLocator
     /// <summary>The first candidate that runs and is new enough; otherwise a message saying what to install.</summary>
     public static (NodeInstall? Node, NodeProblem? Problem) Find(string? configured, Func<string, Version?>? probe = null)
     {
-        bool windows = OperatingSystem.IsWindows();
+        bool windows = NetCompat.IsWindows;
         probe ??= Probe;
         var tried = new List<string>();
         NodeInstall? tooOld = null;
@@ -135,7 +135,7 @@ public static partial class NodeLocator
             var output = p.StandardOutput.ReadToEndAsync();
             if (!p.WaitForExit(10_000))
             {
-                p.Kill(entireProcessTree: true);
+                NetCompat.KillTree(p);
                 return null;
             }
 
@@ -147,6 +147,7 @@ public static partial class NodeLocator
         }
     }
 
-    [GeneratedRegex(@"v?(\d+)\.(\d+)\.(\d+)")]
-    private static partial Regex VersionPattern();
+    // A cached Regex rather than [GeneratedRegex]: this assembly also builds for .NET Framework (the SSMS package).
+    private static Regex? s_VersionPattern;
+    private static Regex VersionPattern() => s_VersionPattern ??= new Regex(@"v?(\d+)\.(\d+)\.(\d+)");
 }

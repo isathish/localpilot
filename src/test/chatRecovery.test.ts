@@ -411,3 +411,39 @@ suite('Chat: the task answer after a self-healing fix', () => {
     assert.strictEqual(first.parentNode, null);
   });
 });
+
+suite('Chat self-healing card: every next action has a handler', () => {
+  const read = (f: string): string => fs.readFileSync(path.join(EXT_ROOT, f), 'utf8');
+  /** The engine's action kinds, read from the union in src/agent/healing/types.ts. */
+  const kinds = (): string[] => {
+    const m = /export type RecoveryActionKind =([^;]+);/.exec(read('src/agent/healing/types.ts'));
+    assert.ok(m, 'RecoveryActionKind not found');
+    return [...m[1].matchAll(/'(\w+)'/g)].map((x) => x[1]);
+  };
+
+  test('a card button the webview does not run itself has a case in ChatController.recoveryAction', () => {
+    const js = read('media/chat.js');
+    const recActions = js.slice(js.indexOf('  function recActions('), js.indexOf('  /** Draws / updates a recovery card element'));
+    // Run in the webview: model fixes, Retry (sends the last message) and the guidance form (posts retryWithGuidance).
+    const local = new Set([...recActions.matchAll(/a === '(\w+)'/g)].map((x) => x[1]));
+    const filtered = new Set(['openChat']);
+    const ctl = read('src/ui/chatController.ts');
+    const host = ctl.slice(ctl.indexOf('  private async recoveryAction('), ctl.indexOf('  /** Opens a conflicted file in VS Code'));
+    const handled = new Set([...host.matchAll(/case '(\w+)':/g)].map((x) => x[1]));
+    const missing = kinds().filter((k) => !filtered.has(k) && !handled.has(k) && !(local.has(k) && k !== 'retryWithGuidance'));
+    assert.deepStrictEqual(missing, [], 'these buttons would post an action the host only logs as unknown');
+    assert.ok(handled.has('retryWithGuidance'), 'the guidance form posts retryWithGuidance');
+    const union = /export type RecoveryAction = ([^;]+);/.exec(ctl);
+    assert.ok(union);
+    for (const k of handled) { assert.ok(union[1].includes(`'${k}'`), `${k} is in the RecoveryAction union`); }
+  });
+
+  test('"Open chat" is not drawn on a card that is already in the chat; Restore checkpoint and Inspect post to the host', () => {
+    const rec = loadRecovery(); const live = liveTurn(rec);
+    rec.fns.onRecovery(live, 's1', { id: 'r9', phase: 'blocked', outcome: 'blocked', category: 'data_corruption', title: 'Corrupt state', intervention: { id: 'i9', reason: 'data_corruption', nextActions: [{ action: 'restoreCheckpoint', label: 'Restore checkpoint' }, { action: 'inspect', label: 'Inspect' }, { action: 'openChat', label: 'Open chat' }, { action: 'dismiss', label: 'Dismiss' }] } }, true);
+    const card = live.root.querySelector(':scope > .rec')!;
+    assert.deepStrictEqual(card.querySelectorAll('.rec-final button[data-ra]').map((b) => b.dataset.ra), ['restoreCheckpoint', 'inspect', 'dismiss']);
+    click(card.querySelector('button[data-ra="restoreCheckpoint"]')!);
+    assert.deepStrictEqual(rec.posted.map((m) => [m.type, m.action, m.recoveryId]), [['recoveryAction', 'restoreCheckpoint', 'r9']]);
+  });
+});

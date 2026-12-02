@@ -89,6 +89,21 @@ suite('Chat controller: self-healing wiring', () => {
     assert.ok(t.calls.broadcast.some((m) => m.type === 'recoveryInterrupted' && m.sessionId === 's1' && m.state === null));
   });
 
+  test('Install manually resumes; Restore checkpoint puts back the files of the latest request and keeps the chat', async () => {
+    const t = make();
+    await t.c.handle({ type: 'recoveryAction', sessionId: 's1', action: 'installManually' });
+    assert.deepStrictEqual(t.calls.sent, [['s1', RESUME_PROMPT, [], undefined, { resume: true }]]);
+    const rewound: any[][] = [];
+    t.c.rewindTo = async (...a: any[]) => (rewound.push(a), true);
+    t.sessions.get('s1').messages = [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'second' }, { role: 'user', content: 'steer', meta: { steer: true } }, { role: 'assistant', content: 'done' }];
+    await t.c.handle({ type: 'recoveryAction', sessionId: 's1', action: 'restoreCheckpoint' });
+    assert.deepStrictEqual(rewound, [['s1', 2, 'workspace']]);
+    t.sessions.get('s1').messages = [];
+    await t.c.handle({ type: 'recoveryAction', sessionId: 's1', action: 'restoreCheckpoint' });
+    assert.strictEqual(rewound.length, 1);
+    assert.match(t.calls.broadcast.find((m) => m.type === 'toast')?.text ?? '', /No checkpoint to restore/);
+  });
+
   test('opening a chat with an interrupted recovery shows the card; other phases do not', () => {
     const t = make({ resumeInfo: { phase: 'interrupted', attempt: 2, max: 3, category: 'typescript' } });
     t.c.setActive(t.sessions.get('s1'));

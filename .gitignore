@@ -2,6 +2,8 @@ out
 dist
 node_modules
 .vscode-test/
+# …and the symlink a worktree points at a shared download (a trailing slash matches folders only)
+.vscode-test
 *.vsix
 
 # Generated at deploy time from Google Analytics (scripts/ga-pageviews.mjs)

@@ -13,6 +13,24 @@ const isolateHome = !(process.platform === 'darwin' && process.env.CI);
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'localpilot-test-home-'));
 const lp = path.join(home, '.localpilot');
 fs.mkdirSync(lp, { recursive: true });
+// Every run gets its own VS Code user-data folder. With the shared default (.vscode-test/user-data), a second test run
+// started while one is going (another worktree, another session) is handed to the running VS Code, which reuses its
+// Extension Development Host window for the same extension path and reloads it: the first run's Extension Host exits
+// with code 0 mid-suite ("window shutting down"), seen in the selfHealing suites.
+// Only when this file is the config being run: a temporary config that imports it and passes its own
+// `--user-data-dir` must not get two (Chromium and VS Code disagree on which one wins, and the window never opens).
+const configArg = process.argv.find((a, i) => process.argv[i - 1] === '--config' || a.startsWith('--config='))?.replace(/^--config=/, '');
+const imported = !!configArg && !/(^|[\\/])\.vscode-test\.mjs$/.test(configArg);
+const userData = imported ? undefined : fs.mkdtempSync(path.join(os.tmpdir(), 'localpilot-test-ud-'));
+if (userData) {
+	process.on('exit', () => {
+		try {
+			fs.rmSync(userData, { recursive: true, force: true });
+		} catch {
+			// best effort
+		}
+	});
+}
 
 export default defineConfig({
 	files: 'out/test/**/*.test.js',
@@ -23,7 +41,7 @@ export default defineConfig({
 	// launchArgs must keep these (`launchArgs: [...base.launchArgs, …]`).
 	// Written with `=true`: VS Code's argument parser does not know the switch and would otherwise take the next argument
 	// (the workspace folder) as its value, so tests ran without a workspace.
-	launchArgs: process.platform === 'darwin' ? ['--use-mock-keychain=true'] : [],
+	launchArgs: [...(process.platform === 'darwin' ? ['--use-mock-keychain=true'] : []), ...(userData ? [`--user-data-dir=${userData}`] : [])],
 	env: {
 		// Except on macOS CI runners: there VS Code's own secret storage finds the login keychain through HOME, and a
 		// throwaway HOME leaves it waiting for a keychain dialog nobody can answer (the whole run hung at start-up). The

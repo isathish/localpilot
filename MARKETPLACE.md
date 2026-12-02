@@ -1,11 +1,12 @@
 <h1 align="center">LocalPilot</h1>
 <p align="center"><strong>The AI coding agent that runs on your machine.</strong></p>
-<p align="center">Reads your project, edits files, runs tests, shows you every diff — in VS Code, on models you serve with <b>Ollama</b>, <b>LM Studio</b>, <b>llama.cpp</b>, <b>vLLM</b> or <b>Docker Model Runner</b>, or on <b>OpenAI</b>, <b>Claude</b>, <b>Gemini</b>, <b>OpenRouter</b>, <b>Groq</b> and more with your own key.<br>No subscription. No account. Local by default: your code leaves your laptop only for a cloud provider you add.</p>
+<p align="center">Reads your project, edits files, runs tests, shows you every diff — in VS Code (and Visual Studio), on models you serve with <b>Ollama</b>, <b>LM Studio</b>, <b>llama.cpp</b>, <b>vLLM</b> or <b>Docker Model Runner</b>, or on <b>OpenAI</b>, <b>Claude</b>, <b>Gemini</b>, <b>OpenRouter</b>, <b>Groq</b> and more with your own key.<br>No subscription. No account. Local by default: your code leaves your laptop only for a cloud provider you add.</p>
 <p align="center">
   <a href="https://github.com/isathish/localpilot/actions/workflows/ci.yml"><img src="https://github.com/isathish/localpilot/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="https://github.com/isathish/localpilot/releases/latest"><img src="https://img.shields.io/github/v/release/isathish/localpilot?label=release&color=f2a33a" alt="Latest release"></a>
   <a href="https://github.com/isathish/localpilot/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
   <a href="https://isathish.github.io/localpilot/"><img src="https://img.shields.io/badge/docs-website-111827" alt="Documentation"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=localpilot.localpilot-visualstudio"><img src="https://img.shields.io/badge/also%20for-Visual%20Studio-68217a" alt="Also for Visual Studio"></a>
 </p>
 <p align="center">
   <a href="https://isathish.github.io/localpilot/docs/getting-started/"><b>Getting started</b></a> ·
@@ -121,22 +122,25 @@ Each tab is an independent agent in its own git worktree, so nothing collides. *
 | **Improve prompt** <kbd>⌘I</kbd> | Turns a terse draft into a precise request naming the real file or function, and fixes mistyped file and symbol names. |
 | **Parallel agents** | Independent tabs, one worktree each, Best-of-N across models, live Agents panel, per-agent pause and stop. |
 | **Change review & checkpoints** | Side-by-side diffs, accept or reject per file or session, restore any checkpoint. |
+| **One failure, one card** | A failed request says what happened and what to do next, with **Retry** and the fix that fits: **Pick another model**, **Start Ollama**, **Check provider** or **Set API key**. A refused request is told apart from a server that is down, and a missing model says it is not installed. |
 | **Zero-config providers** | Auto-detects Ollama, LM Studio, llama.cpp, vLLM, Docker Model Runner, Jan, SGLang, KoboldCpp, the OmniRoute and LiteLLM gateways, and model servers in Docker. |
-| **Cloud providers, your own key** | One-click presets for OpenAI, Anthropic (Claude), Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, Together, Fireworks, Cerebras, Hugging Face, NVIDIA NIM, Azure OpenAI and Ollama Cloud. Keys go to an encrypted store unlocked by your OS keychain. Automatic picks keep preferring local models. |
+| **Cloud providers, your own key** | One-click presets for OpenAI, Anthropic (Claude), Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, Together, Fireworks, Cerebras, Hugging Face, NVIDIA NIM, Azure OpenAI, Amazon Bedrock, Ollama Cloud and more. Azure lists your deployments with the right context window and prices, and Claude on Azure works too. Keys go to an encrypted store unlocked by your OS keychain. Automatic picks keep preferring local models. |
 | **Conversations & search** | Every chat kept and searchable, including code and error output. Pinned, Favorites, Archive, tags, Trash with restore, branches instead of overwrites, Compare answers, export to Markdown, HTML, PDF or JSON. |
 | **Memory & context** | Six kinds of memory (project, developer, conversation, task, knowledge, agent) in one manager, and named context sets you attach with `#context:`. |
 | **Encrypted sync** | Continue a chat on another computer. Conversations, memory and checkpoints sync through your cloud-drive folder, Git, S3-compatible storage or WebDAV, end-to-end encrypted with your passphrase. No server, no account. |
 | **Crash recovery** | A run cut off by a crash or a closed window comes back with Resume; a cut-off answer with Continue. Every checkpoint is on one page. |
-| **Skills & subagents** | 14 built-in `SKILL.md` playbooks and 9 subagents (`explore`, `coder`, `reviewer`, `tester`, `debugger`…). Install any skill from GitHub in one step; matching skills from `anthropics/skills`, `obra/superpowers` and `github/awesome-copilot` install themselves when needed. |
+| **Skills & subagents** | 14 built-in `SKILL.md` playbooks and 10 subagents (`explore`, `coder`, `reviewer`, `tester`, `debugger`…). Install any skill from GitHub in one step; matching skills from `anthropics/skills`, `obra/superpowers` and `github/awesome-copilot` install themselves when needed. |
 | **Screenshots & images** | Capture a selection, window or screen, paste or drop an image, and let a vision model fix what it sees. |
 | **Inline edit** <kbd>⌘⌥K</kbd> | Describe a change and the selection is rewritten in place. In a terminal, English becomes a reviewed command. |
 | **Context on demand** | `@workspace`, `@selection`, `@problems`, `@git`, `@file#L10-L20`; smart compaction keeps long tasks inside 8k–32k windows. |
 | **Web search & MCP** | DuckDuckGo / SearXNG / Brave / Tavily, readable page fetch, and any MCP server's tools. |
 | **Inline completions** | Ghost text from FIM models such as `qwen2.5-coder` or `codestral`. |
+| **Appearance, at any width** | **Settings → Appearance** sets density, text size and motion. Nothing scrolls sideways: long lines wrap, with a **Wrap** toggle on every code block, and buttons become icons in a narrow side bar. |
+| **Usage & spending limits** | `/cost` shows tokens and cost per model; `localpilot.budget.*` stops a run at the limit you set. |
 | **Markdown reader & movable chat** | A distraction-free reader for specs and plans; chat in the Primary or Secondary Side Bar, the Panel or an editor tab. |
 | **PDF viewer** | Offline PDF viewer with find, outline and thumbnails; ask about a page or attach it as an image for a vision model. |
 | **Fits your setup** | Reads `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`, `.claude/skills` and `.claude/agents` as they are. |
-| **Also in Visual Studio** | The same agent in Visual Studio 2022 and 2026: chat, approvals and edits with Undo. [Visual Studio guide](https://isathish.github.io/localpilot/docs/visual-studio/). |
+| **Also in Visual Studio** | The same agent in Visual Studio 2022 (17.14 and later) and Visual Studio 2026: a docked chat (<kbd>Ctrl+\\</kbd>, <kbd>Ctrl+L</kbd>), approvals, edits with **Diff**, **Keep** and **Undo**, slash commands, **Apply** on code blocks, chats you can rename and delete, and a **LocalPilot Settings** page. [Install from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=localpilot.localpilot-visualstudio) · [guide](https://isathish.github.io/localpilot/docs/visual-studio/). |
 | **Also in VS Code** | `@localpilot` in the built-in Chat view, local models in Copilot's model picker, light-bulb fixes, right-click Explain / Fix / Refactor / Tests / Docs, commit-message generator. |
 
 ## Works with
@@ -171,6 +175,8 @@ code --install-extension localpilot.localpilot-agent
 ```
 
 Then press <kbd>Ctrl/⌘ ⇧ L</kbd>, follow the three setup steps and ask for a change.
+
+Using **Visual Studio 2022 (17.14 and later) or Visual Studio 2026**? Install [LocalPilot for Visual Studio](https://marketplace.visualstudio.com/items?itemName=localpilot.localpilot-visualstudio) from the Visual Studio Marketplace (it needs Node.js 18.17 or newer).
 
 <br>
 

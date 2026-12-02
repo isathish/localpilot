@@ -154,3 +154,25 @@ suite('Chat core design', () => {
     for (const k of ["wq.get('whatsnew')", "wq.get('toast')", "...(eq.get('auto')?{autoMode:true}:{})"]) { assert.ok(html.includes(k), k); }
   });
 });
+
+suite('Chat: replay reaches every message listener', () => {
+  test('a replayed run updates the listeners outside onMessage too (task head, context meter)', () => {
+    const replay = cutChat('  function applyReplay(m) {', '  function armSendWatchdog(');
+    // Two listeners handle host messages: onMessage and the one that keeps the task head, meter and path checks current.
+    const src = read('media/chat.js');
+    assert.strictEqual((src.match(/window\.addEventListener\('message'/g) || []).length, 2);
+    const events: unknown[] = []; const direct: unknown[] = [];
+    const sb: Record<string, unknown> = {
+      state: { live: new Map(), session: null }, el, I,
+      ensureLive: () => ({ root: { querySelector: () => null, insertBefore: () => undefined }, steps: null, stream: [] }),
+      onMessage: (x: unknown) => direct.push(x), noteStatus: () => undefined, renderTabs: () => undefined, clearTimeout: () => undefined,
+      window: { dispatchEvent: (e: { data: unknown }) => events.push(e.data) },
+      MessageEvent: class { type: string; data: unknown; constructor(t: string, init: { data: unknown }) { this.type = t; this.data = init.data; } },
+    };
+    vm.runInNewContext(`${replay}\nout_ = applyReplay;`, sb);
+    const items = [{ type: 'running', sessionId: 's1', running: true }, { type: 'approval', id: 'a1', sessionId: 's1' }];
+    (sb.out_ as (m: unknown) => void)({ type: 'replay', sessionId: 's1', items, startedAt: 1, truncated: false });
+    assert.deepStrictEqual(events, items, 'every item goes out as a window message, in order');
+    assert.deepStrictEqual(direct, [], 'not only to onMessage');
+  });
+});

@@ -172,10 +172,11 @@ export function resolveToolPath(p: string, ctx: ToolContext, create = false): { 
   if ('error' in resolved) {
     throw new Error(resolved.error);
   }
-  let abs = resolved.abs;
+  let abs = path.normalize(resolved.abs);
   // Isolated worktree: an absolute path into the real folder it mirrors (the model may have seen it in context) is
   // the same file inside the copy — never let the agent reach around its isolation. Other folders are left alone.
-  if (ctx.isolatedFrom && ctx.workspaceRoot && path.isAbsolute(p) && isWithin(abs, ctx.isolatedFrom) && !isWithin(abs, ctx.workspaceRoot)) {
+  // So is a relative path that climbs out of the copy into the real folder (`../../../work/app/src/a.ts`).
+  if (ctx.isolatedFrom && ctx.workspaceRoot && isWithin(abs, ctx.isolatedFrom) && !isWithin(abs, ctx.workspaceRoot)) {
     abs = path.join(ctx.workspaceRoot, path.relative(ctx.isolatedFrom, abs));
   }
   const normalized = path.normalize(abs);
@@ -192,6 +193,13 @@ export function resolveToolPath(p: string, ctx: ToolContext, create = false): { 
   const real = realPathOf(normalized);
   if (real && !roots.some((r) => isWithin(real, realPathOf(r) ?? r))) {
     throw new Error(`Path is outside the workspace (a symbolic link leads to ${real}): ${p}`);
+  }
+  if (real && ctx.isolatedFrom && ctx.workspaceRoot) {
+    const from = realPathOf(ctx.isolatedFrom) ?? ctx.isolatedFrom;
+    const own = realPathOf(ctx.workspaceRoot) ?? ctx.workspaceRoot;
+    if (isWithin(real, from) && !isWithin(real, own)) {
+      throw new Error(`Path leaves the isolated worktree (a symbolic link leads into the real checkout, ${real}): ${p}`);
+    }
   }
   return { uri: vscode.Uri.file(normalized), note: resolved.note };
 }

@@ -103,7 +103,7 @@ const defaults = { providers, defaultModel: 'ollama/qwen2.5-coder:7b', contextWi
   'models.autoTune': 'auto', 'colibri.modelsDir': '', 'colibri.backend': 'auto', 'telemetry.otlp.enabled': false, 'telemetry.otlp.endpoint': 'http://localhost:4318', 'telemetry.otlp.headers': {},
   'telemetry.otlp.metricsInterval': 60, 'telemetry.otlp.exporters': ['otlp'], 'telemetry.otlp.traceSamplePercent': 100, 'telemetry.otlp.recordContent': false, maxConsecutiveMistakes: 6, disabledTools: [],
   'markdownViewer.scrollSync': true, 'markdownViewer.outlineDepth': 3, 'markdownViewer.frontMatter': 'collapsed', 'markdownViewer.mermaid': true, 'markdownViewer.exportTheme': 'light', 'pdfViewer.pageColors': 'auto',
-  'pdfViewer.sidebar': 'auto', 'pdfViewer.defaultZoom': 'auto', 'pdfViewer.rangeThresholdMB': 16, 'pdfViewer.maxFileSizeMB': 1024, 'pdf.maxReadSizeMB': 100, 'pdf.maxChars': 60000,
+  'pdfViewer.sidebar': 'auto', 'pdfViewer.defaultZoom': 'auto', 'pdfViewer.rangeThresholdMB': 16, 'pdfViewer.maxFileSizeMB': 1024, 'pdf.maxReadSizeMB': 100, 'pdf.maxChars': 60000, 'tools.timeouts': {},
   // ?fallback=1: a fallback order with a cloud model and one that is not available now.
   'routing.fallbackModels': q.get('fallback') ? ['anthropic/claude-sonnet-4-6', 'ollama/gemma4:e4b', 'lmstudio/deepseek-coder-v2:16b'] : [], firstTokenTimeoutSeconds: 180,
   'mcp.toolApprovals': { filesystem: { write_file: 'ask', move_file: 'never' } },
@@ -111,7 +111,9 @@ const defaults = { providers, defaultModel: 'ollama/qwen2.5-coder:7b', contextWi
   'appearance.density': q.get('density') || 'comfortable', 'appearance.textSize': q.get('text') || 'default', 'appearance.motion': q.get('motion') || 'system' };
 Object.assign(document.body.dataset, { density: defaults['appearance.density'], textSize: defaults['appearance.textSize'], motion: defaults['appearance.motion'] });
 /** Fields added with command rules, provider health, MCP tool lists and the shortcut table (sent with every state). */
-const extra = () => ({
+// package.json's machine-scoped keys (the host derives these; VS Code refuses them in Workspace settings).
+const machineKeys = Object.keys(defaults).filter((k) => k === 'continuity.dataDir' || k.startsWith('sync.'));
+const extra = () => ({ machineKeys,
   // Free space where colibri downloads models (?colidisk=low: less than the smallest model needs).
   colibriDisk: { dir: "/Users/me/colibri-models", freeGb: q.get("colidisk") === "low" ? 14 : 312, smallestGb: 21 },
   health: q.get('health') === '0' ? {} : { ollama: { state: 'ok', ms: 38, models: 3, checkedAt: Date.now() - 60e3 }, lmstudio: { state: 'down', ms: 5, detail: 'not answering', checkedAt: Date.now() - 60e3 }, docker: { state: 'slow', ms: 2400, models: 1, checkedAt: Date.now() - 120e3 }, anthropic: { state: 'ok', ms: 640, models: 1, checkedAt: Date.now() }, openai: { state: 'nokey', detail: 'key not found' }, omniroute: { state: 'ok', ms: 90, models: 12, checkedAt: Date.now() } },
@@ -170,6 +172,11 @@ window.acquireVsCodeApi = () => ({ getState: () => JSON.parse(localStorage.getIt
       ...extra(), ...(q.get('stateExpand') ? { expand: q.get('stateExpand') } : {}),
       mcp: MCP, memory: { project: 3, global: 5, notes: [{ name: 'conventions', scope: 'project', summary: 'Use vitest; no default exports; run npm run check-types before commits', updatedAt: Date.now() - 3600e3, chars: 1340 }, { name: 'release-process', scope: 'project', summary: 'Tag on main after CI; scripts/release.js bumps CHANGELOG', updatedAt: Date.now() - 86400e3 * 2, chars: 820 }, { name: 'me', scope: 'global', summary: 'Prefers concise answers, TypeScript strict, macOS', updatedAt: Date.now() - 86400e3 * 9, chars: 410 }] }, sessions: { count: 12, bytes: 1536 * 1024, messages: 412, running: 1, pinned: 2, oldest: Date.now() - 86400e3 * 21 }, welcomed: true, managed: q.get('managed') ? { source: '/Library/Application Support/LocalPilot/managed-settings.json', message: 'Questions: it-security@example.com', lines: ['Always blocked: Bash(curl:*), Read(.env)', 'Approvals: terminal needs approval, delete refused', 'Bypass modes and Auto mode are off', 'Cloud providers are off', 'Tool calls are logged to /var/log/localpilot/audit.jsonl'] } : undefined });
   }
+  if ((m.type === 'set' || m.type === 'reset') && q.get('stale')) {
+    // ?stale=1: a window that was updated in place still has the old setting list, so VS Code refuses the write.
+    setTimeout(() => send({ type: 'saved', id: m.id, key: m.key, ok: false, error: 'LocalPilot was updated in this window. Reload it to save new settings.', action: { label: 'Reload window', command: 'workbench.action.reloadWindow' } }), 120);
+    return;
+  }
   if ((m.type === 'set' || m.type === 'reset') && q.get('failSave')) {
     // ?failSave=1: the host refuses every write (as with no folder open), so nothing changes and the control flips back.
     setTimeout(() => send({ type: 'saved', id: m.id, key: m.key, ok: false, error: 'Open a folder to use workspace settings' }), 120);
@@ -177,7 +184,8 @@ window.acquireVsCodeApi = () => ({ getState: () => JSON.parse(localStorage.getIt
   }
   if (m.type === 'set' || m.type === 'reset') {
     // Host round-trip: the write is confirmed, then the whole state is pushed again without navigating.
-    setTimeout(() => send({ type: 'saved', id: m.id, key: m.key, ok: true }), 100);
+    // ?slowSave=ms answers the write late, after the state push (a busy host), as happens with quick repeated edits.
+    setTimeout(() => send({ type: 'saved', id: m.id, key: m.key, ok: true }), Number(q.get('slowSave')) || 100);
     const cur = settings[m.key] || (settings[m.key] = { value: undefined, default: undefined, scope: 'default' });
     if (m.type === 'set') { cur.value = m.value; cur.scope = m.scope; if (m.scope === 'user') cur.userValue = m.value; else cur.workspaceValue = m.value; } else { cur.value = cur.default; cur.scope = 'default'; delete cur.userValue; delete cur.workspaceValue; }
     setTimeout(() => send({ type: 'state', navigate: false, page, section, version: q.get('version') || '0.2.5', hasWorkspace: true, settings: { ...settings }, models, keys, skills: [], agents: [], mcp: MCP, ...extra(), memory: { project: 0, global: 0, notes: [] }, sessions: { count: 12, bytes: 1536 * 1024, messages: 412, running: 1, pinned: 2, oldest: Date.now() - 86400e3 * 21 }, welcomed: true }), 120);

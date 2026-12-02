@@ -1,0 +1,109 @@
+<Project>
+  <!--
+    LocalPilot for SQL Server Management Studio 21 and 22: an in-process VSSDK package (AsyncPackage, WPF tool window,
+    .vsct commands) that runs the same bundled `localpilot` CLI and the same ACP client (LocalPilot.Acp, net472 build)
+    as the Visual Studio extension.
+
+    Why a second package: SSMS loads only in-process VSSDK extensions. VSIXInstaller hands an out-of-process
+    VisualStudio.Extensibility package (LocalPilot.VisualStudio) to the Visual Studio Installer, which does not know the
+    SSMS product and refuses it, and SSMS has no Marketplace. See docs/docs/visual-studio.md#sql-server-management-studio.
+
+    Windows: msbuild (Visual Studio 2022 17.14+ or 2026) produces bin\<Configuration>\LocalPilot.Ssms.vsix. On
+    macOS/Linux only the C# and XAML compile (the VSSDK targets are Windows-only):
+      dotnet build visualstudio/src/LocalPilot.Ssms -p:EnableWindowsTargeting=true
+    Before packaging, copy the CLI:  node esbuild.js && node visualstudio/build/copy-cli.mjs
+    (the VSIX takes it from ..\LocalPilot.VisualStudio\cli, the same copy the Visual Studio extension ships).
+  -->
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <RootNamespace>LocalPilot.Ssms</RootNamespace>
+    <AssemblyName>LocalPilot.Ssms</AssemblyName>
+    <NeutralLanguage>en-US</NeutralLanguage>
+    <!-- SSMS 21 and 22 are 64-bit (x64 and Arm64); the package is managed code. -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- NU1902/NU1903: the SDK pins assemblies that SSMS itself ships and services at runtime. -->
+    <NoWarn>$(NoWarn);NU1902;NU1903</NoWarn>
+    <!-- WPF on a non-Windows build machine (compile only). -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+
+    <GeneratePkgDefFile>true</GeneratePkgDefFile>
+    <UseCodebase>true</UseCodebase>
+    <IncludeAssemblyInVSIXContainer>true</IncludeAssemblyInVSIXContainer>
+    <IncludeDebugSymbolsInVSIXContainer>false</IncludeDebugSymbolsInVSIXContainer>
+    <IncludeDebugSymbolsInLocalVSIXDeployment>false</IncludeDebugSymbolsInLocalVSIXDeployment>
+    <CopyBuildOutputToOutputDirectory>true</CopyBuildOutputToOutputDirectory>
+    <CopyOutputSymbolsToOutputDirectory>true</CopyOutputSymbolsToOutputDirectory>
+    <!-- Never deploy into the developer's own Visual Studio: the package is for SSMS. -->
+    <DeployExtension>false</DeployExtension>
+    <CreateVsixContainer Condition="'$(CreateVsixContainer)' == '' And '$(OS)' == 'Windows_NT'">true</CreateVsixContainer>
+    <CreateVsixContainer Condition="'$(CreateVsixContainer)' == ''">false</CreateVsixContainer>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- System.Net.Http is not referenced on .NET Framework. -->
+    <Using Remove="System.Net.Http" />
+    <!-- OleMenuCommandService derives from System.ComponentModel.Design.MenuCommandService. -->
+    <Reference Include="System.Design" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <!-- C# 12 on .NET Framework: records, init, ranges (compile-time polyfills, nothing ships). -->
+    <PackageReference Include="PolySharp" Version="1.15.0" PrivateAssets="all" />
+    <!-- The 17.14 SDK: SSMS 21 is built on Visual Studio 17.14 and SSMS 22 on 18.x, which loads 17.x packages. The host
+         provides every one of these assemblies, so none of them goes into the VSIX. -->
+    <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.14.40265" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2120" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
+    <!-- LocalPilot.Acp's own dependencies (System.Text.Json and its closure) are also SSMS's; use SSMS's copies. -->
+    <PackageReference Include="System.Text.Json" Version="9.0.0" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LocalPilot.Acp\LocalPilot.Acp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="source.extension.vsixmanifest" SubType="Designer" />
+    <VSCTCompile Include="LocalPilotSsms.vsct" ResourceName="Menus.ctmenu" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Extension Manager assets: the icon and the license (copied to obj as LICENSE.txt; a Link cannot rename). -->
+    <Content Include="..\..\..\media\logo.png" Link="Images\logo.png" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+    <Content Include="$(IntermediateOutputPath)LICENSE.txt" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+    <!-- The bundled CLI, from the copy visualstudio/build/copy-cli.mjs makes for the Visual Studio extension. -->
+    <Content Include="..\LocalPilot.VisualStudio\cli\**\*" Link="cli\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" IncludeInVSIX="true" />
+  </ItemGroup>
+
+  <Target Name="LocalPilotStageLicense" BeforeTargets="BeforeBuild;PrepareForBuild">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\..\LICENSE" DestinationFiles="$(IntermediateOutputPath)LICENSE.txt" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- A VSIX without the agent would install but never start: fail the Release package instead. -->
+  <Target Name="LocalPilotCheckCli" BeforeTargets="Build" Condition="'$(Configuration)' == 'Release' And '$(CreateVsixContainer)' == 'true' And !Exists('..\LocalPilot.VisualStudio\cli\dist\cli.js')">
+    <Error Text="..\LocalPilot.VisualStudio\cli\dist\cli.js is missing. Run `node esbuild.js` and `node visualstudio/build/copy-cli.mjs` in the repo first." />
+  </Target>
+
+  <!-- Only LocalPilot's own assemblies go into the VSIX: System.Text.Json, System.Memory and the rest of LocalPilot.Acp's
+       .NET Framework closure are SSMS's own (newer, with binding redirects), and a second copy must not ship. -->
+  <Target Name="LocalPilotSuppressHostAssemblies" BeforeTargets="GetVsixSourceItems">
+    <ItemGroup>
+      <SuppressFromVsix Include="@(ReferenceCopyLocalPaths->'%(Filename)%(Extension)')" Condition="!$([System.String]::Copy('%(Filename)').StartsWith('LocalPilot.'))" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The manifest's Version is |%CurrentProject%;GetVsixVersion|: LocalPilot's version from Directory.Build.props. -->
+  <Target Name="GetVsixVersion" Outputs="$(Version)" />
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+  <!-- After the SDK's targets (Microsoft.VSSDK.BuildTools sets VSToolsPath; the targets build the .vsct, .pkgdef and .vsix). -->
+  <Import Project="$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets" Condition="'$(OS)' == 'Windows_NT' And Exists('$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets')" />
+</Project>

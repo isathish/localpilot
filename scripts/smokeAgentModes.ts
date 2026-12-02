@@ -5,7 +5,7 @@
 import * as http from 'http';
 import * as os from 'os';
 import { AgentRunner } from '../src/agent/agentLoop';
-import { checkReadOnlyCommand } from '../src/agent/commandGuard';
+import { checkReadOnlyCommand, destructiveReason } from '../src/agent/commandGuard';
 import { languageInstruction } from '../src/agent/prompts';
 import { SkillManager } from '../src/agent/skills';
 import { basicSummary } from '../src/context/basicCompaction';
@@ -13,7 +13,7 @@ import { ContextManager } from '../src/context/contextManager';
 import { WorkspaceContext } from '../src/context/workspaceContext';
 import { ProviderRegistry } from '../src/providers/registry';
 import { carryArchiveMarks, rebuildBefore } from '../src/sessions/transcriptArchive';
-import { COMMAND_GUARD_CASES } from '../src/test/commandGuardCases';
+import { COMMAND_GUARD_CASES, DESTRUCTIVE_CASES } from '../src/test/commandGuardCases';
 import { ToolRegistry } from '../src/tools/registry';
 import { runCommandTool } from '../src/tools/terminal';
 import { AgentEvent, ChatMessage, ModelInfo, Session, Tool } from '../src/types';
@@ -32,6 +32,8 @@ export async function agentModes(check: Check): Promise<void> {
   console.log('\n[Plan-mode guard, compaction, web switch, language]');
   const wrong = COMMAND_GUARD_CASES.filter(([cmd, ok, windows]) => checkReadOnlyCommand(cmd, { windows: !!windows }).ok !== ok).map(([cmd]) => cmd);
   check(`command guard: ${COMMAND_GUARD_CASES.length} read-only / mutating cases`, !wrong.length, wrong);
+  const misflagged = DESTRUCTIVE_CASES.filter(([cmd, d]) => (destructiveReason(cmd) !== undefined) !== d).map(([cmd]) => cmd);
+  check(`destructive-command flag: ${DESTRUCTIVE_CASES.length} cases`, !misflagged.length, misflagged);
 
   const turn = (i: number): ChatMessage[] => [
     { role: 'user', content: `request ${i}` },

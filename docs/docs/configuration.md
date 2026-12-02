@@ -27,6 +27,15 @@ Expand a provider to edit it and press **Test connection**. LocalPilot checks th
 
 ![Provider editor with a successful connection test against a running Ollama, listing its models]({{ '/assets/screenshots/settings-provider-test.png' | relative_url }})
 
+A provider card has:
+
+- **API key**: a saved key reads *Saved — type to replace* and is never shown; **Get an API key ↗** opens the provider's key page.
+- **Models**, or **Deployments** for Azure OpenAI: what the server reported (for Azure, the resource's deployments). Type ids or deployment names here (comma-separated) only when none appear.
+- **Default model**: a list of the discovered models, with **Other…** for any id. It is what the provider id alone means (`-m <id>`).
+- **Remove key** (deletes the stored key) and **Remove provider** (takes the provider out of LocalPilot's list).
+
+**Settings → Appearance** (also **Appearance…** in the chat's **⋯** menu) sets the density, text size and motion of the chat, its Continuity pages and the Settings page, with a live sample. Changes apply at once, without a reload (see [Chat history & memory](#chat-history--memory) for the keys). If VS Code updated LocalPilot without reloading the window, new settings cannot be saved yet: the page says so once and offers **Reload window**.
+
 ![Agent & approvals page with the Careful / Balanced / Autonomous presets and per-action Ask / Allow / Block controls]({{ '/assets/screenshots/settings-agent.png' | relative_url }})
 
 The **Agent & approvals** page also has the terminal, hooks, worktree and parallelism settings. **Skills & subagents** manages installed skills, the skill registry, the extra skill and plugin folders and lists the subagents. **Open Agent Map** there shows the agent, its subagents and the skills and MCP servers each one can reach as a map in an editor tab (command `localpilot.openAgentMap`).
@@ -65,7 +74,7 @@ Settings for [colibri]({{ '/docs/models/#colibri-huge-moe-models-from-disk' | re
 | `localpilot.colibri.backend` | `auto` | Engine built at setup: `auto`, `cuda`, `vulkan` or `cpu` |
 | `localpilot.gateways.litellmConfig` | `""` | LiteLLM proxy config file (`model_list`) used by **Start Gateway** |
 | `localpilot.colibri.port` | `8000` | Port `coli serve` listens on. Auto-detect also probes it when it is not `8000` |
-| `localpilot.colibri.kvSlots` | `2` | `--kv-slots`: conversations colibri decodes together, each with its own cached prefix. 1–16, and capped by `localpilot.parallel.maxConcurrency`. Each slot costs a few hundred MB |
+| `localpilot.colibri.kvSlots` | `2` | KV slots (`COLI_KV_SLOTS`): conversations colibri decodes together, each with its own cached prefix. 1–16, and capped by `localpilot.parallel.maxConcurrency`. Each slot costs a few hundred MB |
 
 ## Browser
 

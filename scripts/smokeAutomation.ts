@@ -7,7 +7,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { cmdSchedule, crontabLine, cronMatches, launchdCalendar, launchdPlist, makeSchedule, mergeCrontab, nextRun, parseCron, parseRunOutput, reportMarkdown, runArgs, ScheduleStore, schtasksArgs } from '../src/cli/schedule';
-import { AcpHost, AcpServer, promptFromBlocks, toolKind } from '../src/cli/acp';
+import { ACP_EXT, AcpHost, AcpServer, checkCwd, findModel, parseSlash, promptFromBlocks, rawInput, toolKind } from '../src/cli/acp';
+import { galleryInstalls, MANAGED_SETTINGS, manageMethods, policyRefusal, settingKey, splitCommandLine } from '../src/cli/acpManage';
 import { alreadyImported, claudeProjectSlug, findImportable, importInto, parseClaudeSession, parseCodexSession, readImport } from '../src/sessions/importers';
 import { selectCandidates } from '../src/cli/historyImport';
 import { addressedTo, BoardMailbox } from '../src/agent/teamBoard';
@@ -35,9 +36,25 @@ export function stubAcpHost(): AcpHost & { approvals: unknown[] } {
       return s;
     },
     loadSession: async (id) => sessions.get(id),
+    commands: async () => [{ name: 'cost', description: 'Tokens and cost' }, { name: 'review', description: 'Review the diff', input: { hint: 'focus' } }],
+    slash: async (r) => (r.name === 'cost' ? { reply: `cost of ${r.session.id}` } : r.name === 'review' ? { prompt: `REVIEW ${r.arg}`, modelRef: 'ollama/big', permissionAllow: ['Bash(git diff:*)'] } : undefined),
+    listSessions: async () => [...sessions.values()].map((x) => ({ sessionId: x.id, title: x.title, updatedAt: x.updatedAt, messageCount: x.messages.length })),
+    renameSession: async (id, _cwd, title) => {
+      const x = sessions.get(id);
+      if (x) {
+        x.title = title;
+      }
+      return !!x;
+    },
+    deleteSession: async (id) => sessions.delete(id),
     models: async () => [{ id: 'ollama/qwen', name: 'qwen' }],
     defaultModel: () => 'ollama/qwen',
     run: async (r) => {
+      if (r.text.startsWith('REVIEW')) {
+        approvals.push({ text: r.text, modelRef: r.modelRef, permissionAllow: r.permissionAllow });
+        r.emit({ sessionId: r.session.id, type: 'assistant_delta', payload: 'Reviewed.' });
+        return { text: 'Reviewed.', completed: true };
+      }
       if (r.text.includes('wait')) {
         await new Promise<void>((resolve) => r.signal.addEventListener('abort', () => resolve(), { once: true }));
         return { text: '', completed: false };
@@ -227,6 +244,87 @@ export async function automation(check: Check): Promise<void> {
   const loaded = await acp.call('session/load', { sessionId: sid, cwd: '/repo' });
   check('acp session/load: replays the chat', !!loaded.result && acp.out.slice(n0).some((m) => JSON.stringify(m).includes('user_message_chunk')));
   check('acp unknown method: -32601', (await acp.call('nope')).error?.code === -32601);
+
+  // ---- ACP robustness: malformed input, cwd, a permission request the client never answers
+  const silent: Record<string, unknown>[] = [];
+  const silentServer = new AcpServer(stubAcpHost(), (line) => silent.push(JSON.parse(line) as Record<string, unknown>));
+  for (const bad of ['{oops', 'null', '[1]', JSON.stringify({ jsonrpc: '2.0', id: 1, method: 7 }), JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: 'x' })]) {
+    await silentServer.handle(bad);
+  }
+  check('acp malformed JSON-RPC: parse error, invalid request, invalid params', JSON.stringify(silent.map((m) => (m.error as { code: number }).code)) === '[-32700,-32600,-32600,-32600,-32602]', silent);
+  check('acp cwd: absolute required', typeof checkCwd('rel/dir') === 'object' && typeof checkCwd(undefined) === 'object' && checkCwd(path.resolve('/a/b/../c')) === path.resolve('/a/c'));
+  const relNew = await acp.call('session/new', { cwd: 'some/relative/dir' });
+  check('acp session/new: a relative cwd is invalid params', relNew.error?.code === -32602, relNew);
+  check('acp rawInput: long strings cut', String(rawInput({ content: 'y'.repeat(50_000) }).content).length < 4100);
+  const neverHost = stubAcpHost();
+  const never: Record<string, unknown>[] = [];
+  const neverServer = new AcpServer(neverHost, (line) => never.push(JSON.parse(line) as Record<string, unknown>));
+  const nid = 50;
+  await neverServer.handle(JSON.stringify({ jsonrpc: '2.0', id: nid, method: 'session/new', params: { cwd: path.resolve('/repo') } }));
+  const nsid = String((never.find((m) => m.id === nid)?.result as { sessionId: string }).sessionId);
+  const hung = neverServer.handle(JSON.stringify({ jsonrpc: '2.0', id: nid + 1, method: 'session/prompt', params: { sessionId: nsid, prompt: [{ type: 'text', text: 'run' }] } }));
+  for (let i = 0; i < 100 && !never.some((m) => m.method === 'session/request_permission'); i++) {
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  await neverServer.handle(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: nsid } }));
+  await hung;
+  check('acp session/cancel: an unanswered permission request is refused and the prompt answers cancelled', (never.find((m) => m.id === nid + 1)?.result as { stopReason?: string } | undefined)?.stopReason === 'cancelled' && neverHost.approvals[0] === false, { never: never.slice(-3), approvals: neverHost.approvals });
+
+  // ---- ACP slash commands and the session extension methods
+  const meta = (init.result?.agentCapabilities as { _meta?: { localpilot?: { methods?: string[]; slashCommands?: boolean } } })?._meta?.localpilot;
+  check('acp initialize: _meta advertises the session methods and slash commands', meta?.slashCommands === true && JSON.stringify(meta.methods) === JSON.stringify([ACP_EXT.codePlan, ACP_EXT.sessionList, ACP_EXT.sessionRename, ACP_EXT.sessionDelete]), meta);
+  const before = acp.out.length;
+  const third = await acp.call('session/new', { cwd: '/repo' });
+  const sid3 = String(third.result?.sessionId);
+  const answeredAt = acp.out.findIndex((m, i) => i >= before && m.id !== undefined && m.method === undefined);
+  await new Promise((r) => setTimeout(r, 5));
+  const adIndex = acp.out.findIndex((m, i) => i >= before && (m.params as { sessionId?: string; update?: { sessionUpdate?: string } } | undefined)?.update?.sessionUpdate === 'available_commands_update' && (m.params as { sessionId?: string }).sessionId === sid3);
+  const ad = (acp.out[adIndex]?.params as { sessionId: string; update: { availableCommands: { name: string; input?: { hint: string } }[] } } | undefined);
+  check('acp available_commands_update: after the session/new answer, server + CLI commands', adIndex > answeredAt && ad?.sessionId === sid3 && ad.update.availableCommands.map((c) => c.name).join() === 'mode,model,cost,review' && ad.update.availableCommands[3].input?.hint === 'focus', { adIndex, answeredAt, ad });
+  const costTurn = acp.out.length;
+  const cost = await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/cost' }] });
+  check('acp /cost: answered by the CLI without a model turn', cost.result?.stopReason === 'end_turn' && acp.out.slice(costTurn).some((m) => JSON.stringify(m).includes(`cost of ${sid3}`)) && !acp.out.slice(costTurn).some((m) => JSON.stringify(m).includes('tool_call')));
+  await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/review the auth code' }] });
+  check('acp custom command: runs a turn with its prompt, model and allowed tools', JSON.stringify(host.approvals.at(-1)) === JSON.stringify({ text: 'REVIEW the auth code', modelRef: 'ollama/big', permissionAllow: ['Bash(git diff:*)'] }), host.approvals.at(-1));
+  const modeAt = acp.out.length;
+  await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/mode plan' }] });
+  const modeUpdates = acp.out.slice(modeAt).map((m) => (m.params as { update?: { sessionUpdate?: string } } | undefined)?.update?.sessionUpdate);
+  check('acp /mode: switches and updates the pickers', modeUpdates.includes('current_mode_update') && modeUpdates.includes('config_option_update'), modeUpdates);
+  await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/model qwen' }] });
+  const cfg = acp.out.filter((m) => (m.params as { update?: { sessionUpdate?: string } } | undefined)?.update?.sessionUpdate === 'config_option_update').at(-1);
+  check('acp /model: picks the model by a part of its id', JSON.stringify(cfg).includes('"currentValue":"ollama/qwen"'), cfg);
+  const pathTurn = acp.out.length;
+  await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: '/usr/bin/env is missing' }] });
+  check('acp: an unknown /word is sent as typed', acp.out.slice(pathTurn).some((m) => JSON.stringify(m).includes('tool_call')));
+  const merge = await acp.call(ACP_EXT.codePlan, { current: 'class A {\n  int f() {\n    return 1;\n  }\n  int g() {\n    return 2;\n  }\n  int h() { return 3; }\n  int i() { return 4; }\n}\n', code: '  int f() {\n    return 10;\n  }' });
+  check('acp _localpilot/code/plan: a fragment merges into its function', merge.result?.kind === 'merge' && String(merge.result?.text).includes('return 10;') && String(merge.result?.text).includes('return 2;'), merge);
+  check('acp code/plan: create and same', (await acp.call(ACP_EXT.codePlan, { code: 'x' })).result?.kind === 'create' && (await acp.call(ACP_EXT.codePlan, { current: 'x\n', code: 'x' })).result?.kind === 'same');
+  check('parseSlash / findModel', JSON.stringify(parseSlash('/mcp:git:log  main')) === '{"name":"mcp:git:log","arg":"main"}' && parseSlash('hello') === undefined && findModel([{ id: 'a/x', name: 'x' }, { id: 'b/qwen3', name: 'q' }], 'qwen')?.id === 'b/qwen3');
+  const listed = await acp.call(ACP_EXT.sessionList, { cwd: '/repo' });
+  check('acp _localpilot/session/list: the folder\'s chats', (listed.result?.sessions as { sessionId: string }[]).some((x) => x.sessionId === sid3), listed);
+  const renamed = await acp.call(ACP_EXT.sessionRename, { sessionId: sid3, cwd: '/repo', title: 'Auth review' });
+  const relisted = await acp.call(ACP_EXT.sessionList, { cwd: '/repo' });
+  check('acp _localpilot/session/rename', !!renamed.result && (relisted.result?.sessions as { sessionId: string; title: string }[]).find((x) => x.sessionId === sid3)?.title === 'Auth review');
+  check('acp rename: empty title and unknown chat are refused', (await acp.call(ACP_EXT.sessionRename, { sessionId: sid3, title: ' ' })).error?.code === -32602 && (await acp.call(ACP_EXT.sessionRename, { sessionId: 'nope', title: 'x' })).error?.code === -32602);
+  const deleted = await acp.call(ACP_EXT.sessionDelete, { sessionId: sid3, cwd: '/repo' });
+  const afterDelete = await acp.call(ACP_EXT.sessionList, { cwd: '/repo' });
+  check('acp _localpilot/session/delete: gone from the list and the server', !!deleted.result && !(afterDelete.result?.sessions as { sessionId: string }[]).some((x) => x.sessionId === sid3) && (await acp.call('session/prompt', { sessionId: sid3, prompt: [{ type: 'text', text: 'x' }] })).error?.code === -32602);
+  const bare = acpClient({ ...stubAcpHost(), listSessions: undefined, renameSession: undefined, deleteSession: undefined }, () => undefined);
+  const bareInit = await bare.call('initialize', { protocolVersion: 1 });
+  check('acp: a host without session storage advertises only code/plan and refuses the session methods', JSON.stringify((bareInit.result?.agentCapabilities as { _meta: { localpilot: { methods: string[] } } })._meta.localpilot.methods) === JSON.stringify([ACP_EXT.codePlan]) && (await bare.call(ACP_EXT.sessionList, {})).error?.code === -32601);
+  const extHost = { ...stubAcpHost(), extensions: { '_localpilot/providers/list': async (p: Record<string, unknown>) => ({ providers: [], probe: p.probe }), 'not-an-extension': async () => 'x' } };
+  const ext = acpClient(extHost, () => undefined);
+  const extInit = await ext.call('initialize', { protocolVersion: 1 });
+  check('acp management: host extension methods are advertised (only `_` names) and dispatched', (extInit.result?.agentCapabilities as { _meta: { localpilot: { methods: string[] } } })._meta.localpilot.methods.includes('_localpilot/providers/list') && !(extInit.result?.agentCapabilities as { _meta: { localpilot: { methods: string[] } } })._meta.localpilot.methods.includes('not-an-extension') && JSON.stringify((await ext.call('_localpilot/providers/list', { probe: false })).result) === '{"providers":[],"probe":false}' && (await ext.call('not-an-extension')).error?.code === -32601);
+  check('acp management: command lines split like a shell', JSON.stringify(splitCommandLine(`npx -y "@scope/server x" --dir 'C:\\My Dir' a\\ b ""`)) === JSON.stringify(['npx', '-y', '@scope/server x', '--dir', 'C:\\My Dir', 'a b', '']), splitCommandLine(`npx -y "@scope/server x" --dir 'C:\\My Dir' a\\ b ""`));
+  check('acp management: only allow-listed settings with valid values', MANAGED_SETTINGS['approvals.terminal']('safe') && !MANAGED_SETTINGS['approvals.write']('safe') && MANAGED_SETTINGS.maxIterations(40) && !MANAGED_SETTINGS.maxIterations(0) && !MANAGED_SETTINGS.maxIterations(2.5) && !('providers' in MANAGED_SETTINGS) && !('mcpServers' in MANAGED_SETTINGS));
+  check('acp management: settings use the keys the agent reads (memory.enabled, max steps 5–500)', MANAGED_SETTINGS['memory.enabled'](false) && !('memoryEnabled' in MANAGED_SETTINGS) && settingKey('memoryEnabled') === 'memory.enabled' && settingKey('maxIterations') === 'maxIterations' && MANAGED_SETTINGS.maxIterations(5) && MANAGED_SETTINGS.maxIterations(500) && !MANAGED_SETTINGS.maxIterations(4) && !MANAGED_SETTINGS.maxIterations(1000));
+  const locks = { locked: { 'telemetry.enabled': 'Set by your organization' }, disabledOptions: { 'approvals.terminal': ['always'] } };
+  check('acp management: the organization policy refuses locked settings and floored values', !!policyRefusal(locks, 'telemetry.enabled', false) && !!policyRefusal(locks, 'approvals.terminal', 'always') && !policyRefusal(locks, 'approvals.terminal', 'ask') && !policyRefusal(locks, 'approvals.terminal', null) && !policyRefusal(undefined, 'telemetry.enabled', false));
+  check('acp management: gallery tags become per-runtime downloads', JSON.stringify(galleryInstalls('ollama', { model: 'qwen3:8b', tag: '8b' })) === JSON.stringify([{ target: 'ollama', ref: 'qwen3:8b' }]) && JSON.stringify(galleryInstalls('docker', { model: 'ai/qwen3:8B-Q4_K_M', tag: '8B-Q4_K_M' })) === JSON.stringify([{ target: 'docker', ref: 'ai/qwen3:8B-Q4_K_M' }]) && JSON.stringify(galleryInstalls('huggingface', { model: 'hf.co/org/repo:Q4_K_M', tag: 'Q4_K_M' })) === JSON.stringify([{ target: 'ollama', ref: 'hf.co/org/repo:Q4_K_M' }, { target: 'lmstudio', ref: 'org/repo@q4_k_m' }]), galleryInstalls('huggingface', { model: 'hf.co/org/repo:Q4_K_M', tag: 'Q4_K_M' }));
+  const bareManage = manageMethods({ version: '0', providers: {} as never, cwd: () => os.tmpdir() });
+  const noModels = await bareManage['_localpilot/models/pull']({ model: 'qwen3:8b' }).then(() => 0, (e: { code?: number }) => e.code);
+  check('acp management: the gallery, skills, memory and sign-in methods exist; without a model manager or skills they say so', ['_localpilot/models/gallery', '_localpilot/models/galleryTags', '_localpilot/skills/list', '_localpilot/skills/setEnabled', '_localpilot/skills/remove', '_localpilot/memory/save', '_localpilot/mcp/auth'].every((m) => typeof bareManage[m] === 'function') && noModels === -32601 && JSON.stringify(await bareManage['_localpilot/skills/list']({})) === JSON.stringify({ available: false, skills: [], agents: [] }));
   check('acp prompt blocks: text, resources, links, images', JSON.stringify(promptFromBlocks([{ type: 'text', text: 'see' }, { type: 'resource', resource: { uri: 'file:///a.ts', text: 'x' } }, { type: 'resource_link', uri: 'file:///b.ts', name: 'b' }, { type: 'image', data: 'AAA', mimeType: 'image/png' }])) === JSON.stringify({ text: 'see\n\n<file path="/a.ts">\nx\n</file>\n\n@/b.ts', images: ['AAA'] }));
   check('acp tool kinds', toolKind('read_file') === 'read' && toolKind('edit_file') === 'edit' && toolKind('run_command') === 'execute' && toolKind('grep_search') === 'search');
 

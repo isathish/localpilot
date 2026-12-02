@@ -15,7 +15,14 @@ public enum MarkdownBlockKind
 }
 
 /// <summary>A block of an answer: the chat renders paragraphs as wrapped text and code as a monospace box with Copy.</summary>
-public sealed record MarkdownBlock(MarkdownBlockKind Kind, string Text, int Level = 0, string? Language = null, string? Marker = null);
+public sealed record MarkdownBlock(MarkdownBlockKind Kind, string Text, int Level = 0, string? Language = null, string? Marker = null)
+{
+    /// <summary>Code blocks: the file the block is for (<see cref="CodeTargets"/>), or null.</summary>
+    public string? FilePath { get; init; }
+
+    /// <summary>Code blocks: the closing fence was seen (false while the block is still streaming).</summary>
+    public bool IsClosed { get; init; } = true;
+}
 
 /// <summary>
 /// Splits markdown into blocks for a native (non-HTML) rendering: fenced code (also while it is still streaming),
@@ -64,7 +71,13 @@ public static partial class MarkdownBlocks
                     code.Append(code.Length > 0 ? "\n" : string.Empty).Append(lines[j]);
                 }
 
-                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Code, code.ToString(), Language: lang.Length > 0 ? lang : null));
+                string body = code.ToString();
+                string language = CodeTargets.Language(lang);
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Code, body, Language: language.Length > 0 ? language : null)
+                {
+                    FilePath = CodeTargets.Find(lang, i > 0 ? lines[i - 1] : null, body.Split('\n', 2)[0]),
+                    IsClosed = j < lines.Length,
+                });
                 i = j;
                 continue;
             }
@@ -151,30 +164,31 @@ public static partial class MarkdownBlocks
         return text;
     }
 
-    [GeneratedRegex(@"^\s*(```+|~~~+)(.*)$")]
-    private static partial Regex FencePattern();
+    // A cached Regex rather than [GeneratedRegex]: this assembly also builds for .NET Framework (the SSMS package).
+    private static Regex? s_FencePattern;
+    private static Regex FencePattern() => s_FencePattern ??= new Regex(@"^\s*(```+|~~~+)(.*)$");
 
-    [GeneratedRegex(@"^(#{1,6})\s+(.*)$")]
-    private static partial Regex HeadingPattern();
+    private static Regex? s_HeadingPattern;
+    private static Regex HeadingPattern() => s_HeadingPattern ??= new Regex(@"^(#{1,6})\s+(.*)$");
 
-    [GeneratedRegex(@"^\s*([-*_])(\s*\1){2,}\s*$")]
-    private static partial Regex RulePattern();
+    private static Regex? s_RulePattern;
+    private static Regex RulePattern() => s_RulePattern ??= new Regex(@"^\s*([-*_])(\s*\1){2,}\s*$");
 
-    [GeneratedRegex(@"^(\s*)([-*+]|\d+[.)])\s+(.*)$")]
-    private static partial Regex ListPattern();
+    private static Regex? s_ListPattern;
+    private static Regex ListPattern() => s_ListPattern ??= new Regex(@"^(\s*)([-*+]|\d+[.)])\s+(.*)$");
 
-    [GeneratedRegex(@"^\[([ xX])\]\s+")]
-    private static partial Regex TaskPattern();
+    private static Regex? s_TaskPattern;
+    private static Regex TaskPattern() => s_TaskPattern ??= new Regex(@"^\[([ xX])\]\s+");
 
-    [GeneratedRegex(@"^\|?\s*:?-{2,}")]
-    private static partial Regex TableRulePattern();
+    private static Regex? s_TableRulePattern;
+    private static Regex TableRulePattern() => s_TableRulePattern ??= new Regex(@"^\|?\s*:?-{2,}");
 
-    [GeneratedRegex(@"\[([^\]]+)\]\(([^)\s]+)\)")]
-    private static partial Regex LinkPattern();
+    private static Regex? s_LinkPattern;
+    private static Regex LinkPattern() => s_LinkPattern ??= new Regex(@"\[([^\]]+)\]\(([^)\s]+)\)");
 
-    [GeneratedRegex(@"(\*\*|__)(.+?)\1")]
-    private static partial Regex BoldPattern();
+    private static Regex? s_BoldPattern;
+    private static Regex BoldPattern() => s_BoldPattern ??= new Regex(@"(\*\*|__)(.+?)\1");
 
-    [GeneratedRegex(@"`([^`]+)`")]
-    private static partial Regex CodeSpanPattern();
+    private static Regex? s_CodeSpanPattern;
+    private static Regex CodeSpanPattern() => s_CodeSpanPattern ??= new Regex(@"`([^`]+)`");
 }

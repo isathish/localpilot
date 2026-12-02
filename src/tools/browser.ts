@@ -3,7 +3,9 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { Tool } from '../types';
+import { fileURLToPath, pathToFileURL } from 'url';
+import { Tool, ToolContext } from '../types';
+import { resolveWorkspacePath } from './fs';
 import { ImageAttachment, readImage } from '../ui/images';
 import { formatReport, hasWebSocket, InspectAction, InspectReport, inspectPage } from './cdp';
 
@@ -89,10 +91,13 @@ export function normalizeUrl(raw: string): string {
   if (!url) {
     throw new Error('url is required');
   }
-  if (/^localhost(:\d+)?(\/|$)/i.test(url) || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(url)) {
+  if (/^[a-z]:[\\/]/i.test(url) || /^\\\\[^\\]/.test(url)) {
+    // A Windows path (C:\…, C:/…, \\server\share\…): its drive letter is not a URL scheme.
+    url = pathToFileURL(path.resolve(url)).href;
+  } else if (/^localhost(:\d+)?(\/|$)/i.test(url) || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(url)) {
     url = `http://${url}`;
   } else if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) {
-    url = /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(url) ? `https://${url}` : `file://${path.resolve(url)}`;
+    url = /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(url) ? `https://${url}` : pathToFileURL(path.resolve(url)).href;
   }
   const u = new URL(url);
   if (!['http:', 'https:', 'file:'].includes(u.protocol)) {
@@ -212,6 +217,35 @@ export async function inspectUrl(rawUrl: string, opts: Partial<Omit<Parameters<t
   return inspectPage(browser, url, { ...opts, width, height, waitMs });
 }
 
+/** Local files `open_browser` hands to the browser: pages, images and PDFs, never an app, script or `.command` the OS would run. */
+const VIEWABLE_FILE = /\.(html?|xhtml|svg|pdf|png|jpe?g|gif|webp|txt|json|md)$/i;
+
+/**
+ * A URL from the model: like {@link normalizeUrl}, but a bare path resolves against the agent's workspace (not the
+ * Extension Host's working directory) and a `file:` URL must name a file inside the workspace — the browser tools
+ * would otherwise render any file on the machine (`~/.ssh/id_rsa`) into a screenshot. With `open`, the file must also
+ * be something a browser displays.
+ */
+export function toolUrl(raw: unknown, ctx: ToolContext, open = false): string {
+  const text = String(raw ?? '').trim();
+  const root = ctx.workspaceRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const bare = !!text && !/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^localhost(:\d+)?(\/|$)/i.test(text) && !/^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(text) && !/^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(text);
+  const url = normalizeUrl(bare && root && !path.isAbsolute(text) ? path.join(root, text) : text);
+  if (!url.startsWith('file:')) {
+    return url;
+  }
+  const file = fileURLToPath(url);
+  try {
+    resolveWorkspacePath(file, ctx);
+  } catch {
+    throw new Error(`${file} is outside the workspace; the browser tools only open local files inside it.`);
+  }
+  if (open && !VIEWABLE_FILE.test(file)) {
+    throw new Error(`${path.basename(file)} is not a page, image or PDF; open_browser only shows those.`);
+  }
+  return url;
+}
+
 /** Opens a URL in VS Code's Simple Browser beside the editor; falls back to the system browser (file: URLs, missing extension). */
 export async function openInBrowser(rawUrl: string, external = false): Promise<'simple' | 'external'> {
   const url = normalizeUrl(rawUrl);
@@ -254,10 +288,10 @@ export const openBrowserTool: Tool = {
       required: ['url'],
     },
   },
-  async execute(args) {
+  async execute(args, ctx) {
     try {
-      const where = await openInBrowser(String(args.url ?? ''), args.external === true);
-      const url = normalizeUrl(String(args.url ?? ''));
+      const url = toolUrl(args.url, ctx, true);
+      const where = await openInBrowser(url, args.external === true);
       return { content: `Opened ${url} in ${where === 'simple' ? 'the VS Code browser view beside the editor' : 'the system browser'}.`, data: { url, where } };
     } catch (e) {
       return { content: e instanceof Error ? e.message : String(e), isError: true };
@@ -294,13 +328,14 @@ export const browserScreenshotTool: Tool = {
       signal: ctx.signal,
     };
     try {
-      if (!(await ctx.requestApproval('Load page in headless browser', normalizeUrl(String(args.url ?? '')), 'network'))) {
+      const target = toolUrl(args.url, ctx);
+      if (!(await ctx.requestApproval('Load page in headless browser', target, 'network'))) {
         return { content: 'User declined loading the page.', isError: true };
       }
-      ctx.progress(`Rendering ${String(args.url ?? '')}…`);
+      ctx.progress(`Rendering ${target}…`);
       let shot: ImageAttachment & { url: string; width: number; height: number; browser: string; note?: string };
       try {
-        const r = await inspectUrl(String(args.url ?? ''), { ...o, progress: (t) => ctx.progress(t) });
+        const r = await inspectUrl(target, { ...o, progress: (t) => ctx.progress(t) });
         const errors = r.console.filter((c) => c.level === 'error').length;
         const failed = r.network.filter((e) => e.error || (e.status ?? 0) >= 400).length;
         shot = { name: shotName(r.finalUrl), data: r.screenshot ?? '', mime: 'image/png', url: r.finalUrl, width: r.width, height: r.height, browser: 'DevTools', note: `${r.title ? `"${r.title}"` : ''}${r.status ? ` HTTP ${r.status}` : ''}${errors || failed ? ` · ${errors} console error${errors === 1 ? '' : 's'}, ${failed} failed request${failed === 1 ? '' : 's'} — run browser_inspect for details` : ' · no console errors or failed requests'}`.trim() };
@@ -311,7 +346,7 @@ export const browserScreenshotTool: Tool = {
         if (ctx.signal.aborted) {
           throw e;
         }
-        shot = await captureUrl(String(args.url ?? ''), o);
+        shot = await captureUrl(target, o);
       }
       const { url, width, height, browser, note, ...image } = shot;
       const data: ToolImageData = { image, url, caption: `Screenshot of ${url} (${width}×${height})` };
@@ -360,11 +395,12 @@ export const browserInspectTool: Tool = {
   },
   async execute(args, ctx) {
     try {
-      if (!(await ctx.requestApproval('Inspect page in headless browser', normalizeUrl(String(args.url ?? '')), 'network'))) {
+      const target = toolUrl(args.url, ctx);
+      if (!(await ctx.requestApproval('Inspect page in headless browser', target, 'network'))) {
         return { content: 'User declined loading the page.', isError: true };
       }
       const actions = Array.isArray(args.actions) ? (args.actions as InspectAction[]).filter((a) => a && typeof a === 'object').slice(0, 20) : undefined;
-      const r = await inspectUrl(String(args.url ?? ''), {
+      const r = await inspectUrl(target, {
         width: typeof args.width === 'number' ? args.width : undefined,
         height: typeof args.height === 'number' ? args.height : undefined,
         fullPage: args.full_page === true,

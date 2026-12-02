@@ -103,6 +103,37 @@ public sealed class AcpClient : IAsyncDisposable
     public Task SetModelAsync(string sessionId, string modelId, CancellationToken cancellationToken = default) =>
         this.rpc.RequestAsync(AcpMethods.SessionSetModel, new JsonObject { ["sessionId"] = sessionId, ["modelId"] = modelId }, cancellationToken);
 
+    /// <summary>Calls one of the agent's <c>_localpilot/…</c> extension methods (settings and management).</summary>
+    public Task<JsonNode?> CallExtensionAsync(string method, JsonObject? parameters = null, CancellationToken cancellationToken = default) =>
+        this.rpc.RequestAsync(method, parameters ?? new JsonObject(), cancellationToken);
+
+    /// <summary><c>_localpilot/code/plan</c>: what applying <paramref name="code"/> to a file with <paramref name="current"/> text does.</summary>
+    public async Task<CodePlan> PlanCodeAsync(string? current, string code, CancellationToken cancellationToken = default)
+    {
+        var p = new JsonObject { ["code"] = code };
+        if (current is not null)
+        {
+            p["current"] = current;
+        }
+
+        return CodePlan.Parse(await this.rpc.RequestAsync(AcpMethods.CodePlan, p, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary><c>_localpilot/session/list</c>: the folder's saved chats, newest first.</summary>
+    public async Task<IReadOnlyList<SavedChat>> ListSessionsAsync(string cwd, CancellationToken cancellationToken = default)
+    {
+        var result = await this.rpc.RequestAsync(AcpMethods.SessionList, new JsonObject { ["cwd"] = cwd }, cancellationToken).ConfigureAwait(false);
+        return Json.Items(result?["sessions"]).Select(SavedChat.Parse).Where(c => c.SessionId.Length > 0).OrderByDescending(c => c.UpdatedAt).ToList();
+    }
+
+    /// <summary><c>_localpilot/session/rename</c>.</summary>
+    public Task RenameSessionAsync(string sessionId, string cwd, string title, CancellationToken cancellationToken = default) =>
+        this.rpc.RequestAsync(AcpMethods.SessionRename, new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd, ["title"] = title }, cancellationToken);
+
+    /// <summary><c>_localpilot/session/delete</c>.</summary>
+    public Task DeleteSessionAsync(string sessionId, string cwd, CancellationToken cancellationToken = default) =>
+        this.rpc.RequestAsync(AcpMethods.SessionDelete, new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd }, cancellationToken);
+
     private void OnNotification(string method, JsonNode? parameters)
     {
         if (method == AcpMethods.SessionUpdate)
@@ -182,9 +213,9 @@ public sealed class AcpClient : IAsyncDisposable
         }
 
         var lines = text.Split('\n');
-        int start = Math.Clamp((line ?? 1) - 1, 0, lines.Length);
-        int count = Math.Clamp(limit ?? lines.Length, 0, lines.Length - start);
-        return string.Join('\n', lines, start, count);
+        int start = Math.Min(Math.Max((line ?? 1) - 1, 0), lines.Length);
+        int count = Math.Min(Math.Max(limit ?? lines.Length, 0), lines.Length - start);
+        return string.Join("\n", lines, start, count);
     }
 
     public ValueTask DisposeAsync() => this.rpc.DisposeAsync();

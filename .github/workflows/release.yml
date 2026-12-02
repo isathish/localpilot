@@ -21,7 +21,10 @@ name: Release
 # publish  only then tags the commit, creates the GitHub Release with the changelog section as notes
 #          and publishes to the VS Code Marketplace and Open VSX, then redeploys the website so it
 #          shows the new version. A failed publish fails the run;
-#          re-run "Publish to Marketplace" for that tag to retry without a new version. It runs in the
+#          re-run the job (or "Publish to Marketplace" for that tag) to retry without a new version: every step
+#          tolerates what an earlier attempt already did (the tag, the GitHub Release, a version already on the
+#          VS Code Marketplace, Open VSX or the Visual Studio Marketplace). Open VSX is optional (OVSX_PAT) and
+#          its failure is only reported. It runs in the
 #          "marketplace" environment: add required reviewers to it (Settings → Environments) to make
 #          every release wait for a maintainer's approval before anything is tagged or published.
 on:
@@ -34,13 +37,18 @@ on:
         description: Existing tag to (re)release, e.g. v0.2.0. Leave empty to release the untagged version on main.
         required: false
 
+# Read-only by default; the jobs that push, tag, release or dispatch workflows ask for more below.
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
+
+env:
+  # Pinned publishing CLIs (npx would otherwise fetch whatever is latest at release time). Bump deliberately.
+  VSCE: '@vscode/vsce@4.1.1'
+  OVSX: 'ovsx@1.4.0'
 
 jobs:
   prepare:
@@ -64,11 +72,20 @@ jobs:
         run: node scripts/check-version.js
       - name: Compare package.json version with existing tags
         id: decide
+        env:
+          # Through the environment, never spliced into the script: the dispatch input is free text.
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          EVENT: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          BEFORE: ${{ github.event.before }}
         run: |
           PKG_VERSION=$(node -p "require('./package.json').version")
           SHA=$(git rev-parse HEAD)
-          if [ -n "${{ github.event.inputs.tag }}" ] || [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [ -n "$INPUT_TAG" ] || [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+            if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag must look like v1.2.3"; exit 1
+            fi
             if [ "${TAG#v}" != "$PKG_VERSION" ]; then
               echo "::error::Tag $TAG does not match package.json version $PKG_VERSION"; exit 1
             fi
@@ -81,8 +98,8 @@ jobs:
               echo "tag_exists=true" >> "$GITHUB_OUTPUT"
               # Already released: decide whether the commits pushed since that tag earn an automatic bump.
               BUMP=""
-              if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.actor }}" != "github-actions[bot]" ]; then
-                BUMP=$(node scripts/auto-bump.js "$TAG" "${{ github.event.before }}..$SHA")
+              if [ "$EVENT" = "push" ] && [ "$ACTOR" != "github-actions[bot]" ]; then
+                BUMP=$(node scripts/auto-bump.js "$TAG" "$BEFORE..$SHA")
               fi
               if [ -n "$BUMP" ]; then
                 echo "::notice::$TAG is already released; the pushed commits earn a $BUMP bump. Bumping main and starting a new release run."
@@ -107,6 +124,9 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release != 'true' && needs.prepare.outputs.bump != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push the release commit to main
+      actions: write    # start the Release workflow for it
     # release.js --ci compiles, runs the smoke tests and packages the VSIX before committing.
     timeout-minutes: 30
     steps:
@@ -142,7 +162,12 @@ jobs:
           HEAD_SHA=$(git rev-parse HEAD)
           # A minute of slack for clock skew between the runner and GitHub.
           SINCE=$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)
-          gh workflow run release.yml --ref main
+          # The dispatch API sometimes answers HTTP 500; without a retry the bump commit stays on main unreleased.
+          for i in 1 2 3 4 5; do
+            gh workflow run release.yml --ref main && break
+            if [ "$i" = 5 ]; then echo "::error::Could not start the Release workflow; run it from the Actions tab to release v${version}."; exit 1; fi
+            sleep $((i * 10))
+          done
           # Link only the run this dispatch started: a workflow_dispatch run on the bump commit created after it.
           RUN=""
           for i in $(seq 1 12); do
@@ -197,7 +222,7 @@ jobs:
       - name: Package VSIX
         run: |
           V="${{ needs.prepare.outputs.version }}"
-          npx @vscode/vsce package --no-dependencies --readme-path MARKETPLACE.md --out "localpilot-$V.vsix"
+          npx --yes "$VSCE" package --no-dependencies --readme-path MARKETPLACE.md --out "localpilot-$V.vsix"
           cp "localpilot-$V.vsix" localpilot.vsix
           sha256sum "localpilot-$V.vsix" localpilot.vsix > SHA256SUMS.txt
           unzip -p "localpilot-$V.vsix" extension/package.json | node -e '
@@ -207,8 +232,9 @@ jobs:
           V="${{ needs.prepare.outputs.version }}"
           TAG="${{ needs.prepare.outputs.tag }}"
           PREV="${{ needs.prepare.outputs.previous_tag }}"
+          # The "## X.Y.Z — date" section (also "## [X.Y.Z]" / "## vX.Y.Z"); exact, so 1.2.3 never picks up 11.2.3.
           awk -v v="$V" '
-            /^## / { if (found) exit; if (index($0, v)) { found=1; next } }
+            /^## / { if (found) exit; h=$2; gsub(/^\[?v?|\]$/, "", h); if (h == v) { found=1; next } }
             found { print }
           ' CHANGELOG.md > RELEASE_NOTES.md
           if ! grep -q '^[-*] ' RELEASE_NOTES.md; then echo "::error::CHANGELOG.md has no entries for $V"; exit 1; fi
@@ -326,8 +352,25 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $vsix = Get-ChildItem visualstudio/src/LocalPilot.VisualStudio/bin/Release -Recurse -Filter *.vsix | Select-Object -First 1
-          if (-not $vsix) { Write-Error "No .vsix was produced"; exit 1 }
+          # Version and contents (CLI, runtime assets, licence, images): the same check as CI.
+          ./visualstudio/build/check-vsix.ps1 -Out "localpilot-visualstudio-$env:VERSION.vsix"
+          $hash = (Get-FileHash "localpilot-visualstudio-$env:VERSION.vsix" -Algorithm SHA256).Hash.ToLower()
+          # LF, not Out-File's CRLF: the publish job checks it with sha256sum, which would read the name with a trailing \r.
+          [IO.File]::WriteAllText("$PWD/SHA256SUMS-visualstudio.txt", "$hash  localpilot-visualstudio-$env:VERSION.vsix`n")
+      - name: Build, name and check the SSMS VSIX
+        # LocalPilot for SQL Server Management Studio 21/22 (in-process VSSDK package; Visual Studio's MSBuild). SSMS has
+        # no Marketplace, so this VSIX is only attached to the GitHub Release.
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -prerelease -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { Write-Error "No MSBuild on this runner"; exit 1 }
+          & $msbuild visualstudio/src/LocalPilot.Ssms/LocalPilot.Ssms.csproj -restore -p:Configuration=Release -v:minimal -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vsix = Get-ChildItem visualstudio/src/LocalPilot.Ssms/bin/Release -Recurse -Filter *.vsix | Select-Object -First 1
+          if (-not $vsix) { Write-Error "No SSMS .vsix was produced"; exit 1 }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead($vsix.FullName)
           try {
@@ -335,16 +378,16 @@ jobs:
             $xml = [xml]$reader.ReadToEnd(); $reader.Dispose()
           } finally { $zip.Dispose() }
           $version = $xml.PackageManifest.Metadata.Identity.Version
-          if (-not $version.StartsWith($env:VERSION)) { Write-Error "VSIX carries $version, expected $env:VERSION"; exit 1 }
-          Copy-Item $vsix.FullName "localpilot-visualstudio-$env:VERSION.vsix"
-          $hash = (Get-FileHash "localpilot-visualstudio-$env:VERSION.vsix" -Algorithm SHA256).Hash.ToLower()
-          # LF, not Out-File's CRLF: the publish job checks it with sha256sum, which would read the name with a trailing \r.
-          [IO.File]::WriteAllText("$PWD/SHA256SUMS-visualstudio.txt", "$hash  localpilot-visualstudio-$env:VERSION.vsix`n")
+          if (-not $version.StartsWith($env:VERSION)) { Write-Error "SSMS VSIX carries $version, expected $env:VERSION"; exit 1 }
+          Copy-Item $vsix.FullName "localpilot-ssms-$env:VERSION.vsix"
+          $hash = (Get-FileHash "localpilot-ssms-$env:VERSION.vsix" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::AppendAllText("$PWD/SHA256SUMS-visualstudio.txt", "$hash  localpilot-ssms-$env:VERSION.vsix`n")
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: release-visualstudio-${{ needs.prepare.outputs.version }}
           path: |
             localpilot-visualstudio-${{ needs.prepare.outputs.version }}.vsix
+            localpilot-ssms-${{ needs.prepare.outputs.version }}.vsix
             SHA256SUMS-visualstudio.txt
           retention-days: 30
           if-no-files-found: error
@@ -356,6 +399,8 @@ jobs:
     name: Publish Visual Studio extension
     needs: [prepare, publish, verify-visualstudio]
     runs-on: windows-latest
+    permissions:
+      contents: write   # attach the VSIX to the GitHub Release
     timeout-minutes: 20
     environment:
       name: marketplace
@@ -381,7 +426,7 @@ jobs:
         run: |
           sed -i 's/\r$//' SHA256SUMS-visualstudio.txt   # tolerate a CRLF file from an older run
           sha256sum -c SHA256SUMS-visualstudio.txt
-          gh release upload "$TAG" "localpilot-visualstudio-$VERSION.vsix" SHA256SUMS-visualstudio.txt --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" "localpilot-visualstudio-$VERSION.vsix" "localpilot-ssms-$VERSION.vsix" SHA256SUMS-visualstudio.txt --clobber --repo "$GITHUB_REPOSITORY"
       - name: Publish to the Visual Studio Marketplace
         id: vsmarketplace
         continue-on-error: true
@@ -402,6 +447,19 @@ jobs:
           $nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
           $publisher = Get-ChildItem (Join-Path $nuget 'microsoft.vssdk.buildtools') -Recurse -Filter VsixPublisher.exe | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $publisher) { Write-Error "VsixPublisher.exe not found in Microsoft.VSSDK.BuildTools"; exit 1 }
+          # Re-runs must not fail on a version already published: the Marketplace rejects a second upload of it.
+          # The manifest carries four parts (1.12.0.0), the release three.
+          $manifest = Get-Content visualstudio/publishManifest.json -Raw | ConvertFrom-Json
+          $id = "$($manifest.publisher).$($manifest.identity.internalName)"
+          try {
+            $body = @{ filters = @(@{ criteria = @(@{ filterType = 7; value = $id }) }); flags = 1 } | ConvertTo-Json -Depth 6
+            $res = Invoke-RestMethod -Method Post -Uri 'https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery' -ContentType 'application/json' -Headers @{ Accept = 'application/json;api-version=3.0-preview.1' } -Body $body -TimeoutSec 60
+            $listed = @($res.results[0].extensions | ForEach-Object { $_.versions.version })
+          } catch { $listed = @(); Write-Output "::warning::Could not query the Visual Studio Marketplace for $($id): $_" }
+          if ($listed | Where-Object { $_ -eq $env:VERSION -or $_ -eq "$($env:VERSION).0" }) {
+            Write-Output "::notice::$id $env:VERSION is already on the Visual Studio Marketplace; not publishing it again."
+            "status=already published" >> $env:GITHUB_OUTPUT; exit 0
+          }
           $out = & $publisher.FullName publish -payload "localpilot-visualstudio-$env:VERSION.vsix" -publishManifest visualstudio/publishManifest.json -personalAccessToken $env:VSCE_PAT -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02" 2>&1
           $code = $LASTEXITCODE
           $out | ForEach-Object { Write-Output $_ }
@@ -425,6 +483,9 @@ jobs:
     name: Tag, release & publish
     needs: [prepare, verify, verify-os, verify-cli-node]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the tag and the GitHub Release
+      actions: write    # start the Docs workflow
     timeout-minutes: 60
     # Holds the publishing secrets. Maintainers add required reviewers to this environment (Settings → Environments →
     # marketplace) so every release waits for an approval here; until then it runs straight through.
@@ -452,10 +513,20 @@ jobs:
 
       - name: Create tag
         if: needs.prepare.outputs.tag_exists != 'true'
+        env:
+          SHA: ${{ needs.prepare.outputs.sha }}
         run: |
+          # A re-run of this job after a later step failed finds the tag it pushed the first time.
+          git fetch --tags --force --quiet origin
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            if [ "$(git rev-list -n 1 "$TAG")" != "$SHA" ]; then
+              echo "::error::$TAG already exists on another commit ($(git rev-list -n 1 "$TAG")), not $SHA"; exit 1
+            fi
+            echo "::notice::$TAG already points at $SHA (an earlier attempt of this run created it)."; exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "LocalPilot $TAG" "${{ needs.prepare.outputs.sha }}"
+          git tag -a "$TAG" -m "LocalPilot $TAG" "$SHA"
           git push origin "$TAG"
 
       - name: Create GitHub Release
@@ -477,22 +548,32 @@ jobs:
             echo "status=skipped" >> "$GITHUB_OUTPUT"; exit 0
           fi
           # Re-running a release (e.g. to publish the Visual Studio extension) must not fail on a version already published.
-          if npx @vscode/vsce show "$(node -p "require('./package.json').publisher").$(node -p "require('./package.json').name")" --json 2>/dev/null \
+          if npx --yes "$VSCE" show "$(node -p "require('./package.json').publisher").$(node -p "require('./package.json').name")" --json 2>/dev/null \
             | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{process.exit(JSON.parse(d).versions.some(v=>v.version===process.env.VERSION)?0:1)}catch{process.exit(1)}})'; then
             echo "::notice::$VERSION is already on the VS Code Marketplace; not publishing it again."
             echo "status=already published" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          npx @vscode/vsce publish --no-dependencies --packagePath "localpilot-$VERSION.vsix"
+          # --skip-duplicate: the Marketplace can take minutes to list a version that a failed attempt did upload.
+          npx --yes "$VSCE" publish --no-dependencies --skip-duplicate --packagePath "localpilot-$VERSION.vsix"
           echo "status=published" >> "$GITHUB_OUTPUT"
 
       - name: Publish to Open VSX
         id: ovsx
+        # Optional registry: a failure is reported in the summary but does not hold back the Visual Studio extension.
+        continue-on-error: true
         run: |
           if [ -z "$OVSX_PAT" ]; then
             echo "::warning::OVSX_PAT secret is not set; skipped Open VSX."
             echo "status=skipped" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          npx ovsx publish "localpilot-$VERSION.vsix" -p "$OVSX_PAT"
+          # ovsx reads the token from OVSX_PAT; never on the command line. The first publish needs the namespace
+          # (the package.json publisher) to exist; creating it is a no-op error when it already does.
+          PUB=$(node -p "require('./package.json').publisher")
+          npx --yes "$OVSX" verify-pat "$PUB" >/dev/null 2>&1 || npx --yes "$OVSX" create-namespace "$PUB" || true
+          if ! npx --yes "$OVSX" publish "localpilot-$VERSION.vsix" --skip-duplicate; then
+            echo "::warning::Open VSX publish failed; re-run this job or 'Publish to Marketplace' (target openvsx) for $TAG."
+            echo "status=failed" >> "$GITHUB_OUTPUT"; exit 1
+          fi
           echo "status=published" >> "$GITHUB_OUTPUT"
 
       - name: Redeploy the website

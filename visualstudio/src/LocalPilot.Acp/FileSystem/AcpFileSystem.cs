@@ -20,7 +20,7 @@ public interface IAcpFileSystem
 public sealed class DiskFileSystem : IAcpFileSystem
 {
     public async Task<string> ReadTextFileAsync(string path, CancellationToken cancellationToken) =>
-        await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+        await NetCompat.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
 
     public async Task WriteTextFileAsync(string path, string content, CancellationToken cancellationToken)
     {
@@ -34,11 +34,11 @@ public sealed class DiskFileSystem : IAcpFileSystem
         if (File.Exists(path))
         {
             var head = new byte[3];
-            await using var f = File.OpenRead(path);
+            using var f = File.OpenRead(path);
             bom = await f.ReadAsync(head, cancellationToken).ConfigureAwait(false) == 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF;
         }
 
-        await File.WriteAllTextAsync(path, content, new UTF8Encoding(bom), cancellationToken).ConfigureAwait(false);
+        await NetCompat.WriteAllTextAsync(path, content, new UTF8Encoding(bom), cancellationToken).ConfigureAwait(false);
     }
 }
 
@@ -90,6 +90,47 @@ public sealed class TrackingFileSystem : IAcpFileSystem
         var change = known ? prior! with { After = content, Writes = prior!.Writes + 1 } : new ChangedFile(path, before, content, 1);
         this.changes[path] = change;
         this.FileChanged?.Invoke(change);
+    }
+
+    /// <summary>A file left the list (kept or undone).</summary>
+    public event Action<string>? FileForgotten;
+
+    /// <summary>Keep: the change stays and leaves the review list.</summary>
+    public bool Forget(string path)
+    {
+        if (!this.changes.TryRemove(path, out _))
+        {
+            return false;
+        }
+
+        this.FileForgotten?.Invoke(path);
+        return true;
+    }
+
+    /// <summary>
+    /// Undo: writes the text from before the agent's first write back (through the wrapped file system, so in Visual
+    /// Studio it is one editor undo step), or deletes a file the agent created. The file leaves the review list.
+    /// </summary>
+    public async Task<bool> RevertAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!this.changes.TryGetValue(path, out var change))
+        {
+            return false;
+        }
+
+        if (change.IsNew)
+        {
+            if (File.Exists(change.Path))
+            {
+                File.Delete(change.Path);
+            }
+        }
+        else
+        {
+            await this.inner.WriteTextFileAsync(change.Path, change.Before!, cancellationToken).ConfigureAwait(false);
+        }
+
+        return this.Forget(path);
     }
 
     /// <summary>Forgets the changes (a new chat).</summary>

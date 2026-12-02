@@ -57,7 +57,7 @@
   }
 }
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; font-size: 16px; }
+html { scroll-behavior: smooth; font-size: 16px; scroll-padding-top: 88px; } /* anchors land below the sticky nav */
 body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); line-height: 1.65; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; font-feature-settings: 'cv11', 'ss01', 'liga'; transition: background-color .15s, color .15s; }
 h1, h2, h3, h4 { color: var(--fg); font-weight: 700; text-wrap: balance; }
 p { text-wrap: pretty; }
@@ -257,7 +257,7 @@ pre code { background: none; border: none; padding: 0; }
 .adv-models code { justify-self: start; }
 .adv-models .gb { color: var(--muted); font-size: 13px; text-align: right; }
 .adv-steps { list-style: none; counter-reset: a; margin: 18px 0 0; padding: 0; display: grid; gap: 14px; }
-.adv-steps li { counter-increment: a; position: relative; padding-left: 38px; }
+.adv-steps li { counter-increment: a; position: relative; padding-left: 38px; min-width: 0; }
 .adv-steps li::before { content: counter(a); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; background: var(--panel-2); border: 1px solid var(--border-2); color: var(--fg); display: grid; place-items: center; font-weight: 700; font-size: 13px; }
 .adv-steps > li > b { display: block; color: var(--fg); font-size: 15px; margin-bottom: 2px; }
 .adv-steps span b { color: var(--fg); }
@@ -608,7 +608,7 @@ a.card-link h3::after { content: ' →'; color: var(--accent-text); }
 .lp-run::before { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: radial-gradient(color-mix(in srgb, var(--fg) 14%, transparent) 1px, transparent 1.4px) 0 0 / 22px 22px;
   -webkit-mask-image: radial-gradient(700px 420px at 75% 50%, #000, transparent 75%); mask-image: radial-gradient(700px 420px at 75% 50%, #000, transparent 75%); }
-.lp-demo { position: relative; background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--panel) 65%, transparent) 30%, color-mix(in srgb, var(--panel) 65%, transparent) 70%, transparent); }
+.lp-demo { position: relative; overflow-x: clip; background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--panel) 65%, transparent) 30%, color-mix(in srgb, var(--panel) 65%, transparent) 70%, transparent); }
 .lp-demo::before { content: ''; position: absolute; left: 50%; top: 120px; width: 900px; height: 420px; transform: translateX(-50%); z-index: -1; pointer-events: none; border-radius: 50%; background: color-mix(in srgb, #7c5cff 14%, transparent); filter: blur(90px); }
 .lp-features { position: relative; }
 .lp-features::before { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
@@ -1025,3 +1025,12 @@ a.card-link h3::after { content: ' →'; color: var(--accent-text); }
 .lp-inc-col code { font-size: 12.5px; }
 @media (max-width: 900px) { .lp-inc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .lp-inc { padding: 22px; } .lp-inc-grid { grid-template-columns: 1fr; } }
+
+/* Visual Studio panel in "Get started" (reuses .lp-panel, .checks and .lp-card) */
+.lp-vs { margin-top: 56px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+.lp-vs h3 { overflow-wrap: anywhere; }
+.lp-vs-install { display: grid; gap: var(--lp-gap); }
+.lp-vs-install .lp-card h3 { font-size: 16px; }
+.lp-vs-cta { justify-content: flex-start; }
+.lp-vs kbd { font-family: var(--mono); font-size: 12.5px; background: var(--panel-2); border: 1px solid var(--border-2); border-bottom-width: 2px; border-radius: 6px; padding: 1px 6px; color: var(--fg); }
+@media (max-width: 1000px) { .lp-vs { grid-template-columns: 1fr; gap: 28px; padding: 24px; } }

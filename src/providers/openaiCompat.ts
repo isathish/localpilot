@@ -58,15 +58,18 @@ interface AzureDeployment {
   model?: string;
   status?: string;
 }
+/** One choice's new content: a streamed `delta`, or the whole `message` of a server that ignored `stream: true`. */
+interface OpenAIDelta {
+  /** Mistral reasoning models stream a list of parts (thinking / text) instead of a string. */
+  content?: string | Array<{ type?: string; text?: string; thinking?: Array<{ text?: string }> | string }> | null;
+  reasoning_content?: string | null;
+  reasoning?: string | null;
+  tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string }; extra_content?: Record<string, unknown> }[];
+}
 interface OpenAIChunk {
   choices?: {
-    delta?: {
-      /** Mistral reasoning models stream a list of parts (thinking / text) instead of a string. */
-      content?: string | Array<{ type?: string; text?: string; thinking?: Array<{ text?: string }> | string }> | null;
-      reasoning_content?: string | null;
-      reasoning?: string | null;
-      tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string }; extra_content?: Record<string, unknown> }[];
-    };
+    delta?: OpenAIDelta;
+    message?: OpenAIDelta;
     finish_reason?: string | null;
   }[];
   usage?: {
@@ -80,6 +83,11 @@ interface OpenAIChunk {
     cost?: number;
   } | null;
   error?: { message?: string; code?: string | number; type?: string; status?: number } | string;
+  /** vLLM and SGLang before the OpenAI-style envelope: the error is the chunk itself. */
+  object?: string;
+  message?: string;
+  code?: string | number;
+  type?: string;
 }
 
 /** Whether a `/v1/models` entry says how long its context is. */
@@ -133,6 +141,8 @@ export class OpenAICompatProvider implements LLMProvider {
   private readonly learnedFixes = new Map<string, Set<string>>();
   /** Models whose server refused native tools: the error it gave (the agent reports it when it switches to text). */
   private readonly toolsRejected = new Map<string, string>();
+  /** The most output tokens a model's endpoint said it takes (`max_tokens` above it is rejected). */
+  private readonly outputCaps = new Map<string, number>();
   /** Models whose server rejected a `suffix` on `/completions` (llama.cpp, vLLM): their FIM goes through chat. */
   private readonly noSuffix = new Set<string>();
   private readonly configuredName: string;
@@ -216,8 +226,15 @@ export class OpenAICompatProvider implements LLMProvider {
    * or the resource does not answer (the call is not in every api-version).
    */
   private async azureDeployments(signal?: AbortSignal): Promise<OpenAIModel[] | undefined> {
-    if (!isAzureUrl(this.baseUrl) || /\/deployments\//i.test(this.baseUrl) || this.cfg.modelsUrl?.trim()) {
+    if (!isAzureUrl(this.baseUrl) || this.cfg.modelsUrl?.trim()) {
       return undefined;
+    }
+    // A deployment URL (`…/openai/deployments/<name>`) serves that one deployment, whatever `model` says, and has no
+    // model listing of its own (its `/models` is a 404).
+    const one = /\/deployments\/([^/?#]+)/i.exec(this.baseUrl)?.[1];
+    if (one) {
+      const id = decodeURIComponent(one);
+      return [{ id, base: this.deploymentBase.get(id) }];
     }
     let origin: string;
     try {
@@ -256,8 +273,9 @@ export class OpenAICompatProvider implements LLMProvider {
       await getJson(this.modelsUrl, this.headers, withTimeout(2500, signal));
       return true;
     } catch (e) {
-      // A server that answers with an error status (no /models endpoint) is up; its configured models still serve.
-      return e instanceof HttpError && !!this.explicitModels?.length;
+      // A server that answers with an error status (no /models endpoint) is up; its configured models still serve, as
+      // does the one deployment an Azure deployment URL names.
+      return e instanceof HttpError && (!!this.explicitModels?.length || (isAzureUrl(this.baseUrl) && /\/deployments\/[^/?#]+/i.test(this.baseUrl)));
     }
   }
 
@@ -312,6 +330,8 @@ export class OpenAICompatProvider implements LLMProvider {
       .filter((m) => !/^(embeddings?|image|rerank|moderation|audio|transcribe|video)$/i.test(m.type ?? '') && !/embed/i.test(m.id))
       // Cloud listings mix in speech, image and moderation models; Mistral flags the ones that cannot chat.
       .filter((m) => !this.remote || (!isNonChatModel(m.base ?? m.id) && canChat(m)))
+      // OpenAI's own API (and Azure's) serves these through the Responses API only: /chat/completions answers 404.
+      .filter((m) => !this.responsesOnlyHost || !isResponsesOnly(m.base ?? m.id))
       // colibri decision (System One) and picture models cannot chat.
       .filter((m) => m.owned_by !== COLIBRI_OWNER || !m.capabilities || !!capabilityList(m)?.includes('chat'))
       .map((m) => {
@@ -368,6 +388,15 @@ export class OpenAICompatProvider implements LLMProvider {
         return info;
       });
     return applyModelOverrides(listed, this.cfg.modelOverrides);
+  }
+
+  /** OpenAI or Azure OpenAI, whose listings include models that cannot be reached through /chat/completions. */
+  private get responsesOnlyHost(): boolean {
+    try {
+      return new URL(this.baseUrl).hostname === 'api.openai.com' || isAzureUrl(this.baseUrl);
+    } catch {
+      return false;
+    }
   }
 
   /** Claude deployed on this Azure resource (Foundry) is billed at Anthropic's list prices. */
@@ -457,8 +486,9 @@ export class OpenAICompatProvider implements LLMProvider {
     let limits: RateLimitInfo | undefined;
 
     for await (const chunk of this.stream(opts.model, body, opts.signal, (h) => (limits = parseRateLimit(h)))) {
-      if (chunk.error) {
-        throw streamError(chunk.error, `${this.baseUrl}/chat/completions`);
+      const error = chunk.error ?? (chunk.object === 'error' ? { message: chunk.message, code: chunk.code, type: chunk.type } : undefined);
+      if (error) {
+        throw streamError(error, `${this.baseUrl}/chat/completions`);
       }
       if (!checkedTools) {
         checkedTools = true;
@@ -471,8 +501,8 @@ export class OpenAICompatProvider implements LLMProvider {
         usage = usageOf(chunk.usage);
       }
       for (const choice of chunk.choices ?? []) {
-        const d = choice.delta;
-        const reasoning = d?.reasoning_content ?? d?.reasoning;
+        const d = choice.delta ?? choice.message;
+        const reasoning = d?.reasoning_content || d?.reasoning;
         if (reasoning) {
           yield* split.separateReasoning();
           yield { type: 'thinking', text: reasoning };
@@ -516,7 +546,8 @@ export class OpenAICompatProvider implements LLMProvider {
           if (tc.id) {
             cur.id = tc.id;
           }
-          if (tc.function?.name) {
+          // Some servers repeat the whole name on every fragment of a call: it is appended only when it is new.
+          if (tc.function?.name && tc.function.name !== cur.name) {
             cur.name += tc.function.name;
           }
           if (tc.function?.arguments) {
@@ -562,12 +593,24 @@ export class OpenAICompatProvider implements LLMProvider {
     for (const name of learned) {
       PARAM_FIXES.find((f) => f.name === name)?.apply(body);
     }
+    const knownCap = this.outputCaps.get(model);
+    if (knownCap) {
+      capOutput(body, knownCap);
+    }
     for (let attempt = 0; ; attempt++) {
       const it = streamSse<OpenAIChunk>(this.url('/chat/completions'), body, this.headers, signal, onHeaders)[Symbol.asyncIterator]();
       let first: IteratorResult<OpenAIChunk>;
       try {
         first = await it.next();
       } catch (e) {
+        // The output limit asked for is above what this model or endpoint allows, and the error says the most it takes.
+        const cap = attempt < PARAM_FIXES.length && e instanceof HttpError && e.status >= 400 && e.status < 500 ? outputCapIn(e.body) : undefined;
+        if (cap && capOutput(body, cap.max)) {
+          if (cap.lasting) {
+            this.outputCaps.set(model, cap.max);
+          }
+          continue;
+        }
         const fix = attempt < PARAM_FIXES.length && e instanceof HttpError && e.status >= 400 && e.status < 500 ? PARAM_FIXES.find((f) => f.applies(body, e.body)) : undefined;
         if (!fix) {
           throw e;
@@ -580,8 +623,13 @@ export class OpenAICompatProvider implements LLMProvider {
         this.learnedFixes.set(model, learned);
         continue;
       }
-      for (let r = first; !r.done; r = await it.next()) {
-        yield r.value;
+      try {
+        for (let r = first; !r.done; r = await it.next()) {
+          yield r.value;
+        }
+      } finally {
+        // Stopped early by the consumer: close the response so the server stops generating.
+        await it.return?.(undefined);
       }
       return;
     }
@@ -629,6 +677,11 @@ export class OpenAICompatProvider implements LLMProvider {
   }
 }
 
+/** OpenAI models served by the Responses API only (`o1-pro`, `o3-pro`, `gpt-5-pro`, the codex and deep-research models). */
+export function isResponsesOnly(id: string): boolean {
+  return /(^|[-/])(o1|o3|gpt-5(\.\d+)?)-pro($|-)|codex|deep-research/i.test(id);
+}
+
 /** Whether streamed tool-call arguments already form a complete JSON value. */
 function completeJson(args: string): boolean {
   if (!args.trim()) {
@@ -661,6 +714,46 @@ interface ParamFix {
   apply(body: Record<string, unknown>): void;
 }
 
+/**
+ * The largest output limit an error says the request may ask for: OpenAI "supports at most 16384 completion tokens",
+ * Groq "`max_tokens` must be less than or equal to `32768`", DeepSeek "the valid range of max_tokens is [1, 8192]".
+ * vLLM's "(32000 > 32768 - 2000)" gives the room the prompt leaves, which holds for this request only (not `lasting`).
+ */
+export function outputCapIn(error: string): { max: number; lasting: boolean } | undefined {
+  if (!/max_tokens|max_completion_tokens|max_output_tokens|completion tokens|output tokens/i.test(error)) {
+    return undefined;
+  }
+  const lasting = [
+    /at most (\d+) (?:completion |output )?tokens/i,
+    /max_(?:completion_)?tokens`?\s*(?:must be|should be|is)?\s*(?:less than or equal to|<=|at most)\s*`?(\d+)/i,
+    /valid range of max_(?:completion_)?tokens is \[\s*\d+\s*,\s*(\d+)\s*\]/i,
+    /max_(?:completion_)?tokens[^.]{0,80}?(?:maximum|max)(?: allowed)?(?: value)? (?:is|of) `?(\d+)/i,
+  ];
+  for (const re of lasting) {
+    const n = Number(re.exec(error)?.[1]);
+    if (Number.isInteger(n) && n >= 256) {
+      return { max: n, lasting: true };
+    }
+  }
+  const room = /\((\d+) > (\d+) - (\d+)\)/.exec(error);
+  const left = room ? Number(room[2]) - Number(room[3]) : NaN;
+  // Less room than that is a prompt that no longer fits: an overflow, for compaction to handle.
+  return Number.isInteger(left) && left >= 256 ? { max: left, lasting: false } : undefined;
+}
+
+/** Lowers the request's output limit to `max`; false when it already asks for no more. */
+function capOutput(body: Record<string, unknown>, max: number): boolean {
+  let changed = false;
+  for (const key of ['max_tokens', 'max_completion_tokens']) {
+    const v = Number(body[key]);
+    if (body[key] !== undefined && Number.isFinite(v) && v > max) {
+      body[key] = max;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 const dropParam = (key: string, mention: RegExp): ParamFix => ({
   name: key,
   applies: (body, error) => body[key] !== undefined && mention.test(error),
@@ -670,8 +763,9 @@ const dropParam = (key: string, mention: RegExp): ParamFix => ({
 /** Parameters cloud models are known to reject, in the order they are tried. */
 const PARAM_FIXES: ParamFix[] = [
   {
+    // OpenAI reasoning models: "'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."
     name: 'max_completion_tokens',
-    applies: (body, error) => body.max_tokens !== undefined && /max_tokens/.test(error),
+    applies: (body, error) => body.max_tokens !== undefined && /max_tokens/.test(error) && /max_completion_tokens|not supported|unsupported|unrecognized|unknown|extra inputs/i.test(error),
     apply: (body) => {
       if (body.max_tokens !== undefined) {
         body.max_completion_tokens = body.max_tokens;
@@ -683,7 +777,8 @@ const PARAM_FIXES: ParamFix[] = [
   {
     // Learned fixes replay on every request of the model: drop only the 'none' sent for think:false, not real levels.
     name: 'reasoning_effort_none',
-    applies: (body, error) => body.reasoning_effort === 'none' && /reasoning/i.test(error),
+    // Gemini 2.5 Pro / 3 Pro: "Budget 0 is invalid. This model only works in thinking mode."
+    applies: (body, error) => body.reasoning_effort === 'none' && /reasoning|thinking|budget/i.test(error),
     apply: (body) => {
       if (body.reasoning_effort === 'none') {
         delete body.reasoning_effort;
@@ -700,7 +795,7 @@ const PARAM_FIXES: ParamFix[] = [
     // vLLM without --enable-auto-tool-choice / --tool-call-parser, llama.cpp without --jinja, servers without tools:
     // the request goes without them and the agent falls back to the text tool protocol (a `tools_unsupported` event).
     name: 'tools',
-    applies: (body, error) => body.tools !== undefined && /tool.?choice|--jinja|tool-call-parser|does not support tools|tools? (?:are|is) not supported|does not support (?:function|tool) call/i.test(error),
+    applies: (body, error) => body.tools !== undefined && /tool.?choice|--jinja|tool-call-parser|does not support tools|tools? (?:are|is) not supported|does not support (?:function|tool) call|no endpoints found that support tool use/i.test(error),
     apply: (body) => {
       delete body.tools;
       delete body.tool_choice;

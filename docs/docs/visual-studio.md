@@ -2,7 +2,7 @@
 title: Visual Studio
 description: LocalPilot in Visual Studio 2022 and Visual Studio 2026, the local AI coding agent with chat, approvals, edits through the editor with Undo, and right-click Explain and Fix, on Ollama, LM Studio or your own key.
 permalink: /docs/visual-studio/
-keywords: Visual Studio AI agent, Visual Studio 2026 extension, Visual Studio local LLM, Ollama Visual Studio, Copilot alternative Visual Studio, offline AI Visual Studio
+keywords: Visual Studio AI agent, SSMS AI assistant, SQL Server Management Studio extension, Visual Studio 2026 extension, Visual Studio local LLM, Ollama Visual Studio, Copilot alternative Visual Studio, offline AI Visual Studio
 ---
 
 The **LocalPilot** extension for Visual Studio runs the same agent as VS Code and the `localpilot` CLI, with the same tools, skills, rules, memory, MCP servers, providers and settings, in a chat window inside Visual Studio. The extension bundles the CLI and talks to it over the [Agent Client Protocol](acp.md), so nothing else needs installing except Node.js.
@@ -17,16 +17,32 @@ You need:
 
 Then install the extension in one of two ways:
 
-- **Visual Studio Marketplace.** In Visual Studio, open **Extensions > Manage Extensions**, search for **LocalPilot**, choose **Install** and restart Visual Studio.
+- **[Visual Studio Marketplace]({{ site.vs_marketplace }}).** In Visual Studio, open **Extensions > Manage Extensions**, search for **LocalPilot**, choose **Install** and restart Visual Studio.
 - **GitHub release.** Download `localpilot-visualstudio-<version>.vsix` from the [latest release](https://github.com/isathish/localpilot/releases/latest), close Visual Studio and double-click the file.
+
+For SQL Server Management Studio 21 and 22, which need a separate package, see [SQL Server Management Studio](#sql-server-management-studio).
 
 ## First run
 
-Open a solution or a folder, then **Tools > LocalPilot Chat** (also under **View > Other Windows**). The window docks next to Solution Explorer and starts the agent in the solution's folder. The line at the top shows its state:
+LocalPilot opens by itself, like Copilot Chat: when Visual Studio starts, the **LocalPilot** tab docks next to Solution Explorer, with or without a solution. Close it and it stays closed until the next start; turn **Show the chat when Visual Studio starts** off in **Tools > Options > LocalPilot** to keep it closed. To open it any time:
 
-- **Starting LocalPilot…** while the agent starts.
-- **LocalPilot 1.x · C:\src\MyApp** (green) when it is ready.
-- **LocalPilot is not running** (red), with the reason and the agent's last log lines, plus **Restart**. When Node.js is missing or too old, **Download Node.js** opens nodejs.org.
+- **View > LocalPilot Chat**, next to Error List and Output.
+- The **LocalPilot Chat** button on the Standard toolbar.
+- **Extensions > LocalPilot Chat**.
+- <kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd> (the same chord style as Copilot Chat's <kbd>Ctrl+\</kbd>, <kbd>Ctrl+C</kbd>; <kbd>Ctrl+Alt+L</kbd> is Solution Explorer in Visual Studio). Change it in **Tools > Options > Environment > Keyboard** (command `LocalPilot Chat`).
+
+The agent starts in the open solution's folder. **With no solution or folder open**, it starts in `%USERPROFILE%\LocalPilot` and the window says *No folder open: chatting without project files. Open a folder or solution to let LocalPilot edit it.* You can still ask questions. When you then open a solution, an empty chat moves to its folder by itself; a chat that already has messages shows **Start a new chat there**, so nothing is lost.
+
+The strip at the top shows the state (a gold dot while **Starting LocalPilot…**, green **Ready · model**, red when it is not running) and the working folder. Starting and every turn also show in the Task Status Center at the bottom left, where cancelling a turn stops it.
+
+When something needs setting up, a bar under the strip says what is wrong and offers the fix (every problem also has **Help**, which opens this page):
+
+| Problem | Actions |
+|---|---|
+| Node.js missing or too old | **Download Node.js**, **Restart LocalPilot**, details with every `node.exe` tried |
+| The bundled agent is missing | Details; reinstall the extension |
+| The model server does not answer, or no models are found | **Start Ollama** (starts Ollama the way VS Code does, or runs `ollama serve`; opens the download page when Ollama cannot be started), **Open settings**, **Retry** |
+| The agent stopped | **Restart LocalPilot**, **Open settings**, the agent's last log lines |
 
 The agent's log is in the **Output** window, under **LocalPilot**.
 
@@ -34,28 +50,42 @@ Providers and models come from LocalPilot's own settings (see [Settings](#settin
 
 ## Chat
 
-Type in the box at the bottom and press **Send** (or <kbd>Ctrl+Enter</kbd>). The answer streams in as text, with code blocks you can select and copy. Below it you see:
+An empty chat shows what LocalPilot does and four suggestions (**Explain this project**, **Find and fix a bug**, **Write unit tests**, **Review my changes**) that send a ready prompt. Type in the box at the bottom and press <kbd>Enter</kbd> to send; <kbd>Shift+Enter</kbd> adds a line. While the agent works, **Send** becomes **Stop** (<kbd>Esc</kbd> also stops).
+
+Context goes with your message:
+
+- **The current file**: the chip above the box names the file in the editor you last used. It is sent with the message while ticked; untick it to leave it out.
+- **A selection**: right-click code, **LocalPilot > Ask LocalPilot** (focuses the chat) or **Add Selection to Chat** (stays in the editor).
+- **Files**: **Add files** (the paper clip) opens a file picker, **Add File to LocalPilot Chat** in Solution Explorer adds the selected file, and `#file:src/Program.cs` (or `#file:"My Folder/a.md"`) in your message adds a file by its path from the working folder.
+
+Your messages appear on the right, LocalPilot's answers on the left with a progress line while they stream. The list follows the newest text while the answer streams; scroll up to read and it stays where you are, with **Jump to latest** to catch up (and follow again). Each code block has:
+
+- **Copy**.
+- **Insert at cursor**: replaces the selection in the editor you last used, one <kbd>Ctrl+Z</kbd>.
+- **Apply to *file***, when the block names a file (```` ```ts src/a.ts ````, a path on the line before it, or a `// src/a.ts` comment on its first line, the same rules as VS Code). LocalPilot works out whether the block is the whole file or a part of it (a part replaces the function it matches), shows the change in Visual Studio's diff viewer (a new file is only confirmed) and writes it after you confirm. The file then waits in **Changes to review** with Diff, Keep and Undo. A part it cannot place offers **Ask LocalPilot to merge it** or **Replace all of *file***. **Apply…** on a block that names no file asks for the active file or a file you pick.
+
+**Slash commands**: type `/` in the box to list the commands LocalPilot offers (`/compact`, `/cost`, `/context`, `/clear`, `/mode`, `/model`, `/skills`, `/memory`, your skills and custom commands…). <kbd>Up</kbd>/<kbd>Down</kbd> move, <kbd>Enter</kbd> or <kbd>Tab</kbd> picks, <kbd>Esc</kbd> closes. A picked command becomes a chip in front of the box: type its input (for example what `/compact` should keep) and press <kbd>Enter</kbd>. `/cost` and the other reports answer at once, without a model request. They work as in the terminal.
+
+Below the answer you see:
 
 - **Thinking**: the model's reasoning, collapsed. Click it to expand.
-- **Tool calls**: one row each (*Read Program.cs*, *Edit Program.cs*, *$ dotnet build*…) with its status: ○ waiting, ◐ running, ✓ done, ✗ failed. Expand a row for the output, or use **Open** to open its file.
+- **Steps**: one row per tool call (*Read Program.cs*, *Edit Program.cs*, *$ dotnet build*…) with a status icon and Waiting / Running / Done / Failed. Expand a row for the output, or use the open button to open its file.
 - **Plan**: the agent's checklist, above the box, updated as it works.
-- **Changed files**: every file the agent wrote in this chat, with **Open diff** and **Open**.
+- **Changes to review**: every file the agent wrote (see [Edits and Undo](#edits-and-undo)).
+- **Errors** have **Retry**, which sends the message again.
 
-Below the box:
+Below the box are **Mode** (**Agent** reads, edits and runs commands; **Ask** gives read-only answers; **Plan** is read-only and writes a plan; **Debug** reproduces a bug and proves the fix; **Multitask** splits work across background workers) and **Model** (any model of your providers, for this chat).
 
-- **Mode**: **Agent** (reads, edits, runs commands), **Ask** (read-only answers), **Plan** (read-only, writes a plan), **Debug** (reproduces a bug and proves the fix) or **Multitask** (splits work across background workers).
-- **Model**: any model of your providers. It applies to this chat.
-- **Stop**: ends the current turn (replaces **Send** while the agent works).
-- **New chat**: starts a new conversation. Chats are saved like CLI sessions, so `localpilot -r` in the solution folder and VS Code's history (marked **CLI**) list them.
+**Chats** (top right) lists the chats of this folder, newest first, from the same store as the CLI and VS Code. Pick one to reopen it with its messages, **Rename** it, **Delete** it (after a confirmation), or choose **New chat**. With an older LocalPilot CLI that cannot list chats, the list shows the chats started from Visual Studio in this folder, without Rename and Delete. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
 
-The window's toolbar repeats **New chat**, **Stop**, **Restart LocalPilot** and **Open LocalPilot Settings**.
+The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot** and **LocalPilot Settings** (the gear). Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends), and every icon button has a name for screen readers.
 
 ## Approvals
 
 Nothing is changed without asking. Before an edit, a command, a network call or an MCP tool, an approval card appears in the chat with what the agent wants to do (a diff of the edit, the command line…) and:
 
 - **Allow once**: this action only.
-- **Always for this chat**: this kind of action (edits, commands, network, MCP) for the rest of the chat. Never offered for deletes.
+- **Allow for this chat**: this kind of action (edits, commands, network, MCP) for the rest of the chat. Not offered for deletes, destructive commands or approvals your organization's policy makes mandatory.
 - **Deny**: the agent is told you declined and continues without it.
 
 **Stop** while a card is open answers it as cancelled. Your organization's LocalPilot policy still applies, and a kind set to `never` in your settings stays refused. To approve everything without asking, add `--yes` to **Extra CLI arguments** (not recommended).
@@ -66,8 +96,14 @@ The agent reads and writes files through Visual Studio, not behind its back:
 
 - **Reads** see your unsaved changes: if a file is open with edits you have not saved, the agent reads the editor's text.
 - **Writes** go through the editor: the file is opened (unless you turn that off), its text is replaced as one edit and saved. <kbd>Ctrl+Z</kbd> in that file undoes the agent's change, and source control, the solution and the Error List see it like any edit.
-- **New files** are created on disk and opened.
-- **Open diff** in *Changed files* opens Visual Studio's diff viewer: the file before the agent's first edit in this chat against the file now.
+- **New files** are created on disk and opened (unless you turn that off).
+
+**Changes to review** lists every file the agent wrote, with:
+
+- **Diff**: Visual Studio's diff viewer, the file before the agent's first edit against the file now.
+- **Keep**: accept the change and take the file off the list.
+- **Undo**: put the file back the way it was before the agent changed it (through the editor, so <kbd>Ctrl+Z</kbd> brings the change back); a file the agent created is deleted.
+- **Keep all** / **Undo all** for every file at once (Undo all asks first).
 
 Commands the agent runs (`dotnet build`, `dotnet test`, `npm test`…) run in the solution folder on your machine, after your approval.
 
@@ -75,38 +111,114 @@ Commands the agent runs (`dotnet build`, `dotnet test`, `npm test`…) run in th
 
 Right-click in the editor and open **LocalPilot**, or right-click a file in Solution Explorer:
 
-| Command | What it does |
-|---|---|
-| **Ask LocalPilot about Selection** (editor) | Attaches the selected lines (or the whole file when nothing is selected) to the chat box as a chip; type your question and send. |
-| **Explain This File with LocalPilot** | Asks the agent to explain the file and how it fits into the project, without changing anything. |
-| **Fix Errors in This File with LocalPilot** | Asks the agent to fix the file's errors and warnings. Extensions cannot read the Error List, so the agent builds or type-checks the project to see them, fixes them and builds again to confirm. |
-| **LocalPilot Chat** | Opens the chat. |
+| Command | Where | What it does |
+|---|---|---|
+| **Ask LocalPilot** | editor | Attaches the selected lines (or the whole file when nothing is selected) to the chat box and focuses it; type your question and send. |
+| **Add Selection to Chat** | editor | The same, but focus stays in the editor so you can collect several pieces. |
+| **Explain with LocalPilot** | editor, Solution Explorer | Asks the agent to explain the file and how it fits into the project, without changing anything. |
+| **Fix Errors with LocalPilot** | editor, Solution Explorer | Asks the agent to fix the file's errors and warnings. Extensions cannot read the Error List, so the agent builds or type-checks the project to see them, fixes them and builds again to confirm. |
+| **Add File to LocalPilot Chat** | Solution Explorer | Adds the file to the chat box. |
+| **LocalPilot Chat** | editor | Opens the chat. |
 
 ## Settings
 
-**Tools > Options > LocalPilot** holds what Visual Studio needs to start the agent:
+**View > LocalPilot Settings** (also in the Tools and Extensions menus, the gear in the LocalPilot window's toolbar, and **Open settings** in the setup bar) opens LocalPilot's settings as a document tab, with the same sections as VS Code's Settings page. Each change goes through the bundled CLI, so it is saved where the CLI and VS Code read it (`~/.localpilot/config.json`, the encrypted secret store, the MCP server files):
+
+| Section | What you can do |
+|---|---|
+| **Dashboard** | Runs (done, stopped, failed), tokens, model calls, cost (cloud calls without a known price are counted as unpriced) and tool calls over the last 30 days, and the models you used most |
+| **Providers** | Every provider, showing whether it is reachable, how many models it has, how long it took to answer and the state of its key. **Test**, **Enable** or **Disable**, **Save key** (the field is masked and copy, cut and undo are off; the key goes to the encrypted secret store and is never shown again), **Remove key**, **Remove**, and **Add and test** from a preset or a URL, with an optional key |
+| **Models** | All models of your providers, with **Set as default**. **Download** an Ollama model (for example `qwen3:8b`) with a progress bar and **Cancel**, or **Start Ollama** |
+| **Model gallery** | Search the Ollama library, Docker Hub's `ai/` models and GGUF models on Hugging Face; **Versions** lists a model's sizes and quantizations with a **Download** button for each runtime that can install it (Ollama, Docker Model Runner, LM Studio), with progress below |
+| **Agent & approvals** | The **Careful**, **Balanced** and **Autonomous** presets, a level for each kind of action (Ask, Allow, Block, and Allow safe commands for the terminal), **Destructive commands always ask**, **Max steps per message** (5 to 500), **Use memory notes** and local usage recording. These are your LocalPilot settings, shared with the CLI and VS Code. What your organization's policy locks is shown and cannot be changed. Inside Visual Studio every action still shows an approval card, and Block stays refused |
+| **Skills & subagents** | Installed skills (built-in, yours, the project's and your organization's) with **Enable** / **Disable** (the skill stays on disk), **Open** its `SKILL.md`, and **Delete** for your own; the subagents the agent can delegate to |
+| **MCP servers** | Servers from your file, the project's `.mcp.json`, settings, plugins and your organization, each with its transport. **Enable**, **Disable** or **Remove** the ones in your file or the project, **Sign in** to a remote server in your browser, and **Add server** from a command line or URL, in your file or the project's `.mcp.json` |
+| **Secrets** | Where the store is and how it is protected. Each secret shows what uses it and when it changed, with **Replace** (masked) and **Delete** (after a confirmation), and **Store** adds a new one. Values are never shown |
+| **Memory & history** | The instruction files in force and the memory notes, with **Edit** (opens the note in the editor) and **Delete**, and **Write a note** for this project or every project. Chats are managed from **Chats** in the LocalPilot window |
+| **Advanced** | LocalPilot and Node.js versions, the agent's path, the settings, MCP and log files (with **Open**) and where the secret store is. Also **Restart LocalPilot** |
+
+**Tools > Options > LocalPilot** keeps what Visual Studio needs to start the agent:
 
 | Setting | Default | What it does |
 |---|---|---|
 | **Node.js path** | empty | `node.exe` (or its folder) to run LocalPilot with. Empty: Node.js 18.17 or newer is found on `PATH` and in the usual install folders (nodejs.org installer, nvm-windows, Volta, fnm, Scoop, Chocolatey). |
 | **Extra CLI arguments** | empty | Added after `--acp`, for example `-m ollama/qwen3:8b`, `--no-mcp`, `--trust-workspace` or `--data-dir D:\lp`. **Restart LocalPilot** to apply. |
 | **Default mode** | Agent | The mode a new chat starts in. |
+| **Show the chat when Visual Studio starts** | on | Open the chat next to Solution Explorer at startup, with or without a solution. |
 | **Open edited files in the editor** | on | Edits go through the editor (with Undo) by opening each file the agent changes. Off: files that are not open are written on disk. |
 
-Everything else (providers, models, approvals, MCP servers, rules, memory) is LocalPilot's own configuration, shared with the CLI and VS Code. **Tools > Open LocalPilot Settings** (or the toolbar button) opens `%USERPROFILE%\.localpilot\config.json` in Visual Studio, with a commented example when it does not exist yet. The keys are listed in [Terminal & CLI](terminal-and-cli.md#settings). Settings made in VS Code's LocalPilot Settings are read too. After a change, press **Restart LocalPilot**.
+Anything the page does not cover is in `%USERPROFILE%\.localpilot\config.json` (**Open settings file** in Advanced). The keys are listed in [Terminal & CLI](terminal-and-cli.md#settings). After a change that affects how the agent starts, press **Restart LocalPilot**.
+
+## SQL Server Management Studio
+
+SQL Server Management Studio (SSMS) is built on the Visual Studio shell, but it cannot use the Visual Studio extension. SSMS loads only classic in-process VSSDK packages. The Visual Studio extension is an out-of-process VisualStudio.Extensibility extension: SSMS's `VSIXInstaller.exe` passes that kind of package to the Visual Studio Installer, which does not recognize SSMS and rejects it (`UnsupportedProduct`). LocalPilot therefore ships a second, in-process package for SSMS, **LocalPilot for SQL Server Management Studio**, with the same bundled agent and the same settings.
+
+| SSMS | Visual Studio shell | LocalPilot |
+|---|---|---|
+| **SSMS 22** (22.x, current) | Visual Studio 2026 (18.x), 64-bit, x64 and Arm64 | `localpilot-ssms-<version>.vsix` |
+| **SSMS 21** (21.x) | Visual Studio 2022 (17.14), 64-bit | `localpilot-ssms-<version>.vsix` |
+| SSMS 20 and earlier | Visual Studio 2017 Isolated Shell, 32-bit | Not supported |
+
+Microsoft does not support third-party extensions in SSMS. SSMS does not block them, but it has no Marketplace and no **Manage Extensions**, and Microsoft's feedback site closes issues about third-party extensions without investigation. Report LocalPilot problems on [GitHub](https://github.com/isathish/localpilot/issues) instead.
+
+### Install in SSMS
+
+You need [Node.js](https://nodejs.org/en/download) 18.17 or newer and a model, the same as in Visual Studio (see [Install](#install)).
+
+1. Download `localpilot-ssms-<version>.vsix` from the [latest release](https://github.com/isathish/localpilot/releases/latest). The Visual Studio Marketplace does not deliver extensions to SSMS.
+2. Close SSMS.
+3. Install the package with SSMS's own `VSIXInstaller.exe`. Double-clicking the file opens Visual Studio's installer, not SSMS's.
+   - **SSMS 22**, from a command prompt opened with **Run as administrator**:
+     `"C:\Program Files\Microsoft SQL Server Management Studio 22\Release\Common7\IDE\VSIXInstaller.exe" /admin localpilot-ssms-<version>.vsix`
+   - **SSMS 21**:
+     `"C:\Program Files\Microsoft SQL Server Management Studio 21\Common7\IDE\VSIXInstaller.exe" localpilot-ssms-<version>.vsix`
+
+   If you installed SSMS somewhere else, use the `Common7\IDE` folder of that installation.
+4. Start SSMS and open **View > Other Windows > LocalPilot Chat** or **Tools > LocalPilot Chat**, or press <kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd>.
+
+To remove LocalPilot, run the same `VSIXInstaller.exe` with `/uninstall:LocalPilot.Ssms.4b62db89-7292-4122-bd47-0337c6489160` (add `/admin` for SSMS 22).
+
+### Use it in SSMS
+
+Right-click in a query window:
+
+| Command | What it does |
+|---|---|
+| **Explain Query with LocalPilot** | Sends the selection, or the whole query when nothing is selected, and asks the agent to explain it step by step. The answer points out anything that could be slow or wrong and what to check in the execution plan. The agent is told not to run the query or change files. |
+| **Add Query to LocalPilot Chat** | Puts the selection, or the whole query, in the chat box so you can type your own question. |
+
+Both commands include the query window's **server and database**, read from the window's title, and the kind of server: SQL Server, Azure SQL Database, Azure SQL Managed Instance, Azure Synapse Analytics or SQL in Microsoft Fabric. SSMS has no public API for a query window's connection, and LocalPilot does not use SSMS's private assemblies. If a database name contains a dot, the title cannot be split reliably and the database may be reported wrongly. A window that is not connected is sent as "not connected". Query results and credentials are never sent.
+
+The chat has the mode and model pickers, **New chat**, **Restart**, approval cards and **Stop** (<kbd>Esc</kbd>). <kbd>Enter</kbd> sends and <kbd>Shift+Enter</kbd> adds a line. Every code block in an answer has **Copy** and **Insert**. **Insert** puts the code at the cursor of the last active query window, replacing its selection, as one Undo step. The agent cannot run queries itself: run the query in SSMS and paste the results or messages into the chat if you want them discussed.
+
+**Tools > Options > LocalPilot > General** has **Node.js path**, **Extra CLI arguments** and **Default mode** (`agent`, `ask` or `plan`), with the same meaning as in Visual Studio. The agent works in the open solution's folder, or in `%USERPROFILE%\LocalPilot` when none is open, which is the usual case in SSMS. Providers, models, approvals and MCP servers are shared with the CLI, VS Code and Visual Studio through `~/.localpilot/config.json`. Change them in VS Code, in Visual Studio's **LocalPilot Settings**, or with `localpilot` in a terminal. The agent's log is in **Output > LocalPilot**.
+
+### Other Visual Studio products
+
+| Product | LocalPilot |
+|---|---|
+| Visual Studio 2022 17.14+ and Visual Studio 2026: Community, Professional, Enterprise | The Visual Studio extension (above). SQL Server Data Tools (SSDT), SSIS, SSAS and SSRS projects are Visual Studio workloads, so they are covered too. |
+| SSMS 21 and 22 | LocalPilot for SQL Server Management Studio. |
+| Visual Studio Build Tools, Team Explorer | Not supported. Build Tools has no IDE, and Team Explorer has no editor to chat in. |
+| Azure Data Studio | Retired by Microsoft on February 28, 2026. Use VS Code with the MSSQL extension and [LocalPilot for VS Code](getting-started.md). |
+| Visual Studio for Mac | Retired by Microsoft in August 2024. Use VS Code. |
 
 ## Troubleshooting
 
-**"LocalPilot needs Node.js 18.17 or newer"**: install the LTS from [nodejs.org](https://nodejs.org/en/download), then **Restart**. If Node.js is installed somewhere unusual, set **Node.js path** in **Tools > Options > LocalPilot**. The message lists every `node.exe` it tried.
+**"Node.js is needed" / "LocalPilot needs Node.js 18.17.0 or newer"**: install the LTS from [nodejs.org](https://nodejs.org/en/download), then **Restart LocalPilot**. If Node.js is installed somewhere unusual, set **Node.js path** in **Tools > Options > LocalPilot**. The message lists every `node.exe` it tried.
 
 **The status stays red after starting**: the box shows the agent's last log lines. Common causes are a broken `config.json` (fix it or rename it) and an unknown option in **Extra CLI arguments**. The full log is in **Output > LocalPilot** and in `%USERPROFILE%\.localpilot\cli.log`.
 
-**No models in the picker, or "no model reachable"**: start your model server (for example `ollama serve`) or add a provider to `config.json`, then **Restart**. `localpilot doctor` in a terminal checks every server.
+**No models in the picker, or "Could not reach the model server"**: the setup bar offers **Start Ollama**; otherwise start your model server, or add one in **LocalPilot Settings > Providers**, then **Retry**. `localpilot doctor` in a terminal checks every server.
 
-**The agent works in the wrong folder**: it starts in the open solution's folder (or the active file's folder when no solution is open). After switching solutions, **New chat** restarts it in the new folder.
+**The agent works in the wrong folder**: it starts in the open solution's folder, or `%USERPROFILE%\LocalPilot` when none is open. After switching solutions, **New chat** (or **Start a new chat there**) restarts it in the new folder.
 
-**Open diff does nothing**: it uses Visual Studio's `vsDiffMerge.exe`, which ships with Visual Studio. A minimal installation without the Team Explorer component may not have it; open the file and use Git's diff instead.
+**The chat opens at every start**: that is the default, like Copilot Chat. Turn off **Tools > Options > LocalPilot > Show the chat when Visual Studio starts**.
 
-**The chat does not scroll to the newest message**: Visual Studio's out-of-process UI cannot scroll a list from the extension; scroll down to follow a long answer.
+**<kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd> does nothing**: another extension may use the chord. Assign a different shortcut to `LocalPilot Chat` in **Tools > Options > Environment > Keyboard**.
+
+**Diff does nothing, or says the diff tool was not found**: it uses Visual Studio's `vsDiffMerge.exe`, and `devenv /diff` when that is missing. A minimal installation without the Team Explorer component may have neither; open the file and use Git's diff instead.
+
+**The chat stopped following the answer**: you scrolled up, so it keeps your place. Press **Jump to latest** (or send a message with the **Send** button) and it follows again.
 
 Report problems at [GitHub issues](https://github.com/isathish/localpilot/issues) with the **Output > LocalPilot** log.

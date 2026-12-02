@@ -7,7 +7,7 @@ using Microsoft.VisualStudio.Extensibility.Editor;
 
 namespace LocalPilot.VisualStudio.Commands;
 
-/// <summary>Menu placements (guidSHLMainMenu groups from vsshlids.h).</summary>
+/// <summary>Menu and toolbar placements (guidSHLMainMenu groups from vsshlids.h, VSSDK 17.14).</summary>
 internal static class Placements
 {
     private static readonly Guid ShellMainMenu = new("d309f791-903f-11d0-9efc-00a0c911004f");
@@ -18,6 +18,12 @@ internal static class Placements
     /// <summary>IDG_VS_CTXT_ITEM_OPEN: a file's context menu in Solution Explorer.</summary>
     public static CommandPlacement SolutionExplorerItem => CommandPlacement.VsctParent(ShellMainMenu, 0x0209, 0x0700);
 
+    /// <summary>IDG_VS_VIEW_DEV_WINDOWS: the View menu's tool window group (Error List, Output, Toolbox…), where Copilot Chat sits too.</summary>
+    public static CommandPlacement ViewMenu => CommandPlacement.VsctParent(ShellMainMenu, 0x0723, 0x0050);
+
+    /// <summary>IDG_VS_TOOLSB_NEWWINDOWS: the Standard toolbar's tool window buttons (Solution Explorer, Properties…).</summary>
+    public static CommandPlacement StandardToolbar => CommandPlacement.VsctParent(ShellMainMenu, 0x0178, 0x0050);
+
     [VisualStudioContribution]
     public static MenuConfiguration EditorMenu => new("%LocalPilot.Menu%")
     {
@@ -25,39 +31,49 @@ internal static class Placements
         Children =
         [
             MenuChild.Command<AskAboutSelectionCommand>(),
-            MenuChild.Command<ExplainFileCommand>(),
-            MenuChild.Command<FixErrorsCommand>(),
+            MenuChild.Command<AddSelectionToChatCommand>(),
+            MenuChild.Separator,
+            MenuChild.Command<ExplainEditorFileCommand>(),
+            MenuChild.Command<FixEditorErrorsCommand>(),
             MenuChild.Separator,
             MenuChild.Command<ShowChatCommand>(),
         ],
     };
 }
 
-/// <summary>Tools > LocalPilot Chat (also View > Other Windows).</summary>
+/// <summary>
+/// View > LocalPilot Chat, the Standard toolbar, Extensions > LocalPilot Chat and Ctrl+\, Ctrl+L. (VS Code's Ctrl+Alt+L
+/// is Solution Explorer in Visual Studio, so the chord mirrors Copilot Chat's Ctrl+\, Ctrl+C instead.)
+/// </summary>
 [VisualStudioContribution]
-internal sealed class ShowChatCommand : Command
+internal sealed class ShowChatCommand(LocalPilotService service) : Command
 {
     public override CommandConfiguration CommandConfiguration => new("%LocalPilot.ShowChat%")
     {
-        Placements = [CommandPlacement.KnownPlacements.ToolsMenu, CommandPlacement.KnownPlacements.ViewOtherWindowsMenu],
-        Icon = new(ImageMoniker.KnownValues.ToolWindow, IconSettings.IconAndText),
+        TooltipText = "%LocalPilot.ShowChat.Tooltip%",
+        Placements = [Placements.ViewMenu, Placements.StandardToolbar, CommandPlacement.KnownPlacements.ExtensionsMenu],
+        Icon = new(ImageMoniker.KnownValues.CommentSparkle, IconSettings.IconAndText),
+        Shortcuts = [new CommandShortcutConfiguration(ModifierKey.Control, Key.VK_OEM_5, ModifierKey.Control, Key.L)],
     };
 
-    public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) =>
-        this.Extensibility.Shell().ShowToolWindowAsync<ChatToolWindow>(activate: true, cancellationToken);
+    public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) => service.ShowChatAsync(activate: true, cancellationToken);
 }
 
-/// <summary>Editor context menu: attaches the selection to the composer; the user types the question.</summary>
+/// <summary>Editor context menu: attaches the selection (or the file) and focuses the chat; the user types the question.</summary>
 [VisualStudioContribution]
 internal sealed class AskAboutSelectionCommand(LocalPilotService service) : Command
 {
     public override CommandConfiguration CommandConfiguration => new("%LocalPilot.AskAboutSelection%")
     {
-        Icon = new(ImageMoniker.KnownValues.Comment, IconSettings.IconAndText),
+        Icon = new(ImageMoniker.KnownValues.CommentSparkle, IconSettings.IconAndText),
         VisibleWhen = ActivationConstraint.ClientContext(ClientContextKey.Shell.ActiveEditorContentType, ".+"),
     };
 
-    public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+    public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) =>
+        AttachSelectionAsync(service, context, activate: true, cancellationToken);
+
+    /// <summary>Attaches the active editor's selection (or the whole file when nothing is selected) to the composer.</summary>
+    internal static async Task AttachSelectionAsync(LocalPilotService service, IClientContext context, bool activate, CancellationToken cancellationToken)
     {
         using var view = await context.GetActiveTextViewAsync(cancellationToken);
         if (view is null)
@@ -70,13 +86,47 @@ internal sealed class AskAboutSelectionCommand(LocalPilotService service) : Comm
         string name = Path.GetFileName(path);
         if (range.Length == 0)
         {
-            await service.AttachAsync(name, path, text: null, cancellationToken);
+            await service.AttachAsync(name, path, text: null, cancellationToken, activate);
             return;
         }
 
         int first = view.Document.GetLineNumberFromPosition(range.Start) + 1;
         int last = view.Document.GetLineNumberFromPosition(range.End) + 1;
-        await service.AttachAsync($"{name}:{first}-{last}", path, $"// {name}, lines {first}-{last}\n{range.CopyToString()}", cancellationToken);
+        await service.AttachAsync($"{name}:{first}-{last}", path, $"// {name}, lines {first}-{last}\n{range.CopyToString()}", cancellationToken, activate);
+    }
+}
+
+/// <summary>Editor context menu: adds the selection to the chat without moving focus away from the editor.</summary>
+[VisualStudioContribution]
+internal sealed class AddSelectionToChatCommand(LocalPilotService service) : Command
+{
+    public override CommandConfiguration CommandConfiguration => new("%LocalPilot.AddSelectionToChat%")
+    {
+        Icon = new(ImageMoniker.KnownValues.AddAttachment, IconSettings.IconAndText),
+        VisibleWhen = ActivationConstraint.ClientContext(ClientContextKey.Shell.ActiveEditorContentType, ".+"),
+    };
+
+    public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) =>
+        AskAboutSelectionCommand.AttachSelectionAsync(service, context, activate: false, cancellationToken);
+}
+
+/// <summary>Solution Explorer: adds the selected file to the chat.</summary>
+[VisualStudioContribution]
+internal sealed class AddFileToChatCommand(LocalPilotService service) : Command
+{
+    public override CommandConfiguration CommandConfiguration => new("%LocalPilot.AddFileToChat%")
+    {
+        Placements = [Placements.SolutionExplorerItem],
+        Icon = new(ImageMoniker.KnownValues.AddAttachment, IconSettings.IconAndText),
+    };
+
+    public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+    {
+        string? path = await ExplainFileCommand.FileOfAsync(context, preferEditor: false, cancellationToken);
+        if (path is not null)
+        {
+            await service.AttachAsync(Path.GetFileName(path), path, text: null, cancellationToken, activate: false);
+        }
     }
 }
 
@@ -91,8 +141,10 @@ internal sealed class ExplainFileCommand(LocalPilotService service) : Command
     };
 
     public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+        => await ExplainAsync(service, await FileOfAsync(context, preferEditor: false, cancellationToken), cancellationToken);
+
+    internal static async Task ExplainAsync(LocalPilotService service, string? path, CancellationToken cancellationToken)
     {
-        string? path = await FileOfAsync(context, cancellationToken);
         if (path is null)
         {
             return;
@@ -106,9 +158,18 @@ internal sealed class ExplainFileCommand(LocalPilotService service) : Command
             cancellationToken);
     }
 
-    /// <summary>The file a command is about: the Solution Explorer selection, else the active editor's file.</summary>
-    internal static async Task<string?> FileOfAsync(IClientContext context, CancellationToken cancellationToken)
+    /// <summary>
+    /// The file a command is about. The same command class can't tell which menu it was invoked from (the client context
+    /// has no such key), so the editor's right-click menu uses its own commands that prefer the active editor, and the
+    /// Solution Explorer ones prefer the selection there.
+    /// </summary>
+    internal static async Task<string?> FileOfAsync(IClientContext context, bool preferEditor, CancellationToken cancellationToken)
     {
+        if (preferEditor && await EditorFileAsync(context, cancellationToken) is { } fromEditor)
+        {
+            return fromEditor;
+        }
+
         try
         {
             var selected = await context.GetSelectedPathAsync(cancellationToken);
@@ -122,9 +183,27 @@ internal sealed class ExplainFileCommand(LocalPilotService service) : Command
             // No Solution Explorer selection: use the editor.
         }
 
+        return await EditorFileAsync(context, cancellationToken);
+    }
+
+    private static async Task<string?> EditorFileAsync(IClientContext context, CancellationToken cancellationToken)
+    {
         using var view = await context.GetActiveTextViewAsync(cancellationToken);
         return view?.FilePath ?? (view?.Document.Uri is { IsFile: true } u ? u.LocalPath : null);
     }
+}
+
+/// <summary>The editor's right-click "Explain this file": the file in the editor, not Solution Explorer's selection.</summary>
+[VisualStudioContribution]
+internal sealed class ExplainEditorFileCommand(LocalPilotService service) : Command
+{
+    public override CommandConfiguration CommandConfiguration => new("%LocalPilot.ExplainFile%")
+    {
+        Icon = new(ImageMoniker.KnownValues.StatusHelp, IconSettings.IconAndText),
+    };
+
+    public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+        => await ExplainFileCommand.ExplainAsync(service, await ExplainFileCommand.FileOfAsync(context, preferEditor: true, cancellationToken), cancellationToken);
 }
 
 /// <summary>
@@ -141,8 +220,10 @@ internal sealed class FixErrorsCommand(LocalPilotService service) : Command
     };
 
     public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+        => await FixAsync(service, await ExplainFileCommand.FileOfAsync(context, preferEditor: false, cancellationToken), cancellationToken);
+
+    internal static async Task FixAsync(LocalPilotService service, string? path, CancellationToken cancellationToken)
     {
-        string? path = await ExplainFileCommand.FileOfAsync(context, cancellationToken);
         if (path is null)
         {
             return;
@@ -157,12 +238,26 @@ internal sealed class FixErrorsCommand(LocalPilotService service) : Command
     }
 }
 
+/// <summary>The editor's right-click "Fix errors in this file": the file in the editor, not Solution Explorer's selection.</summary>
+[VisualStudioContribution]
+internal sealed class FixEditorErrorsCommand(LocalPilotService service) : Command
+{
+    public override CommandConfiguration CommandConfiguration => new("%LocalPilot.FixErrors%")
+    {
+        Icon = new(ImageMoniker.KnownValues.StatusError, IconSettings.IconAndText),
+    };
+
+    public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+        => await FixErrorsCommand.FixAsync(service, await ExplainFileCommand.FileOfAsync(context, preferEditor: true, cancellationToken), cancellationToken);
+}
+
 [VisualStudioContribution]
 internal sealed class NewChatCommand(LocalPilotService service) : Command
 {
     public override CommandConfiguration CommandConfiguration => new("%LocalPilot.NewChat%")
     {
         Icon = new(ImageMoniker.KnownValues.Add, IconSettings.IconOnly),
+        TooltipText = "%LocalPilot.NewChat%",
     };
 
     public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) => service.NewChatAsync(cancellationToken);
@@ -190,14 +285,19 @@ internal sealed class RestartAgentCommand(LocalPilotService service) : Command
     public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) => service.RestartAsync(cancellationToken);
 }
 
+/// <summary>
+/// LocalPilot Settings (providers, models, approvals, MCP, secrets, memory, usage): View, Tools and Extensions menus
+/// and the chat's toolbar gear. Visual Studio's own startup options stay in Tools > Options > LocalPilot.
+/// </summary>
 [VisualStudioContribution]
 internal sealed class OpenLocalPilotSettingsCommand(LocalPilotService service) : Command
 {
     public override CommandConfiguration CommandConfiguration => new("%LocalPilot.OpenSettings%")
     {
-        Placements = [CommandPlacement.KnownPlacements.ToolsMenu],
+        Placements = [Placements.ViewMenu.WithPriority(0x0051), CommandPlacement.KnownPlacements.ToolsMenu, CommandPlacement.KnownPlacements.ExtensionsMenu],
         Icon = new(ImageMoniker.KnownValues.Settings, IconSettings.IconAndText),
+        TooltipText = "%LocalPilot.OpenSettings.Tooltip%",
     };
 
-    public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) => service.OpenLocalPilotSettingsAsync(cancellationToken);
+    public override Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken) => service.OpenSettingsPanelAsync(null, cancellationToken);
 }

@@ -351,4 +351,83 @@ suite('Keybindings and wording', () => {
     assert.ok(!read('src/ui/continuityData.ts').includes('item(s)'));
   });
 });
+
+suite('Chat: live regions, focus and labels that follow state', () => {
+  /** id → the opening tag's attributes, from a markup source (the provider's template or a preview harness). */
+  const tags = (src: string): Map<string, string> => new Map([...src.matchAll(/<([a-z]+)\b([^>]*\bid="([\w-]+)"[^>]*)>/g)].map((m) => [m[3], `${m[1]} ${m[2].replace(/\$\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim()}`]));
+
+  test('the preview harnesses carry the chat view\'s markup: same ids, roles, live regions and labels', () => {
+    const view = tags(read('src/ui/chatViewProvider.ts'));
+    view.delete('boot');
+    for (const f of ['scripts/ui-preview.html', 'scripts/ui-preview-parallel.html']) {
+      const preview = tags(read(f));
+      for (const [id, attrs] of view) { assert.strictEqual(preview.get(id), attrs, `${f}: #${id} differs from chatViewProvider.ts`); }
+    }
+  });
+
+  test('streamed text is not read out word by word; the end of a run is announced politely', () => {
+    assert.match(read('src/ui/chatViewProvider.ts'), /<main id="messages" role="log" aria-live="off" aria-label="Conversation"><\/main>/);
+    const chat = read('media/chat.js');
+    const sb: Record<string, unknown> = {};
+    const d = docFor();
+    let frame: (() => void) | undefined;
+    Object.assign(sb, { document: d.document, el: elFn(d.document), requestAnimationFrame: (f: () => void) => { frame = f; } });
+    vm.runInNewContext(`${cutChat('  function srAnnounce(', '  /** Listbox semantics for openMenu')}\nout_ = srAnnounce;`, sb);
+    (sb.out_ as (t: string, polite?: boolean) => void)('Answer ready', true); frame!();
+    const r = d.document.getElementById('srPolite')!;
+    assert.strictEqual(r.getAttribute('aria-live'), 'polite'); assert.strictEqual(r.textContent, 'Answer ready');
+    assert.match(chat, /srAnnounce\(lv\.stopped \? 'Stopped' : lv\.failed \? 'The run failed' : 'Answer ready', true\)/);
+  });
+
+  test('the Pause button\'s accessible name follows its state', () => {
+    const d = docFor();
+    const pause = d.doc.body.appendChild(new El('button')); pause.setAttribute('aria-label', 'Pause after the current step');
+    const progress = d.doc.body.appendChild(new El('div'));
+    const state = { session: { id: 's1' }, paused: new Map<string, { paused: boolean; holding: boolean }>(), running: new Set(['s1']) };
+    const sb: Record<string, unknown> = { document: d.document, state, els: { pause, progress }, I: { play: '<svg></svg>', pause: '<svg></svg>' }, kb: (x: string) => x, syncPlaceholder: () => undefined, renderRunHint: () => undefined };
+    vm.runInNewContext(`${cutChat('  function syncPause()', '  function togglePause()')}\nout_ = syncPause;`, sb);
+    const sync = sb.out_ as () => void;
+    sync(); assert.strictEqual(pause.getAttribute('aria-label'), 'Pause after the current step');
+    state.paused.set('s1', { paused: true, holding: false }); sync(); assert.strictEqual(pause.getAttribute('aria-label'), 'Cancel pausing');
+    state.paused.set('s1', { paused: true, holding: true }); sync(); assert.strictEqual(pause.getAttribute('aria-label'), 'Resume');
+  });
+
+  test('Tab from the composer jumps to a waiting prompt only until the prompt has had focus', () => {
+    const d = docFor();
+    const input = d.doc.body.appendChild(new El('textarea')) as El & { value: string }; input.value = 'typing';
+    const card = d.doc.body.appendChild(new El('div'));
+    const allow = card.appendChild(new El('button'));
+    const sb: Record<string, unknown> = { document: d.document, el: elFn(d.document), els: { input, approvals: d.doc.body }, lastComposerKey: Date.now() };
+    vm.runInNewContext(`${cutChat('  function offerPromptFocus(', '  const GRANT_LABEL')}\nout_ = offerPromptFocus;`, sb);
+    (sb.out_ as (d: MiniElement, first: () => MiniElement, hint: string) => void)(card, () => allow, 'Y');
+    const c = card as MiniElement & { _focusFirst?: () => void; _visited?: boolean };
+    assert.ok(c._focusFirst && !c._visited, 'a prompt that appeared while typing is offered, not focused');
+    dispatch(allow, 'focusin');
+    assert.strictEqual(c._visited, true);
+    assert.match(read('media/chat.js'), /if \(e\.key === 'Tab' && !e\.shiftKey && !menuState\) \{ const card = els\.approvals\.firstElementChild; if \(card && card\._focusFirst && !card\._visited\)/);
+  });
+
+  test('the guidance forms close on Esc and give focus back to their button', () => {
+    const chat = read('media/chat.js');
+    assert.strictEqual((chat.match(/form\.onkeydown = \(ev\) => \{ if \(ev\.key === 'Escape'\) \{ ev\.preventDefault\(\); ev\.stopPropagation\(\); form\.remove\(\); b\.focus\(\); \} \};/g) || []).length, 2, 'Continue with guidance and the recovery card\'s Retry with guidance');
+  });
+
+  test('Esc that closes a dialog or a confirm row does not also stop the run', () => {
+    const chat = read('media/chat.js');
+    const at = chat.indexOf("e.preventDefault(); post({ type: 'stop', sessionId: s.id }); srAnnounce('Stopping the agent');");
+    assert.ok(at > 0);
+    const handler = chat.slice(chat.lastIndexOf("  document.addEventListener('keydown', (e) => {", at), chat.indexOf('\n  });', at) + 6);
+    assert.match(handler, /e\.defaultPrevented/);
+    assert.match(handler, /\[role="dialog"\]/, 'the prompt library, trace and continuity pages close on Esc by themselves');
+    assert.ok(handler.trimEnd().endsWith('});'), 'bubble phase: handlers that answer Esc themselves run first');
+  });
+
+  test('a same-session refresh mid-run keeps focus on the live turn\'s control', () => {
+    const chat = read('media/chat.js');
+    const render = cutChat('  function renderSession() {', '  /** Continue / Discard changes under a turn');
+    assert.match(render, /const held = same && document\.activeElement && m\.contains\(document\.activeElement\) \? document\.activeElement : null;/);
+    assert.ok(render.indexOf('held.focus(') > render.indexOf('els.messages.appendChild(live.root)'), 'focus goes back once the live turn is attached again');
+    assert.match(chat, /\(switching && els\.messages\.contains\(document\.activeElement\)\)\) \{ els\.input\.focus\(\); \}/);
+  });
+});
 });

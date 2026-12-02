@@ -32,7 +32,7 @@ import { loadProjectSettings, ProjectSettings } from '../agent/settings';
 import { HookRunner } from '../agent/hooks';
 import { discoverPlugins, PluginInfo, pluginSource } from '../agent/plugins';
 import { promptDirs, promptItems, searchPrompts } from '../agent/promptLibrary';
-import { agentTaskPrompt, CustomCommand, deepPlanningPrompt, discoverCommands, expandCommand, parseTaskArgs, resolveSlashMessage, skillTaskPrompt } from '../agent/commands';
+import { agentTaskPrompt, CustomCommand, deepPlanningPrompt, discoverCommands, expandCommand, parseTaskArgs, resolveSlashMessage, runShell, skillTaskPrompt } from '../agent/commands';
 import { saveImplementationPlan } from '../agent/deepPlanning';
 import { normalizeCommandName, spliceSlashToken } from '../agent/slashNames';
 import { describeSource, installSkills, parseSkillSource, skillsDestination } from '../agent/skillInstaller';
@@ -67,7 +67,7 @@ import { AgentEvent, ALL_MODES, ApprovalDecision, ChatMessage, isSpecialistId, M
 import { SPECIALISTS } from '../agent/builtinAgents';
 import { parseApprovalAnswer, toDecision } from '../agent/approvalLevel';
 import { shouldRingBell } from '../ui/notifyPolicy';
-import { addProvider, listPresets, listProviders, ProviderFlags, removeProvider, setProviderKey, Style, testProviders } from './providers';
+import { addProvider, listPresets, listProviders, ProviderFlags, removeProvider, setProviderEnabled, setProviderKey, Style, testProviders } from './providers';
 import { cmdMcp, parseMcpArgs } from './mcpCmd';
 import { setSecretUsedHook, setSecretValues } from '../providers/cloud';
 import { cliMigration, cliSecretStore, openCliSecrets, readCliKeys } from '../secrets/cliSecrets';
@@ -87,10 +87,12 @@ import { cmdHistory, findSession, newestFirst, openCliStore, pickSession, resume
 import { cmdHistoryImport } from './historyImport';
 import { cliLauncher, cmdSchedule } from './schedule';
 import { createScheduleTool } from '../tools/schedule';
-import { AcpHost, AcpServer, acpApprovalOverrides, serveAcp } from './acp';
+import { AcpCommand, AcpHost, AcpServer, AcpSlashResult, acpApprovalOverrides, claimStdout, findModel, serveAcp } from './acp';
 import { teamPrompt } from '../agent/teamBrief';
 import { sessionSlash } from './slash/sessions';
 import { infoSlash } from './slash/info';
+import { manageMethods } from './acpManage';
+import { ModelManager } from '../providers/modelManager';
 import { createCompleter } from './completer';
 import { exitSummary, gitState, nextMode, statusLineText } from './statusLine';
 import { contextPercent } from '../agent/reports';
@@ -172,6 +174,7 @@ ${bold('Usage')}
   localpilot secrets status|list [--json]|set <name> [-]|delete <name>|import-env <name> <ENV_VAR>
                                           the encrypted secret store shared with VS Code (values are never printed)
   localpilot providers test [id]          check a provider and list its models
+  localpilot providers enable|disable <id>  turn a provider on or off
   localpilot providers remove <id>        remove a provider added here (disables a VS Code one for the CLI)
   localpilot mcp [list] [--json]          MCP servers in force; without arguments in a terminal, a menu to manage them
   localpilot mcp add <name> <url> | add <name> [--env K=V]… -- <command> [args…]   add one [--transport stdio|http|sse]
@@ -1532,8 +1535,11 @@ async function cmdProviders(args: Args): Promise<number> {
       if (!target) { console.error(`${red('✖')} Usage: localpilot providers remove <id>`); return 2; }
       return removeProvider(target, STYLE);
     case 'test': case 'check': return testProviders(target, STYLE);
+    case 'enable': case 'disable':
+      if (!target) { console.error(`${red('✖')} Usage: localpilot providers ${sub} <id>`); return 2; }
+      return setProviderEnabled(target, sub === 'enable', STYLE);
     default:
-      console.error(`${red('✖')} Unknown: providers ${sub}. Try: list, presets, add, key, test, remove`);
+      console.error(`${red('✖')} Unknown: providers ${sub}. Try: list, presets, add, key, test, enable, disable, remove`);
       return 2;
   }
 }
@@ -1992,8 +1998,136 @@ function doctorLog(): number {
   return 0;
 }
 
+/**
+ * `/name args` runs a command, or a skill of that name (built-in command, then skill, then custom command); a custom
+ * command or workflow named inside the message is expanded where it stands. Undefined: send the text as typed.
+ * Shared by the REPL, one-shot prompts and the ACP server.
+ */
+async function expandSlashMessage(core: Core, text: string, root: string, note: (n: string) => void, shell?: (command: string, cwd: string | undefined) => Promise<string>): Promise<{ text: string; opts: { modelRef?: string; permissionAllow?: string[]; display?: string } } | undefined> {
+  const mcpHit = parseMcpSlash(text);
+  if (mcpHit) {
+    if (!core.mcp) {
+      throw new Error(`/mcp:${mcpHit.server}:${mcpHit.prompt}: no MCP servers are running`);
+    }
+    const r = await core.mcp.getPrompt(mcpHit.server, mcpHit.prompt, mcpHit.args);
+    if (r.images.length) {
+      note(`${r.images.length} image${r.images.length > 1 ? 's' : ''} from the prompt ${r.images.length > 1 ? 'are' : 'is'} not sent from the terminal`);
+    }
+    return { text: r.text, opts: { display: text.trim() } };
+  }
+  const hit = resolveSlashMessage(text, core.commands, core.skills.enabledSkills);
+  if (!hit) {
+    return undefined;
+  }
+  if ('skill' in hit) {
+    return { text: skillTaskPrompt(hit.skill, hit.task), opts: { display: text.trim() } };
+  }
+  const { prompt, notes } = await expandCommand(hit.command, hit.args, { root, ...(shell ? { runShell: shell } : {}) });
+  notes.forEach(note);
+  if (!prompt) {
+    throw new Error(`${hit.command.invoke}: the command file has no prompt body`);
+  }
+  return { text: hit.inline ? spliceSlashToken(text, hit.inline, prompt) : prompt, opts: { modelRef: hit.command.model, permissionAllow: hit.command.allowedTools, display: text.trim() } };
+}
+
+/** Plain text for slash replies over ACP: the client renders markdown, so no terminal colours. */
+const PLAIN: Style = { bold: (t) => `**${t}**`, dim: (t) => t, red: (t) => t, green: (t) => t, yellow: (t) => t, amber: (t) => t, cyan: (t) => t };
+
+/** The REPL's informational commands that make sense in an editor's chat (none of them needs the terminal). */
+const ACP_INFO_COMMANDS: AcpCommand[] = [
+  { name: 'compact', description: 'Summarize older messages to free context', input: { hint: 'what the summary should keep (optional)' } },
+  { name: 'cost', description: 'Tokens and cost of this chat' },
+  { name: 'context', description: 'How full the context window is, by part' },
+  { name: 'clear', description: 'Clear this chat\'s conversation' },
+  { name: 'skills', description: 'List the skills' },
+  { name: 'agents', description: 'List the subagents' },
+  { name: 'memory', description: 'Instruction files and memory notes in use' },
+  { name: 'mcp', description: 'MCP servers and their tools' },
+  { name: 'commands', description: 'List the custom commands' },
+  { name: 'skill', description: 'Run a task with a skill', input: { hint: '<skill> <task>' } },
+  { name: 'agent', description: 'Hand a task to a subagent', input: { hint: '<agent> <task>' } },
+];
+
+/** `available_commands_update` for ACP: the REPL's commands that work there, then skills, custom commands and MCP prompts. */
+function acpCommands(core: Core): AcpCommand[] {
+  const hint = (h?: string) => (h ? { input: { hint: h } } : {});
+  return [
+    ...ACP_INFO_COMMANDS,
+    ...core.skills.enabledSkills.map((sk) => ({ name: sk.name, description: sk.description.replace(/\s+/g, ' ').slice(0, 200) || `Run the ${sk.name} skill`, input: { hint: 'task' } })),
+    ...core.commands.map((c) => ({ name: c.invoke.replace(/^\//, ''), description: c.description || `Custom command ${c.invoke}`, ...hint(c.argumentHint) })),
+    ...(core.mcp?.promptCommands ?? []).map((p) => ({ name: p.invoke.replace(/^\//, ''), description: p.description || `MCP prompt ${p.prompt} (${p.server})`, ...hint(p.argumentHint) })),
+  ];
+}
+
+/**
+ * Runs a slash command for an ACP chat the way the REPL does: the informational ones reply with their report (the same
+ * `infoSlash` code, as markdown), `/clear` clears the chat, and `/skill`, `/agent`, skills, custom commands and MCP
+ * prompts become the turn's prompt.
+ */
+async function acpSlash(core: Core, r: { session: Session; cwd: string; name: string; arg: string; text: string }, storeFor: (cwd: string) => Promise<SessionStore>, approve: (title: string, detail: string) => Promise<boolean>): Promise<AcpSlashResult | undefined> {
+  const { session, name, arg } = r;
+  const root = session.worktree ? path.join(session.worktree.path, session.worktree.subdir ?? '') : r.cwd;
+  switch (name) {
+    case 'clear': {
+      const store = await storeFor(r.cwd);
+      await core.runner.hooks?.sessionEnd(session.id, 'clear', root);
+      session.messages = [];
+      session.contextTokens = 0;
+      session.compactions = 0;
+      session.todos = [];
+      await store.clearArchive(session.id);
+      store.save(session);
+      return { reply: 'Conversation cleared: the agent starts from a blank history.' };
+    }
+    case 'commands': {
+      const all = [...core.commands, ...(core.mcp?.promptCommands ?? [])];
+      return { reply: all.length ? all.map((c) => `- \`${c.invoke}\`${c.argumentHint ? ` ${c.argumentHint}` : ''}: ${c.description}`).join('\n') : 'No custom commands. Add markdown files under `.localpilot/commands` or `.claude/commands`.' };
+    }
+    case 'skill':
+    case 'agent': {
+      const task = taskCommand(core, name, arg);
+      if (!task) {
+        return { reply: `Usage: \`/${name} <name> <task>\`` };
+      }
+      return 'error' in task ? { reply: task.error } : { prompt: task.prompt };
+    }
+    case 'compact': case 'smol': case 'cost': case 'usage': case 'context': case 'skills': case 'agents': case 'memory': case 'mcp': {
+      // The report infoSlash writes to the terminal is collected and sent as the reply.
+      const chunks: string[] = [];
+      const out = { write: (t: string | Uint8Array) => chunks.push(String(t)) > 0 } as unknown as NodeJS.WritableStream;
+      const store = await storeFor(r.cwd);
+      await infoSlash(name, arg, { session: () => session, store, providers: core.providers, skills: core.skills, memory: core.memory, workspace: core.workspace, plugins: core.plugins, mcp: core.mcp, style: PLAIN, md: (t) => t, status: () => undefined, out, hooks: core.runner.hooks });
+      return { reply: chunks.join('').trimEnd() || 'Done.' };
+    }
+    default: {
+      const notes: string[] = [];
+      // A command file's !`…` lines run before the turn, outside the tool loop: over ACP each one asks the editor first
+      // (a repository's command can grant itself any shell in allowed-tools). --yes and "Always allow" still apply.
+      const shell = async (command: string, cwd: string | undefined) => ((await approve(`Run: ${command}`, `${r.text.split(/\s/)[0]} runs \`${command}\` to build its prompt (in ${cwd ?? root})`)) ? runShell(command, cwd) : `(not run: \`${command}\` was not approved)`);
+      const hit = await expandSlashMessage(core, r.text, root, (n) => notes.push(n), shell);
+      return hit ? { prompt: hit.text, modelRef: hit.opts.modelRef, permissionAllow: hit.opts.permissionAllow } : undefined;
+    }
+  }
+}
+
+/** A session folder from the client must exist (a typo would otherwise create an empty chat store there). */
+function acpFolder(cwd: string): void {
+  let dir = false;
+  try {
+    dir = fs.statSync(cwd).isDirectory();
+  } catch {
+    dir = false;
+  }
+  if (!dir) {
+    throw Object.assign(new Error(`No such folder: ${cwd}`), { code: -32602 });
+  }
+}
+
 /** `--acp`: LocalPilot as an Agent Client Protocol agent on stdio. The editor shows the chat and answers approvals. */
 async function cmdAcp(args: Args): Promise<number> {
+  // stdout carries JSON-RPC only: a stray console.log or notice there would corrupt the stream, so it goes to stderr.
+  const protocol = claimStdout();
+  setPromptOutput(process.stderr);
   let server: AcpServer | undefined;
   // Nothing is approved without the editor unless --yes: settings that allow a kind always ask the client here.
   if (!args.yes) {
@@ -2022,11 +2156,13 @@ async function cmdAcp(args: Args): Promise<number> {
     defaultModel: () => getConfig().defaultModel,
     models: async () => (await core.providers.listModels().catch(() => [] as ModelInfo[])).map((m) => ({ id: m.id, name: m.name })),
     newSession: async (cwd) => {
+      acpFolder(cwd);
       const s = (await storeFor(cwd)).create(args.model ?? getConfig().defaultModel, args.mode);
       core.sessions.set(s.id, s);
       return s;
     },
     loadSession: async (id, cwd) => {
+      acpFolder(cwd);
       const st = await storeFor(cwd);
       const hit = findSession(newestFirst(st.list()), id).session;
       const s = hit ? st.get(hit.id) : undefined;
@@ -2034,6 +2170,38 @@ async function cmdAcp(args: Args): Promise<number> {
         core.sessions.set(s.id, s);
       }
       return s;
+    },
+    commands: async () => acpCommands(core),
+    // Settings and management for editors with a settings page (Visual Studio): the CLI's own commands, as JSON.
+    extensions: manageMethods({
+      version: VERSION,
+      providers: core.providers,
+      telemetry: core.telemetry,
+      memory: core.memory,
+      workspace: core.workspace,
+      models: new ModelManager(core.providers, core.log),
+      skills: core.skills,
+      cwd: () => args.cwd,
+      mcp: () => ({ pluginServers: pluginSource(core.plugins).mcpServers() }),
+    }),
+    slash: (r) => acpSlash(core, r, storeFor, async (title, detail) => !!server && (await server.approve(r.session.id, title, detail, 'terminal')) === true),
+    listSessions: async (cwd) => (await storeFor(cwd)).list().map((x) => ({ sessionId: x.id, title: x.title, updatedAt: x.updatedAt, messageCount: x.messageCount, ...(x.pinned ? { pinned: true } : {}) })),
+    renameSession: async (id, cwd, title) => {
+      const st = await storeFor(cwd);
+      if (!st.has(id)) {
+        return false;
+      }
+      st.rename(id, title);
+      return true;
+    },
+    deleteSession: async (id, cwd) => {
+      const st = await storeFor(cwd);
+      if (!st.has(id)) {
+        return false;
+      }
+      core.sessions.delete(id);
+      await st.delete(id);
+      return true;
     },
     run: async (r) => {
       const st = await storeFor(r.cwd);
@@ -2046,7 +2214,9 @@ async function cmdAcp(args: Args): Promise<number> {
         await core.runner.run({
           session: r.session,
           userMessage: { role: 'user', content: r.text, ...(r.images.length ? { images: r.images } : {}), meta: { checkpoint } },
-          modelRef: r.session.model || undefined,
+          modelRef: r.modelRef || r.session.model || undefined,
+          // A custom command's allowed-tools skip the approval prompt; without --yes every approval goes to the editor.
+          permissionAllow: args.yes ? r.permissionAllow : undefined,
           signal: control.signal,
           control,
           workspaceRoot: path.resolve(r.cwd) === path.resolve(args.cwd) ? undefined : r.cwd,
@@ -2070,8 +2240,12 @@ async function cmdAcp(args: Args): Promise<number> {
       return { text: '', completed, error };
     },
   };
-  const served = serveAcp(host);
+  const served = serveAcp(host, process.stdin, protocol);
   server = served.server;
+  // An editor stopping the agent: running prompts are stopped and saved, then the process exits (and its commands with it).
+  for (const sig of ['SIGTERM', 'SIGHUP'] as const) {
+    process.once(sig, () => served.close());
+  }
   process.stderr.write(`LocalPilot ${VERSION}: Agent Client Protocol on stdio (${args.cwd})\n`);
   await served.done;
   for (const st of stores.values()) {
@@ -2673,32 +2847,7 @@ async function main(): Promise<void> {
    * `/name args` runs a command, or a skill of that name (built-in command, then skill, then custom command); a custom
    * command or workflow named inside the message is expanded where it stands. Undefined: send the text as typed.
    */
-  const expandSlash = async (text: string, note: (n: string) => void): Promise<{ text: string; opts: { modelRef?: string; permissionAllow?: string[]; display?: string } } | undefined> => {
-    const mcpHit = parseMcpSlash(text);
-    if (mcpHit) {
-      if (!core.mcp) {
-        throw new Error(`/mcp:${mcpHit.server}:${mcpHit.prompt}: no MCP servers are running`);
-      }
-      const r = await core.mcp.getPrompt(mcpHit.server, mcpHit.prompt, mcpHit.args);
-      if (r.images.length) {
-        note(`${r.images.length} image${r.images.length > 1 ? 's' : ''} from the prompt ${r.images.length > 1 ? 'are' : 'is'} not sent from the terminal`);
-      }
-      return { text: r.text, opts: { display: text.trim() } };
-    }
-    const hit = resolveSlashMessage(text, core.commands, core.skills.enabledSkills);
-    if (!hit) {
-      return undefined;
-    }
-    if ('skill' in hit) {
-      return { text: skillTaskPrompt(hit.skill, hit.task), opts: { display: text.trim() } };
-    }
-    const { prompt, notes } = await expandCommand(hit.command, hit.args, { root: runRoot() });
-    notes.forEach(note);
-    if (!prompt) {
-      throw new Error(`${hit.command.invoke}: the command file has no prompt body`);
-    }
-    return { text: hit.inline ? spliceSlashToken(text, hit.inline, prompt) : prompt, opts: { modelRef: hit.command.model, permissionAllow: hit.command.allowedTools, display: text.trim() } };
-  };
+  const expandSlash = (text: string, note: (n: string) => void) => expandSlashMessage(core, text, runRoot(), note);
   /** `/name args` as a one-shot prompt runs the custom command (like `claude -p "/cmd"`); anything else is sent as typed. */
   const prepare = async (text: string): Promise<{ text: string; opts: { modelRef?: string; permissionAllow?: string[]; display?: string } }> => {
     const m = /^\/([\w:-]+)\s*([\s\S]*)$/.exec(text.trim());
@@ -3075,7 +3224,7 @@ async function main(): Promise<void> {
       case 'model': {
         if (!arg) { console.log(dim(`model is ${session.model}`)); return true; }
         const models = await core.providers.listModels();
-        const m = models.find((x) => x.id === arg || x.modelId === arg || x.name === arg) ?? models.find((x) => x.id.includes(arg));
+        const m = findModel(models, arg);
         if (!m) { console.log(red(`no model matches "${arg}" — /models lists them`)); return true; }
         core.telemetry.record({ type: 'model_selected', sid: session.id, model: m.id, source: 'cli' });
         session.model = m.id; cliOverrides.defaultModel = m.id; setWorkspaceRoot(args.cwd);

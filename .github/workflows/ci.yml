@@ -66,7 +66,7 @@ jobs:
         run: npm test
       - name: Package VSIX
         if: runner.os == 'Linux'
-        run: npx @vscode/vsce package --no-dependencies --readme-path MARKETPLACE.md --out localpilot.vsix
+        run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies --readme-path MARKETPLACE.md --out localpilot.vsix
       - name: Upload VSIX artifact
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -103,24 +103,8 @@ jobs:
         run: dotnet build visualstudio/src/LocalPilot.VisualStudio -c Release
       - name: Check the VSIX
         shell: pwsh
-        run: |
-          $vsix = Get-ChildItem visualstudio/src/LocalPilot.VisualStudio/bin/Release -Recurse -Filter *.vsix | Select-Object -First 1
-          if (-not $vsix) { Write-Error "No .vsix was produced"; exit 1 }
-          $want = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [System.IO.Compression.ZipFile]::OpenRead($vsix.FullName)
-          try {
-            $names = $zip.Entries | ForEach-Object { $_.FullName }
-            $manifest = New-Object System.IO.StreamReader(($zip.Entries | Where-Object FullName -eq 'extension.vsixmanifest').Open())
-            $xml = [xml]$manifest.ReadToEnd(); $manifest.Dispose()
-          } finally { $zip.Dispose() }
-          $version = $xml.PackageManifest.Metadata.Identity.Version
-          if (-not $version.StartsWith($want)) { Write-Error "VSIX carries $version, expected $want"; exit 1 }
-          foreach ($f in 'cli/dist/cli.js', 'cli/dist/sqljs/sql-wasm.wasm', 'cli/skills/', 'LocalPilot.VisualStudio.dll', 'LocalPilot.Acp.dll', 'Images/logo.png', 'LICENSE.txt') {
-            if (-not ($names | Where-Object { $_.Replace('\', '/').StartsWith($f) })) { Write-Error "$f is missing from the VSIX"; exit 1 }
-          }
-          Copy-Item $vsix.FullName localpilot-visualstudio.vsix
-          "VSIX $version, $([math]::Round($vsix.Length / 1MB, 1)) MB, $($names.Count) files"
+        # Version and contents (the CLI and its runtime files, licences, overview, images): visualstudio/build/check-vsix.ps1.
+        run: ./visualstudio/build/check-vsix.ps1 -Out localpilot-visualstudio.vsix
       - name: Install the VSIX into the runner's Visual Studio
         # What a user's "double-click the .vsix" does: Visual Studio 2026's own installer validates the manifest, the
         # supported products and versions and the payload, and selects the extension as a component to install.
@@ -165,6 +149,45 @@ jobs:
         with:
           name: localpilot-visualstudio-vsix
           path: localpilot-visualstudio.vsix
+          retention-days: 14
+      - name: Build and check the SSMS VSIX
+        # LocalPilot for SQL Server Management Studio 21/22 (visualstudio/src/LocalPilot.Ssms): an in-process VSSDK
+        # package, built with Visual Studio's MSBuild (the .vsct and .pkgdef steps need .NET Framework MSBuild).
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -prerelease -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { Write-Error "No MSBuild on this runner"; exit 1 }
+          & $msbuild visualstudio/src/LocalPilot.Ssms/LocalPilot.Ssms.csproj -restore -p:Configuration=Release -v:minimal -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vsix = Get-ChildItem visualstudio/src/LocalPilot.Ssms/bin/Release -Recurse -Filter *.vsix | Select-Object -First 1
+          if (-not $vsix) { Write-Error "No SSMS .vsix was produced"; exit 1 }
+          $want = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($vsix.FullName)
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
+            $manifest = New-Object System.IO.StreamReader(($zip.Entries | Where-Object FullName -eq 'extension.vsixmanifest').Open())
+            $xml = [xml]$manifest.ReadToEnd(); $manifest.Dispose()
+          } finally { $zip.Dispose() }
+          $version = $xml.PackageManifest.Metadata.Identity.Version
+          if (-not $version.StartsWith($want)) { Write-Error "SSMS VSIX carries $version, expected $want"; exit 1 }
+          $targets = @($xml.PackageManifest.Installation.InstallationTarget | ForEach-Object { $_.Id } | Sort-Object -Unique)
+          if ($targets.Count -ne 1 -or $targets[0] -ne 'Microsoft.VisualStudio.Ssms') { Write-Error "SSMS VSIX targets $targets"; exit 1 }
+          foreach ($f in 'cli/dist/cli.js', 'cli/skills/', 'LocalPilot.Ssms.dll', 'LocalPilot.Ssms.pkgdef', 'LocalPilot.Acp.dll', 'Images/logo.png', 'LICENSE.txt') {
+            if (-not ($names | Where-Object { $_.StartsWith($f) })) { Write-Error "$f is missing from the SSMS VSIX"; exit 1 }
+          }
+          # SSMS provides these (newer, with binding redirects); a second copy must not ship.
+          foreach ($f in 'System.Text.Json.dll', 'System.Memory.dll', 'Microsoft.VisualStudio.Shell.15.0.dll') {
+            if ($names -contains $f) { Write-Error "$f must not be in the SSMS VSIX"; exit 1 }
+          }
+          Copy-Item $vsix.FullName localpilot-ssms.vsix
+          "SSMS VSIX $version, $([math]::Round($vsix.Length / 1MB, 1)) MB, $($names.Count) files"
+      - name: Upload SSMS VSIX artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: localpilot-ssms-vsix
+          path: localpilot-ssms.vsix
           retention-days: 14
 
   cli-node:

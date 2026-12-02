@@ -1,0 +1,192 @@
+<UserControl x:Class="LocalPilot.Ssms.Chat.ChatControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:LocalPilot.Ssms.Chat"
+             xmlns:shell="clr-namespace:Microsoft.VisualStudio.Shell;assembly=Microsoft.VisualStudio.Shell.15.0"
+             xmlns:colors="clr-namespace:Microsoft.VisualStudio.PlatformUI;assembly=Microsoft.VisualStudio.Shell.15.0"
+             AutomationProperties.Name="LocalPilot Chat">
+  <!--
+    The LocalPilot chat in SSMS (in-process WPF). The same rows as in Visual Studio, simpler: answers are markdown blocks
+    with Copy and Insert (into the query window) on code; approvals are cards with buttons. Environment colours and font,
+    so the window follows SSMS's Light, Dark and Blue themes.
+  -->
+  <Grid Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBackgroundBrushKey}}"
+        TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}"
+        TextElement.FontFamily="{DynamicResource {x:Static shell:VsFonts.EnvironmentFontFamilyKey}}"
+        TextElement.FontSize="{DynamicResource {x:Static shell:VsFonts.EnvironmentFontSizeKey}}">
+    <Grid.InputBindings>
+      <KeyBinding Key="Escape" Command="{Binding StopCommand}" />
+    </Grid.InputBindings>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+    <Grid.Resources>
+      <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+      <Style TargetType="Button" BasedOn="{StaticResource {x:Static shell:VsResourceKeys.ButtonStyleKey}}">
+        <Setter Property="Margin" Value="0,0,6,0" />
+        <Setter Property="Padding" Value="8,2" />
+        <Setter Property="MinWidth" Value="0" />
+      </Style>
+      <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Static shell:VsResourceKeys.ComboBoxStyleKey}}">
+        <Setter Property="Margin" Value="0,0,6,0" />
+        <Setter Property="MinWidth" Value="90" />
+      </Style>
+      <Style x:Key="Secondary" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+      </Style>
+      <!-- Selectable text that looks like a TextBlock. -->
+      <Style x:Key="ReadOnlyText" TargetType="TextBox">
+        <Setter Property="IsReadOnly" Value="True" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}" />
+      </Style>
+      <Style x:Key="Card" TargetType="Border">
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="3" />
+        <Setter Property="Padding" Value="8,6" />
+        <Setter Property="Margin" Value="0,4" />
+        <Setter Property="BorderBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}" />
+      </Style>
+
+      <DataTemplate DataType="{x:Type local:UserRowViewModel}">
+        <Border Style="{StaticResource Card}" Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTabSelectedTabBrushKey}}">
+          <TextBox Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}"
+                   Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTabSelectedTextBrushKey}}" />
+        </Border>
+      </DataTemplate>
+
+      <DataTemplate DataType="{x:Type local:BlockViewModel}">
+        <StackPanel Margin="0,2">
+          <DockPanel Visibility="{Binding IsText, Converter={StaticResource BoolToVisibility}}">
+            <TextBlock Text="{Binding Prefix}" DockPanel.Dock="Left" />
+            <TextBox x:Name="Para" Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" />
+          </DockPanel>
+          <Border Visibility="{Binding IsCode, Converter={StaticResource BoolToVisibility}}" Style="{StaticResource Card}"
+                  Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowContentGridBrushKey}}">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,4">
+                <TextBlock Text="{Binding Language}" Style="{StaticResource Secondary}" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                  <Button Content="Copy" ToolTip="Copy the code" Command="{Binding CopyCommand}" CommandParameter="{Binding Text}" />
+                  <Button Content="Insert" ToolTip="Insert the code at the cursor of the query window (replaces its selection)"
+                          Command="{Binding InsertCommand}" CommandParameter="{Binding Text}" Margin="0" />
+                </StackPanel>
+              </DockPanel>
+              <TextBox Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" FontFamily="Cascadia Mono, Consolas, Courier New"
+                       TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+        <DataTemplate.Triggers>
+          <DataTrigger Binding="{Binding IsHeading}" Value="True">
+            <Setter TargetName="Para" Property="FontWeight" Value="SemiBold" />
+          </DataTrigger>
+        </DataTemplate.Triggers>
+      </DataTemplate>
+
+      <DataTemplate DataType="{x:Type local:AssistantRowViewModel}">
+        <StackPanel Margin="0,4">
+          <ItemsControl ItemsSource="{Binding Blocks}" Focusable="False" />
+          <TextBlock Text="…" Style="{StaticResource Secondary}" Visibility="{Binding IsStreaming, Converter={StaticResource BoolToVisibility}}" />
+        </StackPanel>
+      </DataTemplate>
+
+      <DataTemplate DataType="{x:Type local:ThoughtRowViewModel}">
+        <Expander Header="Thinking" Margin="0,2" Foreground="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}">
+          <TextBox Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" FontStyle="Italic" />
+        </Expander>
+      </DataTemplate>
+
+      <DataTemplate DataType="{x:Type local:ToolRowViewModel}">
+        <DockPanel Margin="0,2">
+          <TextBlock Text="{Binding Status}" Style="{StaticResource Secondary}" DockPanel.Dock="Right" Margin="6,0,0,0" />
+          <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" />
+        </DockPanel>
+      </DataTemplate>
+
+      <DataTemplate DataType="{x:Type local:PermissionRowViewModel}">
+        <Border Style="{StaticResource Card}" BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.SystemHighlightBrushKey}}">
+          <StackPanel>
+            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBox Style="{StaticResource ReadOnlyText}" Text="{Binding Detail, Mode=OneWay}" FontFamily="Cascadia Mono, Consolas, Courier New"
+                     Margin="0,4,0,0" Visibility="{Binding HasDetail, Converter={StaticResource BoolToVisibility}}" />
+            <ItemsControl ItemsSource="{Binding Buttons}" Margin="0,6,0,0" Focusable="False"
+                          Visibility="{Binding IsPending, Converter={StaticResource BoolToVisibility}}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Button Content="{Binding Label}" ToolTip="{Binding Tooltip}" Command="{Binding Command}" Margin="0,0,6,4" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="{Binding StatusText}" Style="{StaticResource Secondary}" Margin="0,4,0,0" />
+          </StackPanel>
+        </Border>
+      </DataTemplate>
+
+      <DataTemplate DataType="{x:Type local:NoticeRowViewModel}">
+        <TextBox x:Name="Notice" Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}" Margin="0,4"
+                 Foreground="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}" />
+        <DataTemplate.Triggers>
+          <DataTrigger Binding="{Binding IsError}" Value="True">
+            <Setter TargetName="Notice" Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowValidationErrorTextBrushKey}}" />
+          </DataTrigger>
+        </DataTemplate.Triggers>
+      </DataTemplate>
+    </Grid.Resources>
+
+    <!-- Toolbar: status, mode, model, new chat, restart. -->
+    <DockPanel Grid.Row="0" Margin="8,6" LastChildFill="True">
+      <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+        <ComboBox ItemsSource="{Binding Modes}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedModeId}"
+                  ToolTip="Mode" AutomationProperties.Name="Mode" />
+        <ComboBox ItemsSource="{Binding Models}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedModelId}"
+                  ToolTip="Model" AutomationProperties.Name="Model" MaxWidth="200" />
+        <Button Content="New chat" Command="{Binding NewChatCommand}" ToolTip="Start a new chat" />
+        <Button Content="Restart" Command="{Binding RestartCommand}" ToolTip="Restart LocalPilot (applies Tools &gt; Options &gt; LocalPilot)" Margin="0" />
+      </StackPanel>
+      <TextBlock Text="{Binding Status}" ToolTip="{Binding StatusDetail}" VerticalAlignment="Center" Style="{StaticResource Secondary}" />
+    </DockPanel>
+
+    <!-- Conversation. -->
+    <ScrollViewer x:Name="Scroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  Padding="8,0" Focusable="False" ScrollChanged="OnScrollChanged">
+      <StackPanel>
+        <StackPanel Margin="0,16" Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
+          <TextBlock Text="LocalPilot" FontWeight="SemiBold" FontSize="16" />
+          <TextBlock Style="{StaticResource Secondary}" Margin="0,6,0,0"
+                     Text="Ask about T-SQL, or right-click in a query window and choose Explain Query with LocalPilot. The agent runs on this machine with your own models." />
+          <TextBox Style="{StaticResource ReadOnlyText}" Margin="0,6,0,0" Text="{Binding StatusDetail, Mode=OneWay}"
+                   Foreground="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}" />
+        </StackPanel>
+        <ItemsControl ItemsSource="{Binding Rows}" Focusable="False" />
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Composer: Enter sends, Shift+Enter adds a line, Esc stops. -->
+    <DockPanel Grid.Row="2" Margin="8,6,8,8">
+      <StackPanel DockPanel.Dock="Right" VerticalAlignment="Bottom" Margin="6,0,0,0">
+        <Button Content="Send" Command="{Binding SendCommand}" Margin="0" Visibility="{Binding IsIdle, Converter={StaticResource BoolToVisibility}}" />
+        <Button Content="Stop" Command="{Binding StopCommand}" Margin="0" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+      </StackPanel>
+      <TextBox x:Name="Input" Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap"
+               MinHeight="48" MaxHeight="200" VerticalScrollBarVisibility="Auto" PreviewKeyDown="OnInputKeyDown"
+               ToolTip="{Binding Placeholder}" AutomationProperties.Name="Ask LocalPilot"
+               Background="{DynamicResource {x:Static colors:EnvironmentColors.ComboBoxBackgroundBrushKey}}"
+               Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ComboBoxTextBrushKey}}"
+               CaretBrush="{DynamicResource {x:Static colors:EnvironmentColors.ComboBoxTextBrushKey}}"
+               BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ComboBoxBorderBrushKey}}" />
+    </DockPanel>
+  </Grid>
+</UserControl>

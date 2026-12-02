@@ -1673,7 +1673,9 @@
       if (!form) {
         form = el('form', 'err-guide rec-guide', '<input type="text" placeholder="What should LocalPilot do differently?" aria-label="Guidance to continue with"><button class="btn sm primary" type="submit">Continue</button><button class="btn sm ghost" type="button" data-x="1">Cancel</button>');
         form.onsubmit = (ev) => { ev.preventDefault(); const t = form.querySelector('input').value.trim(); if (!t || !state.session || state.session.id !== sid) { return; } els.input.value = t; autoGrow(); updateSendEnabled(); sendCurrent(); form.remove(); };
-        form.querySelector('[data-x]').onclick = () => form.remove();
+        form.querySelector('[data-x]').onclick = () => { form.remove(); b.focus(); };
+        // Esc cancels like the Edit & retry form; focus goes back to the button that opened it.
+        form.onkeydown = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); form.remove(); b.focus(); } };
         box.appendChild(form);
       }
       form.querySelector('input').focus();
@@ -1784,6 +1786,8 @@
     const y = m.scrollTop;
     const open = same ? [...m.querySelectorAll('details')].map((d, i) => (d.open ? i : -1)).filter((i) => i >= 0) : [];
     if (!same) { const cr = document.querySelector('.confirm-row'); if (cr) { cr.remove(); } }
+    // A control in the live turn keeps focus: the turn is detached and put back below, which would drop it on <body>.
+    const held = same && document.activeElement && m.contains(document.activeElement) ? document.activeElement : null;
     els.messages.innerHTML = '';
     els.messages.dataset.sid = s ? s.id : '';
     if (!s) { return; }
@@ -1868,6 +1872,7 @@
     const live = state.live.get(s.id);
     if (!inFlight) { recReplay(s.id); }
     if (live) { els.messages.appendChild(live.root); if (live.dirty) { scheduleRender(live); } }
+    if (held && held.isConnected && document.activeElement !== held) { held.focus({ preventScroll: true }); }
     renderInterrupted();
     setRunning(state.running.has(s.id) || state.pendingSend.has(s.id));
     if (state.running.has(s.id)) { setStatus(state.status.get(s.id) || 'Working…'); } else if (state.pendingSend.has(s.id)) { setStatus('Sending…'); }
@@ -2168,7 +2173,7 @@
    *  goes after the fade (a timer, not animationend: a hidden tab never fires it), so moving the node later cannot replay it. */
   function enter(n) { if (!n || n.__entered) { return; } n.__entered = true; n.classList.add('enter'); setTimeout(() => n.classList.remove('enter'), 220); }
   function workStrip() { return el('div', 'work running', `<span class="ico">${I.spin}</span><span class="phase">Starting…</span><span class="facts"></span><span class="time"></span><span class="chev">${I.chev}</span>`); }
-  function setPhase(live, text) { if (live.work && text && live.phase !== text) { live.phase = text; if (!live.pausedAt) { live.work.querySelector('.phase').textContent = text; workWaiting(live); } } }
+  function setPhase(live, text) { if (live.work && text && live.phase !== text) { live.phase = text; if (!live.pausedAt) { const ph = live.work.querySelector('.phase'); ph.textContent = text; ph.title = text; workWaiting(live); } } }
   /** Waiting on the user (an approval, a question) is not work: the strip shows the tab's warn icon instead of the spinner. */
   function workWaiting(live) { const w = /^Waiting for your /.test(live.phase || ''); if (live.work.classList.contains('waiting') !== w) { live.work.classList.toggle('waiting', w); live.work.querySelector('.ico').innerHTML = w ? I.warn : I.spin; } }
   const SLOW_TIP = 'Still running; Esc stops the run';
@@ -2651,7 +2656,8 @@
     }
     // Accepting a risk is only ever offered for a security finding.
     const sec = p.category === 'security' || (iv && iv.reason === 'security');
-    const acts = (iv && Array.isArray(iv.nextActions) ? iv.nextActions : []).filter((a) => a && a.action && (a.action !== 'acceptRisk' || sec) && !(a.action === 'openMergeEditor' && files.length));
+    // "Open chat" is where this card already is (the dashboard's queue offers it).
+    const acts = (iv && Array.isArray(iv.nextActions) ? iv.nextActions : []).filter((a) => a && a.action && a.action !== 'openChat' && (a.action !== 'acceptRisk' || sec) && !(a.action === 'openMergeEditor' && files.length));
     if (acts.length && !p.done) {
       const box = recActions(card, p, acts); fin.appendChild(box);
       const resume = conflict && box.querySelector('button[data-ra="resume"]');
@@ -2685,7 +2691,8 @@
         if (!form) {
           form = el('form', 'rec-guide', '<input type="text" placeholder="What should LocalPilot do differently?" aria-label="Guidance for the next attempt"><button class="btn sm primary" type="submit">Send</button><button class="btn sm ghost" type="button" data-x="1">Cancel</button>');
           form.onsubmit = (ev) => { ev.preventDefault(); const t = form.querySelector('input').value.trim(); if (t) { send('retryWithGuidance', t); } };
-          form.querySelector('[data-x]').onclick = () => form.remove();
+          form.querySelector('[data-x]').onclick = () => { form.remove(); b.focus(); };
+          form.onkeydown = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); form.remove(); b.focus(); } };
           box.appendChild(form);
         }
         form.querySelector('input').focus(); return;
@@ -3273,6 +3280,8 @@
     els.pause.classList.toggle('on', p.paused);
     els.pause.innerHTML = p.paused ? I.play : I.pause;
     els.pause.title = p.paused ? (p.holding ? `Resume (${kb('Alt+Esc')})` : 'Pausing after the current step… click to cancel') : `Pause after the current step (${kb('Alt+Esc')})`;
+    // The static aria-label in the markup would keep saying "Pause" while the button resumes.
+    els.pause.setAttribute('aria-label', p.paused ? (p.holding ? 'Resume' : 'Cancel pausing') : 'Pause after the current step');
     els.progress.classList.toggle('paused', p.paused);
     document.body.classList.toggle('paused', !!(sid && state.running.has(sid) && p.paused));
     syncPlaceholder(); renderRunHint();
@@ -5504,8 +5513,10 @@
     lastComposerKey = Date.now();
     // An IME (Japanese, Chinese, Korean …) uses Enter and the arrows to confirm or pick a candidate: not ours.
     if (e.isComposing || e.keyCode === 229) { return; }
-    // Tab from the composer goes straight to a waiting prompt, whose shortcuts only listen once focus is in it.
-    if (e.key === 'Tab' && !e.shiftKey && !menuState) { const card = els.approvals.firstElementChild; if (card && card._focusFirst) { e.preventDefault(); card._focusFirst(); return; } }
+    // Tab from the composer goes straight to a waiting prompt, whose shortcuts only listen once focus is in it. Once the
+    // prompt has had focus, Tab follows the page again: otherwise the pickers and Send after the composer could never be
+    // reached by keyboard while a prompt waits (Tab would loop prompt → panels → composer → prompt).
+    if (e.key === 'Tab' && !e.shiftKey && !menuState) { const card = els.approvals.firstElementChild; if (card && card._focusFirst && !card._visited) { e.preventDefault(); card._focusFirst(); return; } }
     if (menuState && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key) && !els.popover.querySelector('.search')) {
       if (e.key === 'Tab') { e.preventDefault(); const x = menuState.items[menuState.sel]; if (x) { closeMenu(); x.it.onPick && x.it.onPick(); } return; }
       if (e.key === 'Enter') { const x = menuState.items[menuState.sel]; if (x && x.it.label !== els.input.value.trim()) { e.preventDefault(); closeMenu(); x.it.onPick && x.it.onPick(); return; } closeMenu(); }
@@ -5709,7 +5720,9 @@
     const live = ensureLive(sid);
     if (m.startedAt) { live.startedAt = m.startedAt; }
     if (m.truncated && !live.root.querySelector('.note.replay')) { live.root.insertBefore(el('div', 'note replay', 'Earlier steps of this run are not shown — the full transcript appears when it finishes.'), live.steps); }
-    for (const item of m.items || []) { onMessage(item); }
+    // As window messages, so every listener sees them as it saw the live ones (the task head's Running / Waiting for
+    // you, the context meter and the path checks listen apart from onMessage).
+    for (const item of m.items || []) { window.dispatchEvent(new MessageEvent('message', { data: item })); }
     // Replayed deltas arrive in one burst; they say nothing about the model's current speed.
     live.stream = [];
     if (m.status) { noteStatus(sid, m.status); if (state.session && state.session.id === sid) { setStatus(m.status); } }
@@ -5761,7 +5774,8 @@
         dismissBoot(); renderSession(); renderChanges(); renderTasks(); renderTabs(); renderQueue(); renderQuote(); renderGrants(); scheduleSticky();
         if (switching) { closeMenu(); restoreDraft(m.session.id); const y = state.scroll.get(m.session.id); if (y !== undefined && !state.running.has(m.session.id)) { els.messages.scrollTop = y; } }
         // Don't yank focus away from a rename box, popover search or anything else the user is typing in.
-        if (!document.activeElement || document.activeElement === document.body || els.messages.contains(document.activeElement)) { els.input.focus(); }
+        // A same-session refresh mid-run keeps focus on the live turn's control (renderSession puts it back).
+        if (!document.activeElement || document.activeElement === document.body || (switching && els.messages.contains(document.activeElement))) { els.input.focus(); }
         break;
       }
       case 'changes': state.changes.set(m.sessionId, m.files); state.reviewed.set(m.sessionId, m.reviewed || []); state.conflicts.set(m.sessionId, m.conflicts || []); if (state.session && state.session.id === m.sessionId && els.messages.querySelector(':scope > .rec-int')) { requestAnimationFrame(renderInterrupted); } state.checkpoints.set(m.sessionId, m.checkpoints || []); state.gitCheckpoints.set(m.sessionId, m.gitCheckpoints || []); if (m.checkpointsEnabled !== undefined) { state.checkpointsOn = m.checkpointsEnabled; } if (m.lastTurn) { state.lastTurn.set(m.sessionId, m.lastTurn); } else { state.lastTurn.delete(m.sessionId); } if (m.worktree) { state.worktree.set(m.sessionId, m.worktree); } else { state.worktree.delete(m.sessionId); } if (state.session && state.session.id === m.sessionId) { renderChanges(); els.messages.querySelectorAll('.turn.user').forEach((t) => syncRestoreButton(t, m.sessionId)); syncViewChanges(m.sessionId); syncEditTags(m.sessionId); } break;
@@ -5815,7 +5829,7 @@
         clearTimeout(state.pendingSend.get(m.sessionId)); state.pendingSend.delete(m.sessionId);
         state.scroll.delete(m.sessionId);
         if (m.running) { state.running.add(m.sessionId); state.unread.delete(m.sessionId); state.interrupted.delete(m.sessionId); state.runInt.delete(m.sessionId); if (state.rerouted.delete(m.sessionId) && isActive) { syncModel(); } noteStatus(m.sessionId, 'Starting…'); }
-        else { state.running.delete(m.sessionId); finishLive(m.sessionId); noteStatus(m.sessionId, ''); if (!isActive && !state.dismissed.delete(m.sessionId) && state.sessions.some((s) => s.id === m.sessionId)) { state.unread.add(m.sessionId); } for (const [aid, sid] of [...state.approvalSid]) { if (sid === m.sessionId) { state.approvalSid.delete(aid); removeApproval(aid); } } state.attention.delete(m.sessionId); }
+        else { state.running.delete(m.sessionId); { const lv = state.live.get(m.sessionId); if (lv && isActive) { srAnnounce(lv.stopped ? 'Stopped' : lv.failed ? 'The run failed' : 'Answer ready', true); } } finishLive(m.sessionId); noteStatus(m.sessionId, ''); if (!isActive && !state.dismissed.delete(m.sessionId) && state.sessions.some((s) => s.id === m.sessionId)) { state.unread.add(m.sessionId); } for (const [aid, sid] of [...state.approvalSid]) { if (sid === m.sessionId) { state.approvalSid.delete(aid); removeApproval(aid); } } state.attention.delete(m.sessionId); }
         if (isActive) { setRunning(m.running); renderTasks(); renderChanges(); if (!m.running) { post({ type: 'selectSession', id: m.sessionId }); } }
         renderTabs();
         break;
@@ -5940,6 +5954,7 @@
   /** Focus a new prompt's main button when the user isn't typing; otherwise say how to reach it. */
   function offerPromptFocus(d, first, hint) {
     d._focusFirst = () => { const b = first(); if (b) { b.focus(); } };
+    d.addEventListener('focusin', () => { d._visited = true; });
     const a = document.activeElement;
     const idle = !els.input.value.trim() && Date.now() - lastComposerKey > 1500 && (!a || a === document.body || a === els.input);
     if (idle && els.approvals.firstElementChild === d) { d._focusFirst(); return; }
@@ -6518,10 +6533,11 @@
 
   // ------------------------------------------------------------------ accessibility
   for (const b of [els.modeBtn, els.modelBtn, els.skillsBtn, $('thinkBtn'), els.btnComposerMore]) { if (b) { b.setAttribute('aria-haspopup', 'listbox'); b.setAttribute('aria-expanded', 'false'); } }
-  /** Says "3 of 12: /compact" in an assertive live region as the selection in a menu moves. */
-  function srAnnounce(text) {
-    let r = document.getElementById('srLive');
-    if (!r) { r = el('div', 'sr-only'); r.id = 'srLive'; r.setAttribute('aria-live', 'assertive'); r.setAttribute('aria-atomic', 'true'); document.body.appendChild(r); }
+  /** Says "3 of 12: /compact" in an assertive live region as the selection in a menu moves; `polite` waits its turn
+   *  (the end of a run: the transcript itself is not a live region, so streamed text is never read word by word). */
+  function srAnnounce(text, polite) {
+    const id = polite ? 'srPolite' : 'srLive'; let r = document.getElementById(id);
+    if (!r) { r = el('div', 'sr-only'); r.id = id; r.setAttribute('aria-live', polite ? 'polite' : 'assertive'); r.setAttribute('aria-atomic', 'true'); document.body.appendChild(r); }
     r.textContent = ''; requestAnimationFrame(() => { r.textContent = text; });
   }
   /** Listbox semantics for openMenu: the focused control (composer, search box or list) points at the selected option. */
@@ -6549,11 +6565,14 @@
     if (e.key !== 'Escape' || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) { return; }
     if (ctxMode) { e.preventDefault(); hideCtxCard(); return; }
     if (menuState || els.approvals.children.length || e.target === els.input || (els.tabs.contains(e.target) && state.selected.size)) { return; }
-    if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"], .popover')) { return; }
+    // Esc in a dialog (prompt library, trace, continuity pages, the image viewer) closes that dialog only.
+    if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"], .popover, [role="dialog"]')) { return; }
     const lb = document.getElementById('lightbox'); if (lb && !lb.classList.contains('hidden')) { return; }
     const s = state.session; if (!s || !state.running.has(s.id)) { return; }
     e.preventDefault(); post({ type: 'stop', sessionId: s.id }); srAnnounce('Stopping the agent');
-  }, true);
+    // Bubble phase: a control that handles its own Esc (Reject all's confirm row, the context card, a sheet) has
+    // already called preventDefault or stopped it, so closing that never stops the run as well.
+  });
   // Collapsing a group (a finished thought, an explore group) must not leave a reader who was following the end behind.
   els.messages.addEventListener('toggle', (e) => { if (!e.target.open && stickToBottom) { requestAnimationFrame(() => scrollToBottom(false)); } }, true);
 

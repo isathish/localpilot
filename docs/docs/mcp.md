@@ -84,7 +84,7 @@ To edit the configuration as JSON, run **LocalPilot: Edit MCP Configuration…**
 
 ### Catalog
 
-The **Browse** tab of **Settings → MCP servers** lists about 30 popular servers (filesystem, git, GitHub, PostgreSQL, SQLite, Playwright, fetch, memory, Context7, Sentry, Linear, Notion…), with a search box and tag filters. **Install** asks whether to run it locally or connect to its hosted server when it offers both, then asks for the values it needs. API keys go to your OS keychain and the server gets a `${secret:mcp.<name>.<VAR>}` reference; paths and other plain values are written as typed. The server is added to `~/.localpilot/mcp.json` and starts at once. If the name is taken, it gets `-2`, `-3`…
+The **Browse** tab of **Settings → MCP servers** lists about 30 popular servers (filesystem, git, GitHub, PostgreSQL, SQLite, Playwright, fetch, memory, Context7, Sentry, Linear, Notion…), with a search box and tag filters. **Install** asks whether to run it locally or connect to its hosted server when it offers both, then asks for the values it needs. API keys go to the encrypted secret store (unlocked by your OS keychain) and the server gets a `${secret:mcp.<name>.<VAR>}` reference; paths and other plain values are written as typed. The server is added to `~/.localpilot/mcp.json` and starts at once. If the name is taken, it gets `-2`, `-3`…
 
 **Refresh from the MCP registry** adds the servers listed at `registry.modelcontextprotocol.io`. It is fetched only when you click it; the catalog itself ships with LocalPilot.
 

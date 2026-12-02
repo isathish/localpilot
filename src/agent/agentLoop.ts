@@ -371,6 +371,8 @@ export class AgentRunner {
         await life.heal.dispose(reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : o.signal.aborted ? 'cancelled' : undefined).catch((e) => this.log.warn(`Self-healing: could not close the recovery state: ${e instanceof Error ? e.message : String(e)}`));
       }
       this.unassign(o.session.id);
+      // A throw mid-request (a failed compaction, a healing verdict that threw) skips the per-request release.
+      this.releaseSession(o.session.id);
       if ((o.depth ?? 0) === 1) {
         fileLocks.release(o.session.id);
       }
@@ -503,7 +505,7 @@ export class AgentRunner {
       }
       if (healRouting && depth === 0) {
         const failure = classifyModelError(e);
-        await healRouting.escalateRun(session.id, failure === 'auth' || failure === 'quota' ? 'credentials' : 'model_unavailable', e).catch((x) => this.log.warn(`Self-healing: could not record the routing failure: ${String(x)}`));
+        await healRouting.escalateRun(session.id, failure === 'auth' || failure === 'quota' ? 'credentials' : isRejectedRequest(failure, e) ? 'model_rejected' : 'model_unavailable', e).catch((x) => this.log.warn(`Self-healing: could not record the routing failure: ${String(x)}`));
       }
       // No model to answer (server down, model missing): keep the prompt and the error in the chat so Retry has something to resend.
       const friendly = e instanceof Error ? e.message : String(e);
@@ -1689,6 +1691,11 @@ export class AgentRunner {
           // A tool call the server could not parse: repaired by resending, MAX_TOOLCALL_REPAIRS or the model_output policy.
           if (kind === 'toolcall' && heal) {
             healed = await heal.onModelFailure(kind, e, toolCallRepairs + 1, { streamed: false, modelName: model.name, target: model.id });
+            if (o.signal.aborted) {
+              modelEvent('aborted', kind, failedAt);
+              aborted = true;
+              break;
+            }
           }
           const repairMax = healed ? healMax(healed.failure) : MAX_TOOLCALL_REPAIRS;
           if (kind === 'toolcall' && (healed ? healed.decision.action === 'fix' || healed.decision.action === 'retry' : toolCallRepairs < MAX_TOOLCALL_REPAIRS)) {
@@ -1738,6 +1745,12 @@ export class AgentRunner {
               streamed: !replayable, modelName: model.name, target: model.id, thinking: think !== undefined && think !== false, contextWindow: model.contextWindow,
               contextFloor: contextFloor(budget), serial: this.serialWarned.has(model.id), reroute: rerouteNeeds(),
             });
+          }
+          if (o.signal.aborted) {
+            // Stopped during the self-healing backoff: no error row, no escalation; the turn is stopped.
+            modelEvent('aborted', kind, failedAt);
+            aborted = true;
+            break;
           }
           const retryable = healed && healer ? healed.decision.action === 'retry' && replayable : isTransient(kind) && replayable && attempt < maxModelRetries;
           modelEvent(retryable ? 'retry' : kind === 'overflow' && !compactedForOverflow ? 'retry' : 'error', kind, failedAt);
@@ -1865,7 +1878,6 @@ export class AgentRunner {
           retriedTruncation = true;
           truncatedPrompt = false;
           const scale = tokenCalibration.raise(model.id, budget.rawPromptTokens, model.contextWindow);
-          modelEvent('retry', 'truncated');
           this.log.warn(`context: ${model.id} reported a prompt of ${usage?.promptTokens?.toLocaleString() ?? '?'} tokens for a ${model.contextWindow.toLocaleString()}-token window (estimated ${budget.rawPromptTokens.toLocaleString()}): the server truncated it; estimates now scaled ×${scale.toFixed(2)}, compacting and retrying`);
           emit({ sessionId: session.id, type: 'nudge', payload: { reason: 'truncated' } });
           status('The model only saw part of the conversation (its window is full) — compacting and asking again…');
@@ -1879,6 +1891,8 @@ export class AgentRunner {
           session.contextTokens = budget.historyTokens + budget.systemTokens + budget.toolsTokens;
           emitContext();
           if (session.messages !== before) {
+            // Booked here, not before compacting: when nothing could be compacted the request is booked once below.
+            modelEvent('retry', 'truncated');
             continue;
           }
         }
@@ -1931,7 +1945,13 @@ export class AgentRunner {
           }
           continue;
         }
-        modelEvent(o.signal.aborted ? 'aborted' : 'ok');
+        if (o.signal.aborted) {
+          // Stopped while the reply finished or while self-healing weighed an empty completion: a stopped turn, not a completed one.
+          modelEvent('aborted');
+          aborted = true;
+          break;
+        }
+        modelEvent('ok');
         // Generation speed for the answer footer: only steps that reported tokens, timed by the server when it says
         // (Ollama's eval_duration, without network and parsing), else from their first token.
         if (firstAt && usage?.completionTokens && !usage.estimated) {
@@ -1944,7 +1964,8 @@ export class AgentRunner {
         this.release(model.id, session.id);
         // Stopped while the reply streamed: keep what the user already read (and close any finished tool calls), marked
         // stopped, instead of losing it — the chat redraws it as "Stopped by you" with Continue.
-        const kept = keepStoppedPartial(session, { text, thinking, calls, continuing, toolDefs, nativeTools, meta: assistant.meta });
+        // The mistake limit also ends the request here, but the user did not stop it: nothing is kept as "Stopped by you".
+        const kept = stats.mistakeLimited && !o.signal.aborted ? undefined : keepStoppedPartial(session, { text, thinking, calls, continuing, toolDefs, nativeTools, meta: assistant.meta });
         continuing = undefined;
         if (kept) {
           finalText = kept.content;
@@ -2133,6 +2154,10 @@ export class AgentRunner {
             status('Continuing (stop hook)…');
             continue;
           }
+          if (o.signal.aborted || control.aborted) {
+            // Stopped while the stop hooks ran: a stopped turn, not a completed one.
+            break;
+          }
         }
         // A message typed while the stop hooks ran.
         if (!o.signal.aborted && !control.aborted && injectSteering()) {
@@ -2142,6 +2167,10 @@ export class AgentRunner {
         // (the engine injects the prompt and grants recovery steps) or ends the task with its outcome and contract.
         if (heal && !o.signal.aborted && !control.aborted) {
           const gate = await heal.beforeComplete({ todos: session.todos, finalText: text, request: userText(o.userMessage.content) });
+          if (o.signal.aborted || control.aborted) {
+            // Stopped while the completion checks ran: their verdict does not describe the turn.
+            break;
+          }
           if (gate.action === 'continue') {
             if (!taskAnswer && text.trim()) {
               taskAnswer = { text, message: assistant };
@@ -2554,6 +2583,17 @@ export class AgentRunner {
     }
   }
 
+  /** Drops every per-request mark a run of `sessionId` may have left: in-flight model requests, wait extenders, the turn's compaction summary. */
+  private releaseSession(sessionId: string): void {
+    for (const [modelId, set] of [...this.inflight]) {
+      if (set.has(sessionId)) {
+        this.release(modelId, sessionId);
+      }
+    }
+    this.waitExtenders.delete(sessionId);
+    this.turnCompactions.delete(sessionId);
+  }
+
   private assign(modelId: string, sessionId: string): void {
     this.unassign(sessionId);
     const set = this.assigned.get(modelId) ?? new Set<string>();
@@ -2863,11 +2903,16 @@ export class AgentRunner {
           };
         }
         // A model-originated command is bracketed by tree snapshots (self-healing), so its file changes are known.
-        const settle = tool && opts.aroundCommand && !origin && call.name === 'run_command' ? await opts.aroundCommand().catch(() => undefined) : undefined;
+        const settle = !ctx.signal.aborted && tool && opts.aroundCommand && !origin && call.name === 'run_command' ? await opts.aroundCommand().catch(() => undefined) : undefined;
         const run = async (): Promise<ToolResult> =>
           // Turn-scoped tools (tool_search) are not in the registry; they get the same Stop and time-limit race.
           tool ? (this.tools.get(call.name) ? this.tools.execute(call.name, args, callCtx) : raceToolCall(call.name, (c) => tool.execute(args, c), callCtx, toolTimeoutMs(tool))) : { content: `Tool "${call.name}" is not available in this mode. Available: ${[...byName.keys()].join(', ')}`, isError: true };
-        if (settle) {
+        if (ctx.signal.aborted) {
+          // Stop pressed during a PreToolUse hook (a killed hook does not block) or the pre-command snapshot: never start the call.
+          await settle?.().catch(() => undefined);
+          refused = { blockedBy: 'stopped' };
+          result = { content: notRun, isError: true };
+        } else if (settle) {
           try {
             result = await run();
           } finally {
@@ -2973,7 +3018,8 @@ export class AgentRunner {
       }
       // An edit can change what reads, tests and diagnostics return, so earlier identical calls no longer count.
       const afterEdit = (r: { msg: ChatMessage; isError: boolean }) => {
-        if (callCounts && !r.isError && (tool?.approvalKind === 'write' || tool?.approvalKind === 'delete' || DELEGATION_TOOLS.has(call.name))) {
+        // Any call that may have changed files (an edit, a delegation, a mutating command or MCP tool) makes repeats meaningful again.
+        if (callCounts && !r.isError && (tool?.approvalKind === 'write' || tool?.approvalKind === 'delete' || mayMutate(call, tool))) {
           for (const k of [...callCounts.keys()]) {
             if (k !== key) {
               callCounts.delete(k);

@@ -1,0 +1,759 @@
+<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:vs="http://schemas.microsoft.com/visualstudio/extensibility/2022/xaml"
+              xmlns:styles="clr-namespace:Microsoft.VisualStudio.Shell;assembly=Microsoft.VisualStudio.Shell.15.0"
+              xmlns:colors="clr-namespace:Microsoft.VisualStudio.PlatformUI;assembly=Microsoft.VisualStudio.Shell.15.0">
+  <!--
+    LocalPilot Settings (Remote UI). The sections mirror VS Code's Settings page; every button runs one of the agent's
+    _localpilot/… methods, which call the CLI's own providers, models, settings, MCP, secrets and memory commands.
+    Key and secret boxes: a WPF PasswordBox cannot be bound (Password is not a dependency property) and Remote UI has
+    no code-behind; the Visual Studio PasswordBox with a bindable PlainTextPassword only exists from Visual Studio 2026
+    18.12, and this page also runs in 17.14. So the text is drawn transparent under a row of bullets, copy, cut, undo,
+    the context menu and the IME are switched off, and the value is cleared as soon as it is sent; no value is ever
+    read back from the agent.
+  -->
+  <Grid Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBackgroundBrushKey}}"
+        TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}"
+        TextElement.FontFamily="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontFamilyKey}}"
+        TextElement.FontSize="{DynamicResource {x:Static styles:VsFonts.EnvironmentFontSizeKey}}">
+    <Grid.Resources>
+      <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+      <Style TargetType="Button" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ButtonStyleKey}}">
+        <Setter Property="Margin" Value="0,0,6,0" />
+        <Setter Property="Padding" Value="8,2" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+      </Style>
+      <Style TargetType="TextBox" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.TextBoxStyleKey}}">
+        <Setter Property="Padding" Value="3,2" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+      </Style>
+      <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ComboBoxStyleKey}}" />
+      <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.CheckBoxStyleKey}}">
+        <Setter Property="Margin" Value="0,4" />
+      </Style>
+      <Style TargetType="ProgressBar" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ProgressBarStyleKey}}" />
+      <Style x:Key="Page" TargetType="ScrollViewer" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.ScrollViewerStyleKey}}">
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Visibility" Value="Collapsed" />
+      </Style>
+      <Style x:Key="Secondary" TargetType="TextBlock" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.TextBlockEnvironment90PercentFontSizeStyleKey}}">
+        <Setter Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+      </Style>
+      <Style x:Key="Heading" TargetType="TextBlock" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.TextBlockEnvironment122PercentFontSizeStyleKey}}">
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Margin" Value="0,0,0,8" />
+      </Style>
+      <Style x:Key="SubHeading" TargetType="TextBlock">
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Margin" Value="0,14,0,4" />
+      </Style>
+      <Style x:Key="Card" TargetType="Border">
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="10,8" />
+        <Setter Property="Margin" Value="0,0,0,6" />
+        <Setter Property="BorderBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}" />
+      </Style>
+      <!-- A masked text box: the typed text is transparent, the bullets above it show how much was typed. -->
+      <Style x:Key="Masked" TargetType="TextBox" BasedOn="{StaticResource {x:Static styles:VsResourceKeys.TextBoxStyleKey}}">
+        <Setter Property="Foreground" Value="Transparent" />
+        <Setter Property="CaretBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTextBrushKey}}" />
+        <Setter Property="Padding" Value="3,2" />
+        <Setter Property="MinWidth" Value="200" />
+        <!-- What a PasswordBox also refuses: no undo history, no menu (Copy/Cut), no IME window showing the text. -->
+        <Setter Property="IsUndoEnabled" Value="False" />
+        <Setter Property="ContextMenuService.IsEnabled" Value="False" />
+        <Setter Property="InputMethod.IsInputMethodEnabled" Value="False" />
+        <Setter Property="SpellCheck.IsEnabled" Value="False" />
+        <Setter Property="AllowDrop" Value="False" />
+      </Style>
+    </Grid.Resources>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto" MinWidth="180" />
+      <ColumnDefinition Width="*" />
+    </Grid.ColumnDefinitions>
+
+    <!-- Section list -->
+    <Border Grid.Column="0" BorderThickness="0,0,1,0" Padding="6,10"
+            BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}">
+      <StackPanel>
+        <TextBlock Text="LocalPilot" Style="{StaticResource Heading}" Margin="8,0,0,10" />
+        <ItemsControl ItemsSource="{Binding Sections}" Focusable="False" AutomationProperties.Name="Sections">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Button x:Name="Nav" Command="{Binding SelectCommand}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,1" Padding="8,5"
+                      Background="Transparent" BorderThickness="0" AutomationProperties.Name="{Binding Title}">
+                <StackPanel Orientation="Horizontal">
+                  <vs:Image Source="{Binding Icon}" />
+                  <TextBlock Text="{Binding Title}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                  <Setter TargetName="Nav" Property="Background" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemHighlightBrushKey}}" />
+                  <Setter TargetName="Nav" Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.SystemHighlightTextBrushKey}}" />
+                </DataTrigger>
+              </DataTemplate.Triggers>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </Border>
+
+    <Grid Grid.Column="1">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+      </Grid.RowDefinitions>
+      <DockPanel Grid.Row="0" Margin="16,10,16,4">
+        <Button DockPanel.Dock="Right" Command="{Binding RefreshCommand}" ToolTip="Reload this section" AutomationProperties.Name="Refresh">
+          <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Refresh" /><AccessText Text="_Refresh" Margin="4,0,0,0" /></StackPanel>
+        </Button>
+        <ProgressBar DockPanel.Dock="Right" Width="80" Height="2" Margin="0,0,10,0" IsIndeterminate="True" Visibility="{Binding Loading, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="Loading" />
+        <TextBlock Text="{Binding Message}" x:Name="MessageText" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" Style="{StaticResource Secondary}" />
+      </DockPanel>
+      <!-- Not available: the agent is not running or too old. -->
+      <Border Grid.Row="1" x:Name="Unavailable" Margin="16,4" Padding="10,8" BorderThickness="1"
+              Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipBrushKey}}"
+              BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipBorderBrushKey}}"
+              TextElement.Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolTipTextBrushKey}}">
+        <DockPanel>
+          <vs:Image Source="KnownMonikers.StatusWarning" DockPanel.Dock="Left" Margin="0,0,8,0" VerticalAlignment="Top" />
+          <StackPanel>
+            <TextBlock Text="{Binding UnavailableText}" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+              <Button Command="{Binding RestartCommand}"><AccessText Text="Re_start LocalPilot" /></Button>
+              <Button Command="{Binding OpenConfigCommand}"><AccessText Text="Open settings _file" /></Button>
+            </StackPanel>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+
+      <Grid Grid.Row="2" x:Name="Pages">
+        <!-- Dashboard -->
+        <ScrollViewer x:Name="PageDashboard" Style="{StaticResource Page}" AutomationProperties.Name="Dashboard">
+          <StackPanel Margin="16,8,16,16" MaxWidth="820" HorizontalAlignment="Left">
+            <TextBlock Text="Dashboard" Style="{StaticResource Heading}" />
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <TextBlock Text="{Binding DashSummary}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding DashTokens}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                  <TextBlock Text="Cost: " />
+                  <TextBlock Text="{Binding DashCost}" FontWeight="SemiBold" />
+                  <TextBlock Text=" · " />
+                  <TextBlock Text="{Binding DashTools}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <TextBlock Text="Models used" Style="{StaticResource SubHeading}" />
+            <ItemsControl ItemsSource="{Binding DashModels}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,2">
+                    <TextBlock Text="{Binding Label}" Width="260" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}" />
+                    <TextBlock Text="{Binding Value}" Style="{StaticResource Secondary}" />
+                  </DockPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Providers -->
+        <ScrollViewer x:Name="PageProviders" Style="{StaticResource Page}" AutomationProperties.Name="Providers">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="Providers" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Where models come from. Local servers keep your code on this machine; cloud APIs send prompts to the provider. Keys go to LocalPilot's encrypted secret store and are never shown again." Margin="0,0,0,8" />
+            <ItemsControl ItemsSource="{Binding Providers}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource Card}" AutomationProperties.Name="{Binding AutomationName}">
+                    <StackPanel>
+                      <DockPanel>
+                        <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+                        <StackPanel x:Name="RowActions" DockPanel.Dock="Right" Orientation="Horizontal">
+                          <Button Command="{Binding TestCommand}" ToolTip="Test the connection"><AccessText Text="_Test" /></Button>
+                          <Button Command="{Binding ToggleCommand}"><TextBlock Text="{Binding ToggleLabel}" /></Button>
+                          <Button Command="{Binding RemoveCommand}" ToolTip="Remove this provider" AutomationProperties.Name="Remove provider">
+                            <vs:Image Source="KnownMonikers.Delete" />
+                          </Button>
+                        </StackPanel>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                          <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding Detail}" />
+                          <TextBlock Margin="0,2,0,0">
+                            <Run Text="{Binding Status, Mode=OneWay}" />
+                            <Run Text="  " />
+                            <Run Text="{Binding KeyText, Mode=OneWay}" Foreground="{DynamicResource {x:Static colors:EnvironmentColors.SystemGrayTextBrushKey}}" />
+                          </TextBlock>
+                        </StackPanel>
+                      </DockPanel>
+                      <DockPanel Margin="24,6,0,0">
+                        <TextBlock Text="API key" VerticalAlignment="Center" Margin="0,0,8,0" DockPanel.Dock="Left" />
+                        <Button DockPanel.Dock="Right" x:Name="RemoveKey" Command="{Binding RemoveKeyCommand}" Visibility="Collapsed"><AccessText Text="Remove _key" /></Button>
+                        <Button DockPanel.Dock="Right" Command="{Binding SetKeyCommand}"><AccessText Text="_Save key" /></Button>
+                        <Grid>
+                          <TextBox Style="{StaticResource Masked}" Text="{Binding KeyInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                   AutomationProperties.Name="New API key (hidden)" ToolTip="Paste a new API key; it is stored encrypted and never shown">
+                            <TextBox.InputBindings>
+                              <KeyBinding Key="C" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="X" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Insert" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Delete" Modifiers="Shift" Command="{x:Static ApplicationCommands.NotACommand}" />
+                            </TextBox.InputBindings>
+                          </TextBox>
+                          <TextBlock Text="{Binding KeyMask}" IsHitTestVisible="False" Margin="6,0" VerticalAlignment="Center" />
+                        </Grid>
+                      </DockPanel>
+                    </StackPanel>
+                  </Border>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding HasKey}" Value="True">
+                      <Setter TargetName="RemoveKey" Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding CanChange}" Value="False">
+                      <Setter TargetName="RowActions" Property="IsEnabled" Value="False" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="Add a provider" Style="{StaticResource SubHeading}" />
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="Preset" Width="90" VerticalAlignment="Center" />
+                  <ComboBox ItemsSource="{Binding Presets}" DisplayMemberPath="Label" SelectedValuePath="Key" SelectedValue="{Binding SelectedPresetKey, Mode=TwoWay}"
+                            MinWidth="260" HorizontalAlignment="Left" AutomationProperties.Name="Provider preset" />
+                </DockPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="or URL" Width="90" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding AddUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinWidth="260" HorizontalAlignment="Left"
+                           AutomationProperties.Name="Server URL" ToolTip="An OpenAI-compatible server, for example http://localhost:8000/v1" />
+                </DockPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="API key" Width="90" VerticalAlignment="Center" />
+                  <Grid HorizontalAlignment="Left">
+                    <TextBox Style="{StaticResource Masked}" Text="{Binding AddKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="API key (hidden, optional)">
+                            <TextBox.InputBindings>
+                              <KeyBinding Key="C" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="X" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Insert" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Delete" Modifiers="Shift" Command="{x:Static ApplicationCommands.NotACommand}" />
+                            </TextBox.InputBindings>
+                          </TextBox>
+                    <TextBlock Text="{Binding AddKeyMask}" IsHitTestVisible="False" Margin="6,0" VerticalAlignment="Center" />
+                  </Grid>
+                </DockPanel>
+                <Button HorizontalAlignment="Left" Command="{Binding AddProviderCommand}" Margin="90,2,0,0">
+                  <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Add" /><AccessText Text="_Add and test" Margin="4,0,0,0" /></StackPanel>
+                </Button>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Models -->
+        <ScrollViewer x:Name="PageModels" Style="{StaticResource Page}" AutomationProperties.Name="Models">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="Models" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Every model your providers offer. The default is used by new chats; the chat's model picker changes one chat." Margin="0,0,0,8" />
+            <ItemsControl ItemsSource="{Binding Models}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,1">
+                    <Button x:Name="MakeDefault" DockPanel.Dock="Right" Command="{Binding SetDefaultCommand}" AutomationProperties.HelpText="{Binding Id}"><AccessText Text="Set as _default" /></Button>
+                    <TextBlock x:Name="DefaultMark" DockPanel.Dock="Right" Text="Default" FontWeight="SemiBold" Margin="0,0,10,0" VerticalAlignment="Center" Visibility="Collapsed" />
+                    <StackPanel>
+                      <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Id}" />
+                      <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" />
+                    </StackPanel>
+                  </DockPanel>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsDefault}" Value="True">
+                      <Setter TargetName="MakeDefault" Property="Visibility" Value="Collapsed" />
+                      <Setter TargetName="DefaultMark" Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="Download a model (Ollama)" Style="{StaticResource SubHeading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Type an Ollama name, or browse the Ollama library, Docker Hub and Hugging Face in Model gallery." Margin="0,0,0,4" />
+            <StackPanel Orientation="Horizontal">
+              <TextBox Text="{Binding PullName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinWidth="220" AutomationProperties.Name="Model to download" ToolTip="An Ollama model name, for example qwen3:8b" Margin="0,0,6,0" />
+              <Button Command="{Binding PullCommand}">
+                <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Download" /><AccessText Text="Do_wnload" Margin="4,0,0,0" /></StackPanel>
+              </Button>
+              <Button Command="{Binding StartOllamaCommand}">
+                <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Run" /><AccessText Text="Start _Ollama" Margin="4,0,0,0" /></StackPanel>
+              </Button>
+            </StackPanel>
+            <ItemsControl ItemsSource="{Binding Jobs}" Focusable="False" Margin="0,8,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,2">
+                    <Button x:Name="CancelJob" DockPanel.Dock="Right" Command="{Binding CancelCommand}" Visibility="Collapsed"><AccessText Text="_Cancel" /></Button>
+                    <TextBlock DockPanel.Dock="Left" Text="{Binding Model}" Width="180" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <StackPanel>
+                      <ProgressBar Height="6" Maximum="100" Value="{Binding Percent, Mode=OneWay}" IsIndeterminate="{Binding IsIndeterminate, Mode=OneWay}" AutomationProperties.Name="{Binding Model}" />
+                      <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" />
+                    </StackPanel>
+                  </DockPanel>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                      <Setter TargetName="CancelJob" Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Model gallery -->
+        <ScrollViewer x:Name="PageGallery" Style="{StaticResource Page}" AutomationProperties.Name="Model gallery">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="Model gallery" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Models to download: the Ollama library, Docker Hub's ai/ models (Docker Model Runner) and GGUF models on Hugging Face (Ollama or LM Studio). Open a model's versions and download one; the download runs in LocalPilot and shows below." Margin="0,0,0,8" />
+            <DockPanel Margin="0,0,0,6">
+              <ComboBox DockPanel.Dock="Left" ItemsSource="{Binding GallerySources}" DisplayMemberPath="Label" SelectedValuePath="Key" SelectedValue="{Binding GallerySource, Mode=TwoWay}"
+                        MinWidth="180" Margin="0,0,6,0" AutomationProperties.Name="Registry" />
+              <Button DockPanel.Dock="Right" Command="{Binding SearchGalleryCommand}" IsDefault="False">
+                <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Search" /><AccessText Text="Sear_ch" Margin="4,0,0,0" /></StackPanel>
+              </Button>
+              <TextBox Text="{Binding GalleryQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,6,0" AutomationProperties.Name="Search models" ToolTip="For example: qwen, coder, llama, gemma">
+                <TextBox.InputBindings>
+                  <KeyBinding Key="Enter" Command="{Binding SearchGalleryCommand}" />
+                </TextBox.InputBindings>
+              </TextBox>
+            </DockPanel>
+            <TextBlock Text="{Binding GalleryStatus}" Style="{StaticResource Secondary}" Margin="0,0,0,6" AutomationProperties.LiveSetting="Polite" />
+            <ItemsControl ItemsSource="{Binding GalleryModels}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                      <DockPanel>
+                        <Button DockPanel.Dock="Right" Command="{Binding ShowTagsCommand}" AutomationProperties.HelpText="{Binding Name}"><TextBlock Text="{Binding ToggleLabel}" /></Button>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                          <TextBlock Text="{Binding Description}" Style="{StaticResource Secondary}" />
+                          <TextBlock Text="{Binding Facts}" Style="{StaticResource Secondary}" />
+                        </StackPanel>
+                      </DockPanel>
+                      <StackPanel x:Name="TagsPanel" Visibility="Collapsed" Margin="12,6,0,0">
+                        <TextBlock Text="{Binding TagsText}" Style="{StaticResource Secondary}" />
+                        <ItemsControl ItemsSource="{Binding Tags}" Focusable="False">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <DockPanel Margin="0,2">
+                                <ItemsControl DockPanel.Dock="Right" ItemsSource="{Binding Installs}" Focusable="False">
+                                  <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                  </ItemsControl.ItemsPanel>
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                      <Button Command="{Binding DownloadCommand}" AutomationProperties.Name="{Binding AutomationName}" ToolTip="{Binding AutomationName}">
+                                        <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Download" /><TextBlock Text="{Binding Label}" Margin="4,0,0,0" /></StackPanel>
+                                      </Button>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock Text="{Binding Tag}" Width="200" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Tag}" />
+                                <TextBlock Text="{Binding Facts}" Style="{StaticResource Secondary}" VerticalAlignment="Center" />
+                              </DockPanel>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding TagsShown}" Value="True">
+                      <Setter TargetName="TagsPanel" Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button HorizontalAlignment="Left" Command="{Binding MoreGalleryCommand}" Visibility="{Binding GalleryHasMore, Converter={StaticResource BoolToVisibility}}" Margin="0,4,0,0"><AccessText Text="_More results" /></Button>
+            <TextBlock Text="Downloads" Style="{StaticResource SubHeading}" />
+            <ItemsControl ItemsSource="{Binding Jobs}" Focusable="False" Margin="0,0,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,2">
+                    <Button x:Name="CancelJob" DockPanel.Dock="Right" Command="{Binding CancelCommand}" Visibility="Collapsed"><AccessText Text="_Cancel" /></Button>
+                    <TextBlock DockPanel.Dock="Left" Text="{Binding Model}" Width="180" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <StackPanel>
+                      <ProgressBar Height="6" Maximum="100" Value="{Binding Percent, Mode=OneWay}" IsIndeterminate="{Binding IsIndeterminate, Mode=OneWay}" AutomationProperties.Name="{Binding Model}" />
+                      <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" />
+                    </StackPanel>
+                  </DockPanel>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                      <Setter TargetName="CancelJob" Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Agent & approvals -->
+        <ScrollViewer x:Name="PageApprovals" Style="{StaticResource Page}" AutomationProperties.Name="Agent and approvals">
+          <StackPanel Margin="16,8,16,16" MaxWidth="820" HorizontalAlignment="Left">
+            <TextBlock Text="Agent &amp; approvals" Style="{StaticResource Heading}" />
+            <TextBlock Text="{Binding ApprovalsNote}" Style="{StaticResource Secondary}" Margin="0,0,0,8" />
+            <DockPanel Margin="0,0,0,8" Visibility="{Binding ApprovalsLocked, Converter={StaticResource BoolToVisibility}}">
+              <vs:Image Source="KnownMonikers.Lock" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,6,0" />
+              <TextBlock Text="{Binding ApprovalsLockNote}" TextWrapping="Wrap" />
+            </DockPanel>
+            <ItemsControl ItemsSource="{Binding ApprovalPresetList}" Focusable="False">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Button x:Name="PresetButton" Command="{Binding ApplyCommand}" Width="240" Margin="0,0,8,8" Padding="10,8" HorizontalContentAlignment="Left"
+                          AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Description}">
+                    <StackPanel>
+                      <StackPanel Orientation="Horizontal">
+                        <vs:Image x:Name="PresetMark" Source="KnownMonikers.Checkmark" Visibility="Collapsed" Margin="0,0,6,0" />
+                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                      </StackPanel>
+                      <TextBlock Text="{Binding Description}" Style="{StaticResource Secondary}" />
+                    </StackPanel>
+                  </Button>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                      <Setter TargetName="PresetMark" Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <ItemsControl ItemsSource="{Binding ApprovalKinds}" Focusable="False" Margin="0,6,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,3">
+                    <ComboBox DockPanel.Dock="Right" ItemsSource="{Binding Levels}" DisplayMemberPath="Label" SelectedValuePath="Key"
+                              SelectedValue="{Binding Level, Mode=TwoWay}" MinWidth="170" AutomationProperties.Name="{Binding Label}"
+                              IsEnabled="{Binding CanChange}" ToolTip="{Binding LockReason}" />
+                    <StackPanel>
+                      <TextBlock Text="{Binding Label}" />
+                      <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" />
+                    </StackPanel>
+                  </DockPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <CheckBox IsChecked="{Binding DangerousAlwaysAsk, Mode=TwoWay}" Margin="0,10,0,4">
+              <AccessText Text="Destructive commands always _ask, even when commands are allowed" TextWrapping="Wrap" />
+            </CheckBox>
+            <TextBlock Text="Agent" Style="{StaticResource SubHeading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Max steps: tool calls the agent may make for one message before it stops and asks (5 to 500)." Margin="0,0,0,4" />
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="Max steps per message" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <TextBox Text="{Binding MaxIterations, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="70" AutomationProperties.Name="Max steps per message" Margin="0,0,6,0" />
+              <Button Command="{Binding SaveMaxIterationsCommand}"><AccessText Text="Sa_ve" /></Button>
+            </StackPanel>
+            <CheckBox IsChecked="{Binding MemoryEnabled, Mode=TwoWay}" Margin="0,8,0,4">
+              <AccessText Text="Use _memory notes in prompts" />
+            </CheckBox>
+            <CheckBox x:Name="TelemetryBox" IsChecked="{Binding TelemetryEnabled, Mode=TwoWay}">
+              <AccessText Text="Record local usage for the _Dashboard (nothing leaves this machine)" TextWrapping="Wrap" />
+            </CheckBox>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Skills & subagents -->
+        <ScrollViewer x:Name="PageSkills" Style="{StaticResource Page}" AutomationProperties.Name="Skills and subagents">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="Skills &amp; subagents" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Playbooks (SKILL.md) the agent loads when a request matches, and the subagents it can delegate to. Create a skill in .localpilot/skills/&lt;name&gt;/SKILL.md, a subagent in .localpilot/agents/&lt;name&gt;.md." Margin="0,0,0,4" />
+            <TextBlock Text="{Binding SkillsSummary}" Style="{StaticResource Secondary}" Margin="0,0,0,8" />
+            <TextBlock Text="Installed skills" Style="{StaticResource SubHeading}" />
+            <ItemsControl ItemsSource="{Binding Skills}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource Card}" AutomationProperties.Name="{Binding Name}">
+                    <DockPanel>
+                      <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Command="{Binding ToggleCommand}" IsEnabled="{Binding CanToggle}" AutomationProperties.HelpText="{Binding Name}"><TextBlock Text="{Binding ToggleLabel}" /></Button>
+                        <Button Command="{Binding OpenCommand}" Visibility="{Binding CanOpen, Converter={StaticResource BoolToVisibility}}" ToolTip="Open SKILL.md" AutomationProperties.Name="Open SKILL.md">
+                          <vs:Image Source="KnownMonikers.OpenFile" />
+                        </Button>
+                        <Button Command="{Binding RemoveCommand}" Visibility="{Binding CanRemove, Converter={StaticResource BoolToVisibility}}" ToolTip="Delete this skill from disk" AutomationProperties.Name="Delete skill">
+                          <vs:Image Source="KnownMonikers.Delete" />
+                        </Button>
+                      </StackPanel>
+                      <StackPanel>
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Description}" Style="{StaticResource Secondary}" />
+                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" />
+                      </StackPanel>
+                    </DockPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="Subagents" Style="{StaticResource SubHeading}" />
+            <ItemsControl ItemsSource="{Binding Subagents}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,2">
+                    <vs:Image Source="KnownMonikers.Team" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" Width="140" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding Value}" Style="{StaticResource Secondary}" />
+                  </DockPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- MCP servers -->
+        <ScrollViewer x:Name="PageMcp" Style="{StaticResource Page}" AutomationProperties.Name="MCP servers">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="MCP servers" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Tools from Model Context Protocol servers. Changes apply when LocalPilot restarts." Margin="0,0,0,8" />
+            <ItemsControl ItemsSource="{Binding McpServers}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource Card}">
+                    <DockPanel>
+                      <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,1,8,0" />
+                      <Button DockPanel.Dock="Right" Command="{Binding SignInCommand}" Visibility="{Binding CanSignIn, Converter={StaticResource BoolToVisibility}}"
+                              ToolTip="Sign in to this server in your browser" AutomationProperties.HelpText="{Binding Name}">
+                        <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Key" /><AccessText Text="Sign _in" Margin="4,0,0,0" /></StackPanel>
+                      </Button>
+                      <StackPanel x:Name="McpActions" DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Command="{Binding ToggleCommand}"><TextBlock Text="{Binding ToggleLabel}" /></Button>
+                        <Button Command="{Binding RemoveCommand}" ToolTip="Remove" AutomationProperties.Name="Remove server"><vs:Image Source="KnownMonikers.Delete" /></Button>
+                      </StackPanel>
+                      <StackPanel>
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding Detail}" />
+                        <TextBlock Text="{Binding Source}" Style="{StaticResource Secondary}" />
+                      </StackPanel>
+                    </DockPanel>
+                  </Border>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding Editable}" Value="False">
+                      <Setter TargetName="McpActions" Property="Visibility" Value="Collapsed" />
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="Add a server" Style="{StaticResource SubHeading}" />
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="Name" Width="110" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding McpName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinWidth="200" HorizontalAlignment="Left" AutomationProperties.Name="Server name" />
+                </DockPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="Command or URL" Width="110" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding McpTarget, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinWidth="360" HorizontalAlignment="Left"
+                           AutomationProperties.Name="Command line or URL" ToolTip="For example: npx -y @modelcontextprotocol/server-filesystem C:\src   or   https://example.com/mcp" />
+                </DockPanel>
+                <CheckBox IsChecked="{Binding McpProject, Mode=TwoWay}" Margin="110,0,0,6">
+                  <AccessText Text="Save in this _project (.mcp.json) instead of your servers file" />
+                </CheckBox>
+                <Button HorizontalAlignment="Left" Command="{Binding AddMcpCommand}" Margin="110,0,0,0">
+                  <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Add" /><AccessText Text="Add _server" Margin="4,0,0,0" /></StackPanel>
+                </Button>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Secrets -->
+        <ScrollViewer x:Name="PageSecrets" Style="{StaticResource Page}" AutomationProperties.Name="Secrets">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="Secrets" Style="{StaticResource Heading}" />
+            <TextBlock Text="{Binding StoreText}" Style="{StaticResource Secondary}" Margin="0,0,0,8" />
+            <ItemsControl ItemsSource="{Binding Secrets}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                      <DockPanel>
+                        <Button DockPanel.Dock="Right" Command="{Binding DeleteCommand}" ToolTip="Delete" AutomationProperties.Name="Delete secret"><vs:Image Source="KnownMonikers.Delete" /></Button>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                          <TextBlock Text="{Binding UsedBy}" Style="{StaticResource Secondary}" />
+                          <TextBlock Text="{Binding Changed}" Style="{StaticResource Secondary}" />
+                        </StackPanel>
+                      </DockPanel>
+                      <DockPanel Margin="0,6,0,0">
+                        <Button DockPanel.Dock="Right" Command="{Binding ReplaceCommand}"><AccessText Text="_Replace" /></Button>
+                        <Grid>
+                          <TextBox Style="{StaticResource Masked}" Text="{Binding ReplaceInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="New value (hidden)">
+                            <TextBox.InputBindings>
+                              <KeyBinding Key="C" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="X" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Insert" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Delete" Modifiers="Shift" Command="{x:Static ApplicationCommands.NotACommand}" />
+                            </TextBox.InputBindings>
+                          </TextBox>
+                          <TextBlock Text="{Binding ReplaceMask}" IsHitTestVisible="False" Margin="6,0" VerticalAlignment="Center" />
+                        </Grid>
+                      </DockPanel>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="Store a secret" Style="{StaticResource SubHeading}" />
+            <StackPanel Orientation="Horizontal">
+              <TextBox Text="{Binding NewSecretName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinWidth="160" Margin="0,0,6,0" AutomationProperties.Name="Secret name" ToolTip="Letters, digits, . _ - :" />
+              <Grid Margin="0,0,6,0">
+                <TextBox Style="{StaticResource Masked}" Text="{Binding NewSecretValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Secret value (hidden)">
+                            <TextBox.InputBindings>
+                              <KeyBinding Key="C" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="X" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Insert" Modifiers="Control" Command="{x:Static ApplicationCommands.NotACommand}" />
+                              <KeyBinding Key="Delete" Modifiers="Shift" Command="{x:Static ApplicationCommands.NotACommand}" />
+                            </TextBox.InputBindings>
+                          </TextBox>
+                <TextBlock Text="{Binding NewSecretMask}" IsHitTestVisible="False" Margin="6,0" VerticalAlignment="Center" />
+              </Grid>
+              <Button Command="{Binding AddSecretCommand}"><AccessText Text="S_tore" /></Button>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Memory & history -->
+        <ScrollViewer x:Name="PageMemory" Style="{StaticResource Page}" AutomationProperties.Name="Memory and history">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="Memory &amp; history" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="Instruction files and memory notes LocalPilot adds to its prompts. Chats are listed, renamed and deleted from Chats in the LocalPilot window." Margin="0,0,0,8" />
+            <TextBlock Text="Instruction files in force" Style="{StaticResource SubHeading}" />
+            <ItemsControl ItemsSource="{Binding InstructionFiles}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,2">
+                    <Button x:Name="OpenFile" DockPanel.Dock="Right" Command="{Binding OpenCommand}" Visibility="{Binding CanOpen, Converter={StaticResource BoolToVisibility}}"><AccessText Text="_Open" /></Button>
+                    <TextBlock Text="{Binding Label}" />
+                    <TextBlock Text="{Binding Value}" Style="{StaticResource Secondary}" Margin="8,0,0,0" />
+                  </DockPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="Memory notes" Style="{StaticResource SubHeading}" />
+            <ItemsControl ItemsSource="{Binding Notes}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,2">
+                    <Button DockPanel.Dock="Right" Command="{Binding DeleteCommand}" ToolTip="Delete" AutomationProperties.Name="Delete note"><vs:Image Source="KnownMonikers.Delete" /></Button>
+                    <Button DockPanel.Dock="Right" Command="{Binding OpenCommand}" Visibility="{Binding CanOpen, Converter={StaticResource BoolToVisibility}}" ToolTip="Open the note in the editor to change it"
+                            AutomationProperties.HelpText="{Binding Name}"><AccessText Text="_Edit" /></Button>
+                    <StackPanel>
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    </StackPanel>
+                  </DockPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="Write a note" Style="{StaticResource SubHeading}" />
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="Name" Width="70" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding NoteName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinWidth="200" HorizontalAlignment="Left" AutomationProperties.Name="Note name"
+                           ToolTip="A short name, for example build-commands; an existing note with this name is replaced" />
+                </DockPanel>
+                <TextBox Text="{Binding NoteText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="70" MaxHeight="220"
+                         VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Margin="0,0,0,6" AutomationProperties.Name="Note text" />
+                <CheckBox IsChecked="{Binding NoteGlobal, Mode=TwoWay}" Margin="0,0,0,6">
+                  <AccessText Text="For every _project (otherwise only this one)" />
+                </CheckBox>
+                <Button HorizontalAlignment="Left" Command="{Binding SaveNoteCommand}">
+                  <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Add" /><AccessText Text="Save _note" Margin="4,0,0,0" /></StackPanel>
+                </Button>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Advanced -->
+        <ScrollViewer x:Name="PageAdvanced" Style="{StaticResource Page}" AutomationProperties.Name="Advanced">
+          <StackPanel Margin="16,8,16,16" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Text="Advanced" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Secondary}" Text="How Visual Studio starts LocalPilot (Node.js path, extra arguments, default mode, opening edited files, showing the chat at startup) is in Tools &gt; Options &gt; LocalPilot." Margin="0,0,0,8" />
+            <ItemsControl ItemsSource="{Binding Environment}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,3">
+                    <Button DockPanel.Dock="Right" Command="{Binding OpenCommand}" Visibility="{Binding CanOpen, Converter={StaticResource BoolToVisibility}}"><AccessText Text="_Open" /></Button>
+                    <TextBlock Text="{Binding Label}" Width="150" />
+                    <TextBlock Text="{Binding Value}" TextWrapping="Wrap" Style="{StaticResource Secondary}" />
+                  </DockPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+              <Button Command="{Binding OpenConfigCommand}"><AccessText Text="Open settings _file" /></Button>
+              <Button Command="{Binding RestartCommand}"><AccessText Text="Re_start LocalPilot" /></Button>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+    </Grid>
+  </Grid>
+  <DataTemplate.Triggers>
+    <DataTrigger Binding="{Binding Available}" Value="True">
+      <Setter TargetName="Unavailable" Property="Visibility" Value="Collapsed" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Available}" Value="False">
+      <Setter TargetName="Pages" Property="IsEnabled" Value="False" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding MessageIsError}" Value="True">
+      <Setter TargetName="MessageText" Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowValidationErrorTextBrushKey}}" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="dashboard">
+      <Setter TargetName="PageDashboard" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="providers">
+      <Setter TargetName="PageProviders" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="models">
+      <Setter TargetName="PageModels" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="gallery">
+      <Setter TargetName="PageGallery" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="skills">
+      <Setter TargetName="PageSkills" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding TelemetryLocked}" Value="True">
+      <Setter TargetName="TelemetryBox" Property="IsEnabled" Value="False" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="approvals">
+      <Setter TargetName="PageApprovals" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="mcp">
+      <Setter TargetName="PageMcp" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="secrets">
+      <Setter TargetName="PageSecrets" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="memory">
+      <Setter TargetName="PageMemory" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Section}" Value="advanced">
+      <Setter TargetName="PageAdvanced" Property="Visibility" Value="Visible" />
+    </DataTrigger>
+  </DataTemplate.Triggers>
+</DataTemplate>

@@ -1,6 +1,8 @@
+import * as path from 'path';
 import * as readline from 'readline';
 import { AgentEvent, ALL_MODES, ApprovalDecision, ApprovalOptions, Session, TodoItem } from '../types';
 import { useClientFiles } from './acpFs';
+import { planCodeApply } from '../agent/codeApplyPlan';
 
 /**
  * `localpilot --acp`: the agent behind the Agent Client Protocol (JSON-RPC 2.0, one message per line on stdio), so
@@ -10,6 +12,8 @@ import { useClientFiles } from './acpFs';
  * back as `session/update` notifications; approvals become `session/request_permission` requests. Nothing is
  * approved without asking the client unless the user chose "always" for that kind in the session. A client that
  * advertises `fs.readTextFile` / `fs.writeTextFile` gets text documents read and saved through it (see acpFs.ts).
+ * stdout carries JSON-RPC only (`claimStdout` sends every other write to stderr). `session/cancel` also settles the
+ * session's requests still waiting on the client, so a client that never answers a permission prompt cannot hang it.
  */
 
 export const ACP_PROTOCOL_VERSION = 1;
@@ -38,6 +42,55 @@ export interface AcpRunRequest {
   stop: () => void;
   emit(e: AgentEvent): void;
   requestApproval(title: string, detail: string, kind: ApprovalKind, opts?: ApprovalOptions): Promise<boolean | ApprovalDecision>;
+  /** A custom command's model (its front matter `model:`). */
+  modelRef?: string;
+  /** A custom command's `allowed-tools` rules for this turn. */
+  permissionAllow?: string[];
+}
+
+/** A slash command as ACP's `available_commands_update` lists it (the name has no `/`). */
+export interface AcpCommand {
+  name: string;
+  description: string;
+  input?: { hint: string };
+}
+
+/**
+ * What a `/name args` prompt does: `reply` answers it without a model turn (`/cost`, `/compact`…), `prompt` runs a
+ * turn with that text instead (a skill, a custom command), with the command's model and allowed tools.
+ */
+export type AcpSlashResult = { reply: string } | { prompt: string; modelRef?: string; permissionAllow?: string[] };
+
+/** A saved chat of a folder, for `_localpilot/session/list`. */
+export interface AcpSessionInfo {
+  sessionId: string;
+  title: string;
+  updatedAt: number;
+  messageCount: number;
+  pinned?: boolean;
+}
+
+/**
+ * LocalPilot's ACP extension methods (the spec reserves names starting with `_` for extensions). Clients find out
+ * which ones this agent serves from `agentCapabilities._meta.localpilot.methods` in the `initialize` result.
+ */
+export const ACP_EXT = {
+  sessionList: '_localpilot/session/list',
+  sessionRename: '_localpilot/session/rename',
+  sessionDelete: '_localpilot/session/delete',
+  /** What Apply on a chat code block does to a file (the VS Code chat's planCodeApply): create, replace, merge, partial or same. */
+  codePlan: '_localpilot/code/plan',
+} as const;
+
+/** Pure: `/name rest` → its parts (the name may hold `:` and `-`, as custom commands and MCP prompts do). */
+export function parseSlash(text: string): { name: string; arg: string } | undefined {
+  const m = /^\/([\w][\w:.-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  return m ? { name: m[1], arg: (m[2] ?? '').trim() } : undefined;
+}
+
+/** Pure: the model `/model <arg>` means: exact id, model id or name first, then the first id containing it (as in the REPL). */
+export function findModel<T extends { id: string; name: string; modelId?: string }>(models: T[], arg: string): T | undefined {
+  return models.find((x) => x.id === arg || x.modelId === arg || x.name === arg) ?? models.find((x) => x.id.includes(arg));
 }
 
 /** What the server needs from the CLI: chats, models and the agent loop. */
@@ -51,7 +104,23 @@ export interface AcpHost {
   run(r: AcpRunRequest): Promise<{ text: string; completed: boolean; error?: { message: string; kind?: string } }>;
   /** The CLI's `--yes`: approve without asking the client. */
   autoApprove?(): boolean;
+  /** The slash commands the CLI handles for this chat (besides `/mode` and `/model`, which the server serves). */
+  commands?(session: Session, cwd: string): Promise<AcpCommand[]>;
+  /** Runs `/name arg` for a chat; undefined when the CLI has no such command (the text is then sent as typed). */
+  slash?(r: { session: Session; cwd: string; name: string; arg: string; text: string }): Promise<AcpSlashResult | undefined>;
+  /** The folder's saved chats, newest first. */
+  listSessions?(cwd: string): Promise<AcpSessionInfo[]>;
+  renameSession?(id: string, cwd: string, title: string): Promise<boolean>;
+  deleteSession?(id: string, cwd: string): Promise<boolean>;
+  /** More `_localpilot/…` methods (settings and management, see acpManage.ts), by name. */
+  extensions?: Record<string, (params: Json) => Promise<unknown>>;
 }
+
+/** The commands the server itself serves in every chat. */
+const SERVER_COMMANDS: AcpCommand[] = [
+  { name: 'mode', description: 'Switch the mode of this chat', input: { hint: 'agent | ask | plan | debug | multitask' } },
+  { name: 'model', description: 'Switch the model of this chat', input: { hint: 'model id or name' } },
+];
 
 interface Live {
   session: Session;
@@ -163,10 +232,42 @@ export function promptFromBlocks(blocks: unknown): { text: string; images: strin
 
 const toolText = (s: string) => (s.length > 8000 ? `${s.slice(0, 8000)}\n… (${s.length - 8000} more characters)` : s);
 
+/** Pure: tool arguments as `rawInput`, long strings cut (a 5 MB write_file would otherwise be one 5 MB line per update). */
+export function rawInput(args: Json, max = 4000): Json {
+  const cut = (v: unknown, depth: number): unknown => {
+    if (typeof v === 'string') {
+      return v.length > max ? `${v.slice(0, max)}… (${v.length - max} more characters)` : v;
+    }
+    if (depth > 4 || !v || typeof v !== 'object') {
+      return depth > 4 && v && typeof v === 'object' ? '…' : v;
+    }
+    if (Array.isArray(v)) {
+      return v.slice(0, 200).map((x) => cut(x, depth + 1));
+    }
+    return Object.fromEntries(Object.entries(v as Json).map(([k, x]) => [k, cut(x, depth + 1)]));
+  };
+  return cut(args, 0) as Json;
+}
+
+/** Pure: an ACP `cwd` (spec: an absolute path), or a -32602 error message. */
+export function checkCwd(cwd: unknown): string | { error: string } {
+  if (typeof cwd !== 'string' || !cwd.trim()) {
+    return { error: 'cwd is required (an absolute path).' };
+  }
+  if (!path.isAbsolute(cwd)) {
+    return { error: `cwd must be an absolute path, not "${cwd}".` };
+  }
+  return path.resolve(cwd);
+}
+
+/** How long a `fs/read_text_file` may take before the file is read from disk instead (a client that never answers). */
+const CLIENT_READ_TIMEOUT_MS = 15_000;
+
 export class AcpServer {
   private readonly sessions = new Map<string, Live>();
   private nextId = 1;
-  private readonly pending = new Map<number, (r: { result?: unknown; error?: unknown }) => void>();
+  /** Requests to the client awaiting an answer, with the session they belong to (session/cancel settles those). */
+  private readonly pending = new Map<number, { method: string; sessionId?: string; settle: (r: { result?: unknown; error?: unknown }) => void }>();
 
   constructor(private readonly host: AcpHost, private readonly write: (line: string) => void) {}
 
@@ -182,13 +283,43 @@ export class AcpServer {
     this.notify('session/update', { sessionId, update });
   }
 
-  /** A request to the client; resolves its result (rejects on a JSON-RPC error). */
-  request(method: string, params: Json): Promise<unknown> {
+  /** A request to the client; resolves its result (rejects on a JSON-RPC error, or after `timeoutMs` without an answer). */
+  request(method: string, params: Json, timeoutMs?: number): Promise<unknown> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, (r) => (r.error ? reject(new Error(String((r.error as Json).message ?? 'error'))) : resolve(r.result)));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settle = (r: { result?: unknown; error?: unknown }) => {
+        if (timer) {
+          clearTimeout(timer);
+        }
+        this.pending.delete(id);
+        if (r.error) {
+          const e = (r.error && typeof r.error === 'object' ? r.error : {}) as Json;
+          reject(Object.assign(new Error(String(e.message ?? 'error')), typeof e.code === 'number' ? { code: e.code } : {}));
+        } else {
+          resolve(r.result);
+        }
+      };
+      this.pending.set(id, { method, sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined, settle });
+      if (timeoutMs) {
+        timer = setTimeout(() => settle({ error: { message: `${method}: no answer within ${Math.round(timeoutMs / 1000)} s` } }), timeoutMs);
+        timer.unref?.();
+      }
       this.send({ id, method, params });
     });
+  }
+
+  /**
+   * Settles the session's requests still waiting on the client (session/cancel): a permission prompt counts as
+   * cancelled (refused), anything else fails. A client should answer them itself, but one that never does no longer
+   * keeps the prompt from ending.
+   */
+  private settlePending(sessionId: string): void {
+    for (const p of [...this.pending.values()]) {
+      if (p.sessionId === sessionId) {
+        p.settle(p.method === 'session/request_permission' ? { result: { outcome: { outcome: 'cancelled' } } } : { error: { message: 'cancelled' } });
+      }
+    }
   }
 
   /** One line from the client. Requests are answered asynchronously, so a prompt can wait on a permission reply. */
@@ -196,30 +327,50 @@ export class AcpServer {
     if (!line.trim()) {
       return;
     }
-    let msg: Json;
+    let parsed: unknown;
     try {
-      msg = JSON.parse(line) as Json;
+      parsed = JSON.parse(line);
     } catch {
       this.send({ id: null, error: { code: -32700, message: 'Parse error' } });
       return;
     }
-    if (msg.method === undefined && msg.id !== undefined) {
-      this.pending.get(Number(msg.id))?.({ result: msg.result, error: msg.error });
-      this.pending.delete(Number(msg.id));
+    // Valid JSON that is no JSON-RPC message (`null`, `42`, a batch array…) is an invalid request, never a crash.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      this.send({ id: null, error: { code: -32600, message: 'Invalid Request' } });
       return;
     }
-    const method = String(msg.method ?? '');
-    const params = (msg.params ?? {}) as Json;
+    const msg = parsed as Json;
+    const idOk = msg.id === undefined || msg.id === null || typeof msg.id === 'string' || typeof msg.id === 'number';
+    if (msg.method === undefined && msg.id !== undefined) {
+      if (typeof msg.id === 'number' || typeof msg.id === 'string') {
+        this.pending.get(Number(msg.id))?.settle({ result: msg.result, error: msg.error });
+      }
+      return;
+    }
     const isRequest = msg.id !== undefined && msg.id !== null;
+    if (typeof msg.method !== 'string' || !idOk) {
+      if (isRequest || !idOk) {
+        this.send({ id: idOk ? msg.id : null, error: { code: -32600, message: 'Invalid Request' } });
+      }
+      return;
+    }
+    const method = msg.method;
+    if (msg.params !== undefined && msg.params !== null && (typeof msg.params !== 'object' || Array.isArray(msg.params))) {
+      if (isRequest) {
+        this.send({ id: msg.id, error: { code: -32602, message: 'Invalid params: expected an object' } });
+      }
+      return;
+    }
+    const params = (msg.params ?? {}) as Json;
     try {
       const result = await this.dispatch(method, params);
       if (isRequest) {
         this.send({ id: msg.id, result: result ?? null });
       }
     } catch (e) {
-      const err = e as Error & { code?: number };
+      const err = (e instanceof Error ? e : new Error(String(e))) as Error & { code?: unknown };
       if (isRequest) {
-        this.send({ id: msg.id, error: { code: err.code ?? -32603, message: err.message } });
+        this.send({ id: msg.id, error: { code: typeof err.code === 'number' ? err.code : -32603, message: err.message } });
       }
     }
   }
@@ -244,7 +395,13 @@ export class AcpServer {
         }
         return {
           protocolVersion: ACP_PROTOCOL_VERSION,
-          agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, mcpCapabilities: { http: false, sse: false } },
+          agentCapabilities: {
+            loadSession: true,
+            promptCapabilities: { image: true, audio: false, embeddedContext: true },
+            mcpCapabilities: { http: false, sse: false },
+            // Feature detection for LocalPilot's extension methods and slash commands (ACP `_meta` extensibility).
+            _meta: { localpilot: { methods: this.extensionMethods(), slashCommands: true } },
+          },
           authMethods: [],
           agentInfo: { name: 'localpilot', title: 'LocalPilot', version: this.host.version },
         };
@@ -252,25 +409,41 @@ export class AcpServer {
       case 'authenticate':
         return {};
       case 'session/new': {
-        const cwd = String(params.cwd ?? process.cwd());
+        const cwd = this.cwdOf(params);
         const session = await this.host.newSession(cwd);
         this.sessions.set(session.id, { session, cwd, always: new Set(), open: [] });
-        return { sessionId: session.id, ...(await this.sessionState(session)) };
+        // The state first (listing models can take a while): the commands must not arrive before this answer.
+        const state = await this.sessionState(session);
+        this.advertiseLater(session.id);
+        return { sessionId: session.id, ...state };
       }
       case 'session/load': {
-        const cwd = String(params.cwd ?? process.cwd());
+        const cwd = this.cwdOf(params);
         const id = String(params.sessionId ?? '');
-        const session = this.sessions.get(id)?.session ?? (await this.host.loadSession(id, cwd));
+        const known = this.sessions.get(id);
+        // Replacing a running chat's state would drop its run: a second prompt could then run beside it.
+        if (known?.running) {
+          this.fail(-32000, 'That chat is running a prompt; cancel it first (session/cancel).');
+        }
+        const session = known?.session ?? (await this.host.loadSession(id, cwd));
         if (!session) {
           this.fail(-32602, `No saved session "${id}" for ${cwd}`);
         }
+        if (this.sessions.get(session.id)?.running) {
+          this.fail(-32000, 'That chat is running a prompt; cancel it first (session/cancel).');
+        }
         this.sessions.set(session.id, { session, cwd, always: new Set(), open: [] });
         this.replay(session);
-        return this.sessionState(session);
+        const state = await this.sessionState(session);
+        this.advertiseLater(session.id);
+        return state;
       }
-      case 'session/set_mode':
-        this.setMode(this.live(params), String(params.modeId ?? ''));
+      case 'session/set_mode': {
+        const l = this.live(params);
+        this.setMode(l, String(params.modeId ?? ''));
+        await this.configChanged(l);
         return {};
+      }
       case 'session/set_model':
         this.live(params).session.model = String(params.modelId ?? '');
         return {};
@@ -288,16 +461,147 @@ export class AcpServer {
       }
       case 'session/prompt':
         return this.prompt(this.live(params), params.prompt);
+      case ACP_EXT.codePlan:
+        return planCodeApply(typeof params.current === 'string' ? params.current : undefined, String(params.code ?? ''));
+      case ACP_EXT.sessionList: {
+        const cwd = this.optCwd(params);
+        return { sessions: (await this.host.listSessions?.(cwd)) ?? this.fail(-32601, `Method not found: ${method}`) };
+      }
+      case ACP_EXT.sessionRename: {
+        const id = String(params.sessionId ?? '');
+        const title = String(params.title ?? '').trim();
+        if (!title) {
+          this.fail(-32602, 'A title is required.');
+        }
+        if (!this.host.renameSession) {
+          this.fail(-32601, `Method not found: ${method}`);
+        }
+        if (!(await this.host.renameSession(id, this.optCwd(params), title))) {
+          this.fail(-32602, `No saved session "${id}"`);
+        }
+        const live = this.sessions.get(id);
+        if (live) {
+          live.session.title = title.slice(0, 120);
+        }
+        return {};
+      }
+      case ACP_EXT.sessionDelete: {
+        const id = String(params.sessionId ?? '');
+        if (!this.host.deleteSession) {
+          this.fail(-32601, `Method not found: ${method}`);
+        }
+        if (this.sessions.get(id)?.running) {
+          this.fail(-32000, 'That chat is running a prompt; cancel it first (session/cancel).');
+        }
+        if (!(await this.host.deleteSession(id, this.optCwd(params)))) {
+          this.fail(-32602, `No saved session "${id}"`);
+        }
+        this.sessions.delete(id);
+        return {};
+      }
       case 'session/cancel': {
-        const l = this.sessions.get(String(params.sessionId ?? ''));
+        const sid = String(params.sessionId ?? '');
+        const l = this.sessions.get(sid);
         if (l?.running) {
           l.running.cancelled = true;
           l.running.stop();
         }
+        this.settlePending(sid);
         return undefined;
       }
     }
+    const exts = this.host.extensions;
+    const ext = method.startsWith('_') && exts && Object.prototype.hasOwnProperty.call(exts, method) ? exts[method] : undefined;
+    if (typeof ext === 'function') {
+      return ext(params);
+    }
     return this.fail(-32601, `Method not found: ${method}`);
+  }
+
+  /** A session's `cwd`: an absolute path (ACP requires one; a relative one would resolve against the agent's own folder). */
+  private cwdOf(params: Json): string {
+    const cwd = checkCwd(params.cwd);
+    return typeof cwd === 'string' ? cwd : this.fail(-32602, cwd.error);
+  }
+
+  /** The `cwd` of LocalPilot's own session methods: optional (the agent's folder), absolute when given. */
+  private optCwd(params: Json): string {
+    return params.cwd === undefined || params.cwd === null ? process.cwd() : this.cwdOf(params);
+  }
+
+  /** The extension methods this host can serve (advertised in `initialize`). */
+  private extensionMethods(): string[] {
+    return [
+      ACP_EXT.codePlan,
+      ...(this.host.listSessions ? [ACP_EXT.sessionList] : []),
+      ...(this.host.renameSession ? [ACP_EXT.sessionRename] : []),
+      ...(this.host.deleteSession ? [ACP_EXT.sessionDelete] : []),
+      ...Object.keys(this.host.extensions ?? {}).filter((m) => m.startsWith('_')),
+    ];
+  }
+
+  /** The chat's slash commands: the server's own, then the CLI's (built-ins, skills, custom commands, MCP prompts). */
+  async availableCommands(l: Live): Promise<AcpCommand[]> {
+    const more = (await this.host.commands?.(l.session, l.cwd).catch(() => [] as AcpCommand[])) ?? [];
+    const seen = new Set<string>();
+    return [...SERVER_COMMANDS, ...more].filter((c) => !seen.has(c.name) && !!seen.add(c.name));
+  }
+
+  /**
+   * `available_commands_update` for a chat, sent once its `session/new` or `session/load` answer is out (a client
+   * learns the session id from that answer, so an earlier notification could be dropped).
+   */
+  private advertiseLater(sessionId: string): void {
+    setTimeout(() => {
+      const l = this.sessions.get(sessionId);
+      if (l) {
+        void this.availableCommands(l).then((cmds) => this.update(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: cmds }));
+      }
+    }, 0);
+  }
+
+  /** The config options after `/mode` or `/model` changed one, so pickers follow. */
+  private async configChanged(l: Live): Promise<void> {
+    this.update(l.session.id, { sessionUpdate: 'config_option_update', configOptions: (await this.sessionState(l.session)).configOptions });
+  }
+
+  /**
+   * A prompt that is a slash command: `/mode` and `/model` here, the rest by the CLI (what the REPL does for the same
+   * line). Undefined when it is no command of this chat, so text such as `/usr/bin/env is missing` is sent as typed.
+   */
+  private async slash(l: Live, text: string): Promise<AcpSlashResult | undefined> {
+    const parsed = parseSlash(text);
+    if (!parsed) {
+      return undefined;
+    }
+    const { name, arg } = parsed;
+    if (name === 'mode') {
+      if (!arg) {
+        return { reply: `Mode: **${l.session.mode}**. Use \`/mode ${ALL_MODES.join('|')}\`.` };
+      }
+      if (!(ALL_MODES as readonly string[]).includes(arg)) {
+        return { reply: `Unknown mode "${arg}". Modes: ${ALL_MODES.join(', ')}.` };
+      }
+      this.setMode(l, arg);
+      await this.configChanged(l);
+      return { reply: `Mode → **${arg}**` };
+    }
+    if (name === 'model') {
+      if (!arg) {
+        return { reply: `Model: **${l.session.model || this.host.defaultModel()}**. Use \`/model <id or name>\`.` };
+      }
+      const m = findModel(await this.host.models().catch(() => []), arg);
+      if (!m) {
+        return { reply: `No model matches "${arg}".` };
+      }
+      l.session.model = m.id;
+      await this.configChanged(l);
+      return { reply: `Model → **${m.id}**` };
+    }
+    if (!(await this.availableCommands(l)).some((c) => c.name === name) && !/^(skill|agent)$/.test(name)) {
+      return undefined;
+    }
+    return this.host.slash?.({ session: l.session, cwd: l.cwd, name, arg, text: text.trim() });
   }
 
   private setMode(l: Live, mode: string): void {
@@ -341,7 +645,7 @@ export class AcpServer {
           } catch {
             /* keep empty */
           }
-          this.update(s.id, { sessionUpdate: 'tool_call', toolCallId: c.id, title: toolTitle(c.name, args), kind: toolKind(c.name), status: 'completed', rawInput: args });
+          this.update(s.id, { sessionUpdate: 'tool_call', toolCallId: c.id, title: toolTitle(c.name, args), kind: toolKind(c.name), status: 'completed', rawInput: rawInput(args) });
         }
       } else if (m.role === 'tool' && m.toolCallId) {
         this.update(s.id, { sessionUpdate: 'tool_call_update', toolCallId: m.toolCallId, status: m.meta?.failed ? 'failed' : 'completed', content: [{ type: 'content', content: { type: 'text', text: toolText(m.content) } }] });
@@ -355,7 +659,7 @@ export class AcpServer {
     if (!sessionId) {
       return undefined;
     }
-    const r = (await this.request('fs/read_text_file', { sessionId, path }).catch(() => undefined)) as Json | undefined;
+    const r = (await this.request('fs/read_text_file', { sessionId, path }, CLIENT_READ_TIMEOUT_MS).catch(() => undefined)) as Json | undefined;
     return typeof r?.content === 'string' ? r.content : undefined;
   }
 
@@ -372,12 +676,14 @@ export class AcpServer {
   /** The client went away: pending permission requests are refused and running prompts stopped. */
   close(): void {
     useClientFiles(undefined);
-    for (const [id, settle] of this.pending) {
-      settle({ error: { message: 'client disconnected' } });
-      this.pending.delete(id);
+    for (const p of [...this.pending.values()]) {
+      p.settle(p.method === 'session/request_permission' ? { result: { outcome: { outcome: 'cancelled' } } } : { error: { message: 'client disconnected' } });
     }
     for (const l of this.sessions.values()) {
-      l.running?.stop();
+      if (l.running) {
+        l.running.cancelled = true;
+        l.running.stop();
+      }
     }
   }
 
@@ -390,6 +696,10 @@ export class AcpServer {
   async approve(sessionId: string, title: string, detail: string, kind: ApprovalKind, opts?: ApprovalOptions): Promise<boolean | ApprovalDecision> {
     const l = this.sessions.get(sessionId);
     if (!l) {
+      return false;
+    }
+    // A cancelled prompt asks nothing more: its remaining tool calls are refused.
+    if (l.running?.cancelled) {
       return false;
     }
     const mandatory = !!opts?.mandatory;
@@ -427,9 +737,36 @@ export class AcpServer {
     if (l.running) {
       this.fail(-32000, 'A prompt is already running in this session; cancel it first (session/cancel).');
     }
-    const { text, images } = promptFromBlocks(blocks);
-    if (!text && !images.length) {
+    const { text: typed, images } = promptFromBlocks(blocks);
+    if (!typed && !images.length) {
       this.fail(-32602, 'The prompt is empty.');
+    }
+    let text = typed;
+    let opts: { modelRef?: string; permissionAllow?: string[] } = {};
+    if (typed.startsWith('/')) {
+      let hit: AcpSlashResult | undefined;
+      // The chat is busy while a command runs (`/compact` rewrites its history): a second prompt waits its turn.
+      const busy = { stop: () => undefined, cancelled: false };
+      l.running = busy;
+      try {
+        hit = await this.slash(l, typed);
+      } catch (e) {
+        hit = { reply: `**Error:** ${e instanceof Error ? e.message : String(e)}` };
+      } finally {
+        l.running = undefined;
+      }
+      // Cancelled while the command ran (or waited on a permission prompt): no turn follows.
+      if (busy.cancelled) {
+        return { stopReason: 'cancelled' };
+      }
+      if (hit && 'reply' in hit) {
+        this.update(l.session.id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: hit.reply } });
+        return { stopReason: 'end_turn' };
+      }
+      if (hit) {
+        text = hit.prompt;
+        opts = { modelRef: hit.modelRef, permissionAllow: hit.permissionAllow };
+      }
     }
     const ctl = new AbortController();
     const running = { stop: () => ctl.abort(), cancelled: false };
@@ -439,16 +776,27 @@ export class AcpServer {
     const sid = l.session.id;
     let failed: { message: string; kind?: string } | undefined;
     try {
-      const r = await this.host.run({
+      const request: AcpRunRequest = {
         session: l.session,
         text,
         images,
         cwd: l.cwd,
+        ...opts,
         signal: ctl.signal,
         stop: running.stop,
-        requestApproval: (title, detail, kind, opts) => this.approve(sid, title, detail, kind, opts),
+        requestApproval: (title, detail, kind, o) => this.approve(sid, title, detail, kind, o),
         emit: (e) => this.onEvent(l, e),
-      });
+      };
+      let r: Awaited<ReturnType<AcpHost['run']>>;
+      try {
+        r = await this.host.run(request);
+      } catch (e) {
+        // ACP: after session/cancel the prompt answers `cancelled`, even when stopping made the run throw.
+        if (running.cancelled || ctl.signal.aborted) {
+          return { stopReason: 'cancelled' };
+        }
+        throw e;
+      }
       failed = r.error;
       if (running.cancelled || ctl.signal.aborted) {
         return { stopReason: 'cancelled' };
@@ -502,7 +850,8 @@ export class AcpServer {
         const id = String(p.id);
         const args = (p.args ?? {}) as Json;
         l.open.push(id);
-        this.update(sid, { sessionUpdate: 'tool_call', toolCallId: id, title: toolTitle(String(p.name), args), kind: toolKind(String(p.name)), status: 'pending', rawInput: args, ...(typeof args.path === 'string' ? { locations: [{ path: args.path }] } : {}) });
+        // ACP locations are absolute paths; tools take them relative to the session's folder.
+        this.update(sid, { sessionUpdate: 'tool_call', toolCallId: id, title: toolTitle(String(p.name), args), kind: toolKind(String(p.name)), status: 'pending', rawInput: rawInput(args), ...(typeof args.path === 'string' && args.path ? { locations: [{ path: path.resolve(l.cwd, args.path) }] } : {}) });
         return;
       }
       case 'tool_progress':
@@ -525,18 +874,48 @@ export class AcpServer {
   }
 }
 
-/** Serves ACP on `input`/`output` until the input ends. */
-export function serveAcp(host: AcpHost, input: NodeJS.ReadableStream = process.stdin, output: NodeJS.WritableStream = process.stdout): { server: AcpServer; done: Promise<void> } {
+/** How long, after the client went away, prompts still running get to wind down before the server stops waiting. */
+const SHUTDOWN_GRACE_MS = 5_000;
+
+/** Serves ACP on `input`/`output` until the input ends (or `close()`, e.g. on SIGTERM). */
+export function serveAcp(host: AcpHost, input: NodeJS.ReadableStream = process.stdin, output: { write(chunk: string): unknown } = process.stdout, graceMs = SHUTDOWN_GRACE_MS): { server: AcpServer; done: Promise<void>; close: () => void } {
   const server = new AcpServer(host, (line) => output.write(line));
-  const rl = readline.createInterface({ input, terminal: false });
+  const rl = readline.createInterface({ input, terminal: false, crlfDelay: Infinity });
   const inflight = new Set<Promise<void>>();
   rl.on('line', (line) => {
-    const p = server.handle(line).finally(() => inflight.delete(p));
+    // handle() answers every request itself; this only keeps a bug there from becoming an unhandled rejection.
+    const p: Promise<void> = server.handle(line).catch((e) => {
+      process.stderr.write(`acp: ${e instanceof Error ? e.message : String(e)}\n`);
+    }).finally(() => inflight.delete(p));
     inflight.add(p);
   });
   const done = new Promise<void>((resolve) => rl.on('close', () => {
     server.close();
-    void Promise.allSettled([...inflight]).then(() => resolve());
+    const grace = new Promise<void>((r) => setTimeout(r, graceMs).unref());
+    void Promise.race([Promise.allSettled([...inflight]), grace]).then(() => resolve());
   }));
-  return { server, done };
+  return { server, done, close: () => rl.close() };
+}
+
+/**
+ * Takes stdout for the JSON-RPC stream: anything else that writes to it afterwards (a `console.log`, a library, the
+ * CLI's own notices) goes to stderr instead, where it cannot corrupt the protocol. Returns the protocol's writer and
+ * a function that puts stdout back.
+ */
+export function claimStdout(stdout: NodeJS.WriteStream | NodeJS.WritableStream = process.stdout, stderr: NodeJS.WritableStream = process.stderr): { write(chunk: string): boolean; restore(): void } {
+  const out = stdout as { write: (...a: unknown[]) => boolean };
+  const own = Object.prototype.hasOwnProperty.call(out, 'write');
+  const original = out.write;
+  const write = original.bind(stdout);
+  out.write = (...a: unknown[]) => (stderr.write as (...x: unknown[]) => boolean).apply(stderr, a);
+  return {
+    write: (chunk) => write(chunk),
+    restore: () => {
+      if (own) {
+        out.write = original;
+      } else {
+        delete (out as { write?: unknown }).write;
+      }
+    },
+  };
 }

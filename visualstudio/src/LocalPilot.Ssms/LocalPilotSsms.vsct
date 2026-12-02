@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <!--
+    LocalPilot's commands in SSMS: open the chat (View > Other Windows and Tools), and two query window commands on the
+    query editor's right-click menu. SSMS's query editor has its own context menu (33F13AC3-…:0x0050); the code window
+    menu (IDM_VS_CTXT_CODEWIN) is kept for other editors.
+  -->
+  <Extern href="stdidcmd.h" />
+  <Extern href="vsshlids.h" />
+  <Include href="KnownImageIds.vsct" />
+
+  <Commands package="guidLocalPilotSsmsPackage">
+    <Groups>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="QueryGroup" priority="0x0100">
+        <Parent guid="queryWindowContextCommandSet" id="queryWindowContextMenu" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="QueryGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_CODEWIN" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ToolsGroup" priority="0x0100">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS" />
+      </Group>
+    </Groups>
+
+    <Buttons>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidShowChat" priority="0x0100" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_WNDO_OTRWNDWS1" />
+        <Icon guid="ImageCatalogGuid" id="Comment" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>LocalPilot Chat</ButtonText>
+          <LocCanonicalName>.View.LocalPilotChat</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidShowChatTools" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolsGroup" />
+        <Icon guid="ImageCatalogGuid" id="Comment" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>LocalPilot Chat</ButtonText>
+          <LocCanonicalName>.Tools.LocalPilotChat</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidExplainQuery" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="QueryGroup" />
+        <Icon guid="ImageCatalogGuid" id="IntellisenseLightBulb" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <Strings>
+          <ButtonText>Explain Query with LocalPilot</ButtonText>
+          <LocCanonicalName>.LocalPilot.ExplainQuery</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidAddQueryToChat" priority="0x0101" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="QueryGroup" />
+        <Icon guid="ImageCatalogGuid" id="AddComment" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <Strings>
+          <ButtonText>Add Query to LocalPilot Chat</ButtonText>
+          <LocCanonicalName>.LocalPilot.AddQueryToChat</LocCanonicalName>
+        </Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+
+  <KeyBindings>
+    <!-- The same chord as in Visual Studio: Ctrl+\, Ctrl+L opens the chat. -->
+    <KeyBinding guid="guidLocalPilotSsmsCmdSet" id="cmdidShowChat" editor="guidVSStd97" key1="VK_OEM_5" mod1="Control" key2="L" mod2="Control" />
+  </KeyBindings>
+
+  <Symbols>
+    <GuidSymbol name="guidLocalPilotSsmsPackage" value="{ef9d29fa-182d-4a70-8c5c-689815726a30}" />
+    <GuidSymbol name="guidLocalPilotSsmsCmdSet" value="{81c0f5d0-2a57-4dab-891a-c146b0861e28}">
+      <IDSymbol name="QueryGroup" value="0x1020" />
+      <IDSymbol name="ToolsGroup" value="0x1021" />
+      <IDSymbol name="cmdidShowChat" value="0x0100" />
+      <IDSymbol name="cmdidExplainQuery" value="0x0101" />
+      <IDSymbol name="cmdidAddQueryToChat" value="0x0102" />
+      <IDSymbol name="cmdidShowChatTools" value="0x0103" />
+    </GuidSymbol>
+    <GuidSymbol name="queryWindowContextCommandSet" value="{33F13AC3-80BB-4ECB-85BC-225435603A5E}">
+      <IDSymbol name="queryWindowContextMenu" value="0x0050" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>
