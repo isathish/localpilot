@@ -53,21 +53,22 @@ public static partial class CodeTargets
         return first.IndexOfAny(['.', '/']) >= 0 ? string.Empty : first;
     }
 
-    [GeneratedRegex("""(?:title|file|path)=("?)([^"\s]+)\1""", RegexOptions.ECMAScript)]
-    private static partial Regex TitleAttr();
+    // A cached Regex rather than [GeneratedRegex]: this assembly also builds for .NET Framework (the SSMS package).
+    private static Regex? s_TitleAttr;
+    private static Regex TitleAttr() => s_TitleAttr ??= new Regex("""(?:title|file|path)=("?)([^"\s]+)\1""", RegexOptions.ECMAScript);
 
-    [GeneratedRegex(@"[\w-]+\.[a-z0-9]+$", RegexOptions.ECMAScript | RegexOptions.IgnoreCase)]
-    private static partial Regex InfoPath();
+    private static Regex? s_InfoPath;
+    private static Regex InfoPath() => s_InfoPath ??= new Regex(@"[\w-]+\.[a-z0-9]+$", RegexOptions.ECMAScript | RegexOptions.IgnoreCase);
 
-    [GeneratedRegex(@"^(?:#{1,6}\s+)?(?:[-*]\s+)?(?:\*\*|__)?(?:(?:file|path|filename)\s*:\s*)?(?:\*\*|__)?`?" + PathRe + @"`?(?:\*\*|__)?\s*:?$", RegexOptions.ECMAScript | RegexOptions.IgnoreCase)]
-    private static partial Regex HintLine();
+    private static Regex? s_HintLine;
+    private static Regex HintLine() => s_HintLine ??= new Regex(@"^(?:#{1,6}\s+)?(?:[-*]\s+)?(?:\*\*|__)?(?:(?:file|path|filename)\s*:\s*)?(?:\*\*|__)?`?" + PathRe + @"`?(?:\*\*|__)?\s*:?$", RegexOptions.ECMAScript | RegexOptions.IgnoreCase);
 
-    [GeneratedRegex("`" + PathRe + @"`(?:\*\*|__)?\s*:$", RegexOptions.ECMAScript)]
-    private static partial Regex HintTail();
+    private static Regex? s_HintTail;
+    private static Regex HintTail() => s_HintTail ??= new Regex("`" + PathRe + @"`(?:\*\*|__)?\s*:$", RegexOptions.ECMAScript);
 
-    [GeneratedRegex(@"^\s*(?://|#|--|<!--|/\*)\s*(?:file(?:name)?\s*:\s*)?" + PathRe + @"\s*(?:-->|\*/)?\s*$", RegexOptions.ECMAScript | RegexOptions.IgnoreCase)]
-    private static partial Regex HintComment();
+    private static Regex? s_HintComment;
+    private static Regex HintComment() => s_HintComment ??= new Regex(@"^\s*(?://|#|--|<!--|/\*)\s*(?:file(?:name)?\s*:\s*)?" + PathRe + @"\s*(?:-->|\*/)?\s*$", RegexOptions.ECMAScript | RegexOptions.IgnoreCase);
 
-    [GeneratedRegex(@"^\S+\.\w+$", RegexOptions.ECMAScript)]
-    private static partial Regex PlainFile();
+    private static Regex? s_PlainFile;
+    private static Regex PlainFile() => s_PlainFile ??= new Regex(@"^\S+\.\w+$", RegexOptions.ECMAScript);
 }

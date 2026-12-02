@@ -14,7 +14,7 @@ public sealed record AgentLaunch(string FileName, IReadOnlyList<string> Argument
         return new AgentLaunch(node, args, workingDirectory, environment);
     }
 
-    public override string ToString() => $"{this.FileName} {string.Join(' ', this.Arguments.Select(CommandLine.Quote))} (in {this.WorkingDirectory})";
+    public override string ToString() => $"{this.FileName} {string.Join(" ", this.Arguments.Select(CommandLine.Quote))} (in {this.WorkingDirectory})";
 }
 
 /// <summary>The agent's process: stdio for the protocol, stderr kept as a tail for error reports.</summary>
@@ -81,12 +81,11 @@ public sealed class AgentProcess : IAsyncDisposable
             CreateNoWindow = true,
             StandardErrorEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = new UTF8Encoding(false),
+#if !NETFRAMEWORK
             StandardInputEncoding = new UTF8Encoding(false),
+#endif
         };
-        foreach (var a in launch.Arguments)
-        {
-            psi.ArgumentList.Add(a);
-        }
+        NetCompat.SetArguments(psi, launch.Arguments);
 
         // The protocol is the only thing on stdout; no colors or prompts in the agent's log.
         psi.Environment["NO_COLOR"] = "1";
@@ -164,7 +163,7 @@ public sealed class AgentProcess : IAsyncDisposable
                 }
                 catch (OperationCanceledException)
                 {
-                    this.process.Kill(entireProcessTree: true);
+                    NetCompat.KillTree(this.process);
                 }
             }
         }

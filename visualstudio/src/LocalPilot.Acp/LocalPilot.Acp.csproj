@@ -5,7 +5,7 @@
     dependency, so it builds and is tested on any OS (dotnet test visualstudio/tests/LocalPilot.Acp.Tests).
   -->
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFrameworks>net8.0;net472</TargetFrameworks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>12</LangVersion>
@@ -14,6 +14,20 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
+  <!--
+    net472: the same client for the SSMS package (src/LocalPilot.Ssms), which is an in-process VSSDK package because
+    SSMS does not install out-of-process VisualStudio.Extensibility extensions. .NET Framework's BCL has no nullable
+    annotations, so the nullable analysis (which the net8.0 build keeps) only adds false positives there.
+  -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net472'">
+    <Nullable>annotations</Nullable>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net472'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+    <PackageReference Include="PolySharp" Version="1.15.0" PrivateAssets="all" />
+    <Using Remove="System.Net.Http" />
+  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="LocalPilot.Acp.Tests" />
   </ItemGroup>
