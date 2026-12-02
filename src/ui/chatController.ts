@@ -286,7 +286,8 @@ export type InterruptedState = ResumeInfo & {
   intervention?: RecoveryState['intervention'];
 };
 
-export type RecoveryAction = 'resume' | 'retryWithGuidance' | 'approveInstall' | 'rollback' | 'openMergeEditor' | 'acceptRisk' | 'dismiss';
+/** The engine's next actions (RecoveryActionKind) a chat card posts; model fixes (pick a model, set a key, start a server) and Retry run in the webview. */
+export type RecoveryAction = 'resume' | 'retryWithGuidance' | 'approveInstall' | 'installManually' | 'rollback' | 'restoreCheckpoint' | 'openMergeEditor' | 'acceptRisk' | 'inspect' | 'dismiss';
 
 /** The hidden steer turn that continues an interrupted recovery; the engine reruns the checks before the model is called. */
 export const RESUME_PROMPT = 'Continue the interrupted task. LocalPilot will first re-run the checks.';
@@ -4393,9 +4394,26 @@ export class ChatController implements vscode.Disposable {
     switch (msg.action) {
       case 'resume':
       case 'approveInstall':
-        // An install is approved through the normal (mandatory) approval prompt the resumed engine raises again.
+      case 'installManually':
+        // An install is approved through the normal (mandatory) approval prompt the resumed engine raises again;
+        // "Install manually and Resume" is the same resume once the user has installed it themselves.
         await this.resumeRecovery(sid);
         return;
+      case 'inspect':
+        await vscode.commands.executeCommand('localpilot.recovery.open', sid);
+        return;
+      case 'restoreCheckpoint': {
+        // Data corruption: put the files back to the checkpoint taken before the chat's latest request; the
+        // conversation stays as it is. The rewind stops a run still going and reports what it restored.
+        const s = this.store.get(sid);
+        const idx = s ? s.messages.reduce((at, m, i) => (m.role === 'user' && !m.meta?.hidden && !m.meta?.steer && !m.meta?.summary && !m.meta?.toolResults && !m.meta?.toolImages ? i : at), -1) : -1;
+        if (idx < 0) {
+          this.broadcast({ type: 'toast', level: 'info', text: 'No checkpoint to restore in this chat' });
+          return;
+        }
+        await this.rewindTo(sid, idx, 'workspace');
+        return;
+      }
       case 'retryWithGuidance': {
         const text = msg.text?.trim();
         if (text) {
