@@ -33,8 +33,8 @@ internal static class Placements
             MenuChild.Command<AskAboutSelectionCommand>(),
             MenuChild.Command<AddSelectionToChatCommand>(),
             MenuChild.Separator,
-            MenuChild.Command<ExplainFileCommand>(),
-            MenuChild.Command<FixErrorsCommand>(),
+            MenuChild.Command<ExplainEditorFileCommand>(),
+            MenuChild.Command<FixEditorErrorsCommand>(),
             MenuChild.Separator,
             MenuChild.Command<ShowChatCommand>(),
         ],
@@ -122,7 +122,7 @@ internal sealed class AddFileToChatCommand(LocalPilotService service) : Command
 
     public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
     {
-        string? path = await ExplainFileCommand.FileOfAsync(context, cancellationToken);
+        string? path = await ExplainFileCommand.FileOfAsync(context, preferEditor: false, cancellationToken);
         if (path is not null)
         {
             await service.AttachAsync(Path.GetFileName(path), path, text: null, cancellationToken, activate: false);
@@ -141,8 +141,10 @@ internal sealed class ExplainFileCommand(LocalPilotService service) : Command
     };
 
     public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+        => await ExplainAsync(service, await FileOfAsync(context, preferEditor: false, cancellationToken), cancellationToken);
+
+    internal static async Task ExplainAsync(LocalPilotService service, string? path, CancellationToken cancellationToken)
     {
-        string? path = await FileOfAsync(context, cancellationToken);
         if (path is null)
         {
             return;
@@ -156,9 +158,18 @@ internal sealed class ExplainFileCommand(LocalPilotService service) : Command
             cancellationToken);
     }
 
-    /// <summary>The file a command is about: the Solution Explorer selection, else the active editor's file.</summary>
-    internal static async Task<string?> FileOfAsync(IClientContext context, CancellationToken cancellationToken)
+    /// <summary>
+    /// The file a command is about. The same command class can't tell which menu it was invoked from (the client context
+    /// has no such key), so the editor's right-click menu uses its own commands that prefer the active editor, and the
+    /// Solution Explorer ones prefer the selection there.
+    /// </summary>
+    internal static async Task<string?> FileOfAsync(IClientContext context, bool preferEditor, CancellationToken cancellationToken)
     {
+        if (preferEditor && await EditorFileAsync(context, cancellationToken) is { } fromEditor)
+        {
+            return fromEditor;
+        }
+
         try
         {
             var selected = await context.GetSelectedPathAsync(cancellationToken);
@@ -172,9 +183,27 @@ internal sealed class ExplainFileCommand(LocalPilotService service) : Command
             // No Solution Explorer selection: use the editor.
         }
 
+        return await EditorFileAsync(context, cancellationToken);
+    }
+
+    private static async Task<string?> EditorFileAsync(IClientContext context, CancellationToken cancellationToken)
+    {
         using var view = await context.GetActiveTextViewAsync(cancellationToken);
         return view?.FilePath ?? (view?.Document.Uri is { IsFile: true } u ? u.LocalPath : null);
     }
+}
+
+/// <summary>The editor's right-click "Explain this file": the file in the editor, not Solution Explorer's selection.</summary>
+[VisualStudioContribution]
+internal sealed class ExplainEditorFileCommand(LocalPilotService service) : Command
+{
+    public override CommandConfiguration CommandConfiguration => new("%LocalPilot.ExplainFile%")
+    {
+        Icon = new(ImageMoniker.KnownValues.StatusHelp, IconSettings.IconAndText),
+    };
+
+    public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+        => await ExplainFileCommand.ExplainAsync(service, await ExplainFileCommand.FileOfAsync(context, preferEditor: true, cancellationToken), cancellationToken);
 }
 
 /// <summary>
@@ -191,8 +220,10 @@ internal sealed class FixErrorsCommand(LocalPilotService service) : Command
     };
 
     public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+        => await FixAsync(service, await ExplainFileCommand.FileOfAsync(context, preferEditor: false, cancellationToken), cancellationToken);
+
+    internal static async Task FixAsync(LocalPilotService service, string? path, CancellationToken cancellationToken)
     {
-        string? path = await ExplainFileCommand.FileOfAsync(context, cancellationToken);
         if (path is null)
         {
             return;
@@ -205,6 +236,19 @@ internal sealed class FixErrorsCommand(LocalPilotService service) : Command
             $"Fix errors in {name}",
             cancellationToken);
     }
+}
+
+/// <summary>The editor's right-click "Fix errors in this file": the file in the editor, not Solution Explorer's selection.</summary>
+[VisualStudioContribution]
+internal sealed class FixEditorErrorsCommand(LocalPilotService service) : Command
+{
+    public override CommandConfiguration CommandConfiguration => new("%LocalPilot.FixErrors%")
+    {
+        Icon = new(ImageMoniker.KnownValues.StatusError, IconSettings.IconAndText),
+    };
+
+    public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
+        => await FixErrorsCommand.FixAsync(service, await ExplainFileCommand.FileOfAsync(context, preferEditor: true, cancellationToken), cancellationToken);
 }
 
 [VisualStudioContribution]
