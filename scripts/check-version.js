@@ -5,6 +5,8 @@
  *   - package.json, package-lock.json (root + packages[""]) and docs/_config.yml have the same version
  *   - CHANGELOG.md has a "## <version>" section with at least one entry
  *   - @types/vscode is not newer than engines.vscode (the Marketplace rejects installs otherwise)
+ *   - the Visual Studio extension still takes its version from package.json (visualstudio/Directory.Build.props)
+ *   - the pinned @vscode/vsce and ovsx versions agree across the workflows and scripts/release.js
  * Usage: node scripts/check-version.js [--quiet]      (also: npm run check:version)
  */
 const fs = require('fs');
@@ -51,6 +53,36 @@ if (engine && types && compareMinor(types, engine) > 0) {
   errors.push(`@types/vscode ${types} is newer than engines.vscode ${engine}; VS Code older than ${types} would refuse to install the extension`);
 }
 
+// The Visual Studio extension carries no version of its own: visualstudio/Directory.Build.props reads package.json at
+// build time. A project that set <Version> itself would ship a VSIX whose number drifts from every other one.
+const vsProps = path.join(root, 'visualstudio', 'Directory.Build.props');
+if (fs.existsSync(vsProps)) {
+  const props = fs.readFileSync(vsProps, 'utf8');
+  if (!/<LocalPilotPackageJson>[^<]*package\.json/.test(props) || !/<Version>\$\(LocalPilotVersion\)<\/Version>/.test(props)) {
+    errors.push('visualstudio/Directory.Build.props no longer takes the version from package.json');
+  }
+  for (const file of listFiles(path.join(root, 'visualstudio'), /\.(csproj|props|targets)$/)) {
+    const rel = path.relative(root, file);
+    if (rel !== path.join('visualstudio', 'Directory.Build.props') && /<(Version|AssemblyVersion|FileVersion)>/.test(fs.readFileSync(file, 'utf8'))) {
+      errors.push(`${rel} sets its own version; the Visual Studio extension's comes from package.json`);
+    }
+  }
+}
+
+// The publishing CLIs are pinned; every place that runs them must use the same version.
+for (const [tool, re] of [['@vscode/vsce', /@vscode\/vsce@(\d+\.\d+\.\d+)/g], ['ovsx', /\bovsx@(\d+\.\d+\.\d+)/g]]) {
+  const seen = new Map();
+  for (const rel of ['.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/workflows/publish.yml', 'scripts/release.js']) {
+    const f = path.join(root, rel);
+    for (const m of fs.existsSync(f) ? fs.readFileSync(f, 'utf8').matchAll(re) : []) {
+      seen.set(m[1], [...(seen.get(m[1]) || []), rel]);
+    }
+  }
+  if (seen.size > 1) {
+    errors.push(`${tool} is pinned to different versions: ${[...seen].map(([v, files]) => `${v} (${[...new Set(files)].join(', ')})`).join('; ')}`);
+  }
+}
+
 if (errors.length) {
   for (const e of errors) {
     console.error(`check-version: ${e}`);
@@ -72,6 +104,19 @@ function changelogSection(text, v) {
     end = lines.length;
   }
   return lines.slice(start + 1, end).join('\n');
+}
+
+function listFiles(dir, re) {
+  const found = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory() && !/^(bin|obj|cli|node_modules|TestResults|\.vs)$/.test(e.name)) {
+      found.push(...listFiles(p, re));
+    } else if (e.isFile() && re.test(e.name)) {
+      found.push(p);
+    }
+  }
+  return found;
 }
 
 function compareMinor(a, b) {

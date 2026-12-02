@@ -69,12 +69,21 @@ if (require.main === module) {
   const [sinceTag, pushRange] = process.argv.slice(2);
   const messagesIn = (range) =>
     // Arguments as a list: the range comes from the workflow and never goes through a shell.
-    execFileSync('git', ['log', range, '--no-merges', '--format=%B%x00'], { encoding: 'utf8' })
+    execFileSync('git', ['log', range, '--no-merges', '--format=%B%x00'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
       .split('\0')
       .map((m) => m.trim())
       .filter(Boolean);
   const since = messagesIn(sinceTag ? `${sinceTag}..HEAD` : 'HEAD');
-  const pushed = pushRange && !/^0{40}\.\./.test(pushRange) ? messagesIn(pushRange) : since;
+  // A force push leaves `before` outside main's history and git log fails on it: judge the opt-out by every commit
+  // since the tag then, as for the first push of a branch, instead of failing the whole Release run.
+  let pushed = since;
+  if (pushRange && !/^0{40}\.\./.test(pushRange)) {
+    try {
+      pushed = messagesIn(pushRange);
+    } catch {
+      console.error(`auto-bump: ${pushRange} is not in this history; using every commit since ${sinceTag || 'the start'}`);
+    }
+  }
   const version = sinceTag || require('../package.json').version;
   const bump = decideBump(since, pushed, version);
   if (bump) {
