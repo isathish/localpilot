@@ -21,4 +21,12 @@ internal static class PackageIds
     public const int NewChat = 0x0201;
     public const int StopChat = 0x0202;
     public const int RestartAgent = 0x0203;
+
+    // The "LocalPilot SQL" menu (Sql/SqlCommands.cs).
+    public const int WriteSql = 0x0110;
+    public const int OptimizeQuery = 0x0111;
+    public const int ExplainPlan = 0x0112;
+    public const int ExplainError = 0x0113;
+    public const int FormatSql = 0x0114;
+    public const int DatabaseObject = 0x0115;
 }

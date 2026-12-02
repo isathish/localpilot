@@ -18,6 +18,16 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
   **LocalPilot Settings** opens as a tab with the Visual Studio sections: Dashboard, Providers, Models, Model gallery, Agent & approvals, Skills & subagents, MCP servers, Secrets, Memory & history and Advanced. **Tools > LocalPilot** has Settings, **New Chat**, **Stop** and **Restart LocalPilot**, which you can bind to keys. **Tools > Options > LocalPilot** adds **Open edited files** and **Show the chat for approvals**. Everything uses SSMS's own colours, icons and control styles in the Light, Dark and Blue themes, with access keys and screen-reader names.
 
+- **SQL Server Management Studio: SQL commands.** A **LocalPilot SQL** menu in the query window's right-click menu and in Tools:
+  - **Write SQL with LocalPilot…** turns a request in plain words into T-SQL, inserted at the cursor for you to review (never run).
+  - **Optimize Query** suggests rewrites and indexes with their reasons.
+  - **Explain Execution Plan** works from a plan's XML, or from an estimated plan (`SET SHOWPLAN_XML`, compiled and not run) of a read-only `SELECT`.
+  - **Explain Error…** works from the Messages tab's text, taken from the clipboard.
+  - **Format SQL** is applied only when the model changed nothing but layout.
+  - **Database Object…** explains or documents a table, view, procedure or function, writes tSQLt tests for it, or generates SELECT and INSERT scripts from its metadata.
+
+  With your consent, prompts carry the schema of the tables the query uses: columns, keys, indexes and row counts, from the catalog views. By default this happens only for a model on your machine or network. LocalPilot's own connection uses .NET Framework's SqlClient and runs only statements that pass a read-only check, in a transaction that is always rolled back, with a timeout and a row cap. A SQL login's password stays in memory only. The new **Tools > Options > LocalPilot > SQL** page can turn database queries off entirely. See [SQL commands](https://isathish.github.io/localpilot/docs/visual-studio/#sql-commands).
+
 ### Fixed
 - **Plan and Ask stay read-only.** `watch '…'`, `flock … -c '…'`, `strace`/`ltrace` with option values, `strace -o file` and `sh -ce '…'` could run a writing command in a read-only mode; their scripts are now checked like any other command. `bash --version` and `sh --help` are allowed again.
 - **Searching for SQL is not "destructive".** `grep 'DROP TABLE'` or `git log -S 'drop table'` was refused in Ask mode and asked for approval elsewhere; a `DROP` statement now counts only when a SQL client (psql, mysql, sqlite3, sqlcmd…) runs it. `sh -ce 'rm -rf /'` now always asks.

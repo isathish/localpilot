@@ -94,6 +94,14 @@ public static class SqlCaption
     }
 }
 
+/// <summary>The SSMS object actions that go to the model (SELECT and INSERT scripts are written locally, <see cref="SqlScripts"/>).</summary>
+public enum SqlObjectAction
+{
+    Explain,
+    Document,
+    GenerateTests,
+}
+
 /// <summary>The prompts the SSMS commands send (pure, unit-tested).</summary>
 public static class SqlPrompts
 {
@@ -126,6 +134,165 @@ public static class SqlPrompts
         AppendQuery(sb, context.Text);
         return sb.ToString();
     }
+
+    /// <summary>"Optimize this query": indexes and rewrites, each with its reason, as reviewable T-SQL. Nothing is run.</summary>
+    public static string Optimize(SqlEditorContext context, string? schema)
+    {
+        var sb = new StringBuilder();
+        sb.Append("Optimize this T-SQL ").Append(context.IsSelection ? "selection" : "query").Append(" from SQL Server Management Studio");
+        sb.Append(context.FileName.Length > 0 ? $" ({context.FileName})" : string.Empty).Append(".\n");
+        AppendConnection(sb, context.Connection);
+        sb.Append("Find what makes it slow or fragile, then suggest, in order of expected benefit: rewrites (sargable predicates, ")
+          .Append("set-based logic instead of loops or cursors, removing implicit conversions, better joins, EXISTS instead of IN or ")
+          .Append("DISTINCT where it fits, fewer columns), and indexes (CREATE INDEX statements with key and INCLUDE columns). Give each ")
+          .Append("suggestion its reason and its trade-off (write cost, storage). Show the rewritten query in one ```sql block. ")
+          .Append(schema is null
+              ? "The database schema is not available, so say which indexes you assume exist. "
+              : "Use the schema below, and do not suggest an index that already exists. ")
+          .Append("Do not run anything and do not change any files.\n\n");
+        AppendQuery(sb, context.Text);
+        AppendSchema(sb, schema);
+        return sb.ToString();
+    }
+
+    /// <summary>"Explain this execution plan", from a plan summary (<see cref="ShowPlan.Summarize"/>) and, if known, the query.</summary>
+    public static string ExplainPlan(string planSummary, SqlEditorContext? query, string? schema)
+    {
+        var sb = new StringBuilder();
+        sb.Append("Explain this SQL Server execution plan from SQL Server Management Studio.\n");
+        if (query is not null)
+        {
+            AppendConnection(sb, query.Connection);
+        }
+
+        sb.Append("Say in plain words how SQL Server runs the query, which operators cost the most and why, and what each warning ")
+          .Append("means. Then list concrete fixes (indexes, rewrites, statistics) with their reasons. Estimated plans have no ")
+          .Append("actual row counts; say so when it matters. Do not run anything and do not change any files.\n\n");
+        sb.Append("Plan summary:\n```text\n").Append(planSummary.Replace("\r\n", "\n").TrimEnd()).Append("\n```\n");
+        if (query is not null)
+        {
+            sb.Append("\nThe query:\n");
+            AppendQuery(sb, query.Text);
+        }
+
+        AppendSchema(sb, schema);
+        return sb.ToString();
+    }
+
+    /// <summary>"Explain this error": the messages from SSMS, the query with line numbers, and how to fix it.</summary>
+    public static string ExplainError(string messages, SqlEditorContext? query, string? schema)
+    {
+        var sb = new StringBuilder();
+        sb.Append("Explain this SQL Server error from SQL Server Management Studio, find its cause, and show the fix.\n");
+        if (query is not null)
+        {
+            AppendConnection(sb, query.Connection);
+        }
+
+        var errors = SqlMessages.Parse(messages);
+        sb.Append("\nMessages:\n```text\n").Append(Cap(messages.Replace("\r\n", "\n").Trim(), 8_000)).Append("\n```\n");
+        if (errors.Count > 0 && errors.Any(e => e.BatchStartLine is not null))
+        {
+            sb.Append("Errors are at query window line ").Append(string.Join(", ", errors.Select(e => e.EditorLine).Distinct()))
+              .Append(" (SSMS reports lines from the start of each batch).\n");
+        }
+
+        if (query is not null)
+        {
+            sb.Append("\nThe query (with line numbers):\n");
+            AppendQuery(sb, Numbered(query.Text));
+        }
+
+        sb.Append("\nGive the corrected T-SQL in one ```sql block. Do not run anything and do not change any files.\n");
+        AppendSchema(sb, schema);
+        return sb.ToString();
+    }
+
+    /// <summary>"Write SQL": a request in plain words, answered with one T-SQL block that LocalPilot puts into the query window.</summary>
+    public static string WriteSql(string request, SqlConnectionInfo? connection, string? schema, string? currentQuery)
+    {
+        var sb = new StringBuilder();
+        sb.Append("Write T-SQL for SQL Server Management Studio.\n");
+        AppendConnection(sb, connection);
+        sb.Append("Request: ").Append(request.Trim()).Append("\n\n");
+        sb.Append("Reply with exactly one ```sql code block holding the complete statement, then at most three short sentences. ")
+          .Append("LocalPilot puts the block into the query window for the user to review and run; it never runs it. ")
+          .Append("Write a read-only query unless the request asks to change data or schema. Use schema-qualified, bracketed ")
+          .Append("names where they help, the T-SQL dialect of the server above, and no placeholder object names when the schema ")
+          .Append("below has the real ones. Do not use tools, do not run anything and do not change any files.\n");
+        if (!string.IsNullOrWhiteSpace(currentQuery))
+        {
+            sb.Append("\nThe query window already holds (for context):\n");
+            AppendQuery(sb, Cap(currentQuery!, 8_000));
+        }
+
+        AppendSchema(sb, schema);
+        return sb.ToString();
+    }
+
+    /// <summary>"Format SQL": layout only, checked afterwards with <see cref="SqlFormatCheck.SameQuery"/>.</summary>
+    public static string Format(SqlEditorContext context)
+    {
+        var sb = new StringBuilder();
+        sb.Append("Reformat this T-SQL for readability: one clause per line, indented subqueries and CTEs, aligned column lists, ")
+          .Append("upper-case keywords. Change only whitespace, line breaks and the case of keywords. Keep every identifier, ")
+          .Append("literal, comment and the statement order exactly as they are; do not add or remove brackets, aliases or ")
+          .Append("statements. Reply with only one ```sql code block. Do not use tools and do not change any files.\n\n");
+        AppendQuery(sb, context.Text);
+        return sb.ToString();
+    }
+
+    /// <summary>An Object Explorer style action on one database object, with its metadata and definition when LocalPilot could read them.</summary>
+    public static string ObjectAction(SqlObjectAction action, SqlObjectName name, string kind, SqlConnectionInfo? connection, string? metadata, string? definition)
+    {
+        var sb = new StringBuilder();
+        string what = $"the {kind} {name}";
+        sb.Append(action switch
+        {
+            SqlObjectAction.Explain => $"Explain {what}: what it is for, what it stores or does, how it relates to other objects, and anything risky in it.",
+            SqlObjectAction.Document => $"Write documentation for {what}: a summary, then its columns or parameters (name, type, meaning), keys and indexes, dependencies, and an example of use. Reply in Markdown.",
+            SqlObjectAction.GenerateTests => $"Write tSQLt unit tests for {what}: a test class, fake tables (tSQLt.FakeTable) for what it reads, and tests for the normal case, edge cases (NULLs, empty input, boundaries) and errors. Reply with one ```sql block.",
+            _ => $"Describe {what}.",
+        }).Append('\n');
+        AppendConnection(sb, connection);
+        sb.Append("Do not run anything and do not change any files.\n");
+        if (metadata is not null)
+        {
+            sb.Append("\nMetadata (read-only, from the catalog views):\n```text\n").Append(metadata.TrimEnd()).Append("\n```\n");
+        }
+        else
+        {
+            sb.Append("\nThe object's metadata is not included (schema sharing is off for this model, or LocalPilot could not read it); say what you assume.\n");
+        }
+
+        if (!string.IsNullOrWhiteSpace(definition))
+        {
+            sb.Append("\nDefinition:\n");
+            AppendQuery(sb, definition!);
+        }
+
+        return sb.ToString();
+    }
+
+    private static void AppendSchema(StringBuilder sb, string? schema)
+    {
+        if (string.IsNullOrWhiteSpace(schema))
+        {
+            return;
+        }
+
+        sb.Append("\nDatabase schema (read-only metadata LocalPilot read from the catalog views; no data):\n```text\n")
+          .Append(schema!.TrimEnd()).Append("\n```\n");
+    }
+
+    private static string Numbered(string text)
+    {
+        var lines = (text ?? string.Empty).Replace("\r\n", "\n").Split('\n');
+        int width = lines.Length.ToString(System.Globalization.CultureInfo.InvariantCulture).Length;
+        return string.Join("\n", lines.Select((l, i) => (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(width) + "| " + l));
+    }
+
+    private static string Cap(string text, int max) => text.Length <= max ? text : text.Substring(0, max) + "\n(cut)";
 
     private static void AppendConnection(StringBuilder sb, SqlConnectionInfo? connection)
     {
