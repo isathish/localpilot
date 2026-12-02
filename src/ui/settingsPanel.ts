@@ -161,7 +161,7 @@ export interface ModelsState {
 }
 
 type ToSettings =
-  | { type: 'state'; page: SettingsPage; section?: SettingsSection; focusKey?: string; expand?: string; navigate?: boolean; version: string; hasWorkspace: boolean; settings: Record<string, SettingEntry>; models: ModelInfo[]; keys: Record<string, KeyStatus>; skills: SettingsSkill[]; learning: { recurring: SkillCreateSuggestion[] }; agents: { name: string; description: string; source: string; usedBy?: string[] }[]; plugins: { name: string; scope: 'user' | 'workspace'; enabled: boolean; version?: string }[]; colibriDisk?: { dir: string; freeGb?: number; smallestGb: number }; tools: { name: string; description: string; off: boolean }[]; mcp: McpServerStatus[]; memory: { project: number; global: number; notes: { name: string; scope: 'project' | 'global'; summary: string; updatedAt: number; chars: number }[] }; sessions: { count: number; bytes: number; messages: number; running: number; pinned: number; oldest?: number; checkpointBytes?: number }; welcomed: boolean; managed?: { source: string; message?: string; lines: string[] }; policy?: PolicyLocks & { effective: Record<string, unknown> }; otlp?: OtlpStatus; terminalProfiles: string[]; autoRepos: { name: string; path: string; source: 'workspace' | 'repos.json' }[]; settingsMeta: { missingPaths: string[] }; healing?: HealingView; commandRules?: CommandRulesView; health: Record<string, ProviderHealth>; shortcuts: ShortcutGroup[]; isMac: boolean; secrets: SecretsView }
+  | { type: 'state'; page: SettingsPage; section?: SettingsSection; focusKey?: string; expand?: string; navigate?: boolean; version: string; hasWorkspace: boolean; settings: Record<string, SettingEntry>; models: ModelInfo[]; keys: Record<string, KeyStatus>; skills: SettingsSkill[]; learning: { recurring: SkillCreateSuggestion[] }; agents: { name: string; description: string; source: string; usedBy?: string[] }[]; plugins: { name: string; scope: 'user' | 'workspace'; enabled: boolean; version?: string }[]; colibriDisk?: { dir: string; freeGb?: number; smallestGb: number }; tools: { name: string; description: string; off: boolean }[]; mcp: McpServerStatus[]; memory: { project: number; global: number; notes: { name: string; scope: 'project' | 'global'; summary: string; updatedAt: number; chars: number }[] }; sessions: { count: number; bytes: number; messages: number; running: number; pinned: number; oldest?: number; checkpointBytes?: number }; welcomed: boolean; managed?: { source: string; message?: string; lines: string[] }; policy?: PolicyLocks & { effective: Record<string, unknown> }; otlp?: OtlpStatus; terminalProfiles: string[]; autoRepos: { name: string; path: string; source: 'workspace' | 'repos.json' }[]; settingsMeta: { missingPaths: string[] }; machineKeys: string[]; healing?: HealingView; commandRules?: CommandRulesView; health: Record<string, ProviderHealth>; shortcuts: ShortcutGroup[]; isMac: boolean; secrets: SecretsView }
   | { type: 'probe'; results: ProbeResult[]; dockerModelRunner?: string; runtimes?: RuntimeStatus[]; starter?: { agent: string; completion?: string; gb: number; platformNote: string } }
   | { type: 'testResult'; id: string; result: ProbeResult }
   | { type: 'models'; models: ModelsState }
@@ -199,7 +199,7 @@ type ToSettings =
   /** action: a button that runs an allowed command, or posts `msg` back as if the page had sent it (Undo). */
   | { type: 'toast'; level: 'info' | 'warn' | 'error'; text: string; action?: { label: string; command?: string; msg?: FromSettings } }
   /** The outcome of one 'set' / 'reset' write, so the page says "Saved" only once VS Code wrote it and puts the control back when it refused. */
-  | { type: 'saved'; id?: number; key: string; ok: boolean; error?: string }
+  | { type: 'saved'; id?: number; key: string; ok: boolean; error?: string; action?: { label: string; command: string } }
   | { type: 'pickedFolder'; key: string; name?: string; path: string }
   | { type: 'customize'; data: CustomizeData }
   | { type: 'otlpTest'; ok: boolean; status?: number; url: string; error?: string }
@@ -305,7 +305,7 @@ const SETTING_KEYS = [
   'models.disabled', 'models.autoSetup', 'models.localOnly', 'routing.enabled', 'routing.vision', 'routing.reasoning', 'routing.fast', 'routing.coding', 'routing.parallelModels', 'routing.fallbackModels', 'firstTokenTimeoutSeconds', 'budget.maxCostUsdPerRun', 'budget.maxTokensPerRun', 'budget.maxCostUsdPerChat', 'mcp.toolApprovals', 'models.autoTune', 'colibri.path', 'colibri.model', 'colibri.port', 'colibri.kvSlots', 'colibri.modelsDir', 'colibri.backend', 'telemetry.enabled', 'telemetry.retentionDays',
   'storage.sessionsInMemory', 'storage.redis.enabled', 'storage.redis.url',
   'telemetry.otlp.enabled', 'telemetry.otlp.endpoint', 'telemetry.otlp.headers', 'telemetry.otlp.metricsInterval', 'telemetry.otlp.exporters', 'telemetry.otlp.traceSamplePercent', 'telemetry.otlp.recordContent',
-  'pluginPaths', 'hooks.enabled', 'browser.chromePath',
+  'pluginPaths', 'hooks.enabled', 'browser.chromePath', 'tools.timeouts',
   'memory.maxNoteChars', 'memory.maxNotes', 'memory.taskExpiryDays', 'autoMode.enabled', 'autoMode.model', 'queue.concurrency', 'supervisor.enabled', 'supervisor.intervalSeconds', 'supervisor.autoInstall', 'gateways.litellmConfig',
   'maxConsecutiveMistakes', 'maxIterations', 'agent.modelRetries', 'agent.promptTier', 'disabledTools',
   'appearance.density', 'appearance.textSize', 'appearance.motion',
@@ -318,6 +318,20 @@ const SETTING_KEYS = [
   'sync.enabled', 'sync.backend', 'sync.folder.path', 'sync.git.url', 'sync.git.branch', 'sync.s3.endpoint', 'sync.s3.region', 'sync.s3.bucket', 'sync.s3.prefix', 'sync.s3.accessKeyId', 'sync.s3.pathStyle', 'sync.webdav.url', 'sync.webdav.username',
   'sync.intervalMinutes', 'sync.categories', 'sync.maxAttachmentMB', 'sync.deviceName',
 ] as const;
+
+/** VS Code's refusal to write a key it does not know: after an in-place update the window still has the old version's
+ *  setting list until it reloads. */
+export const isUnregisteredSettingError = (message: string) => /not a registered configuration/i.test(message);
+
+/** The keys among `keys` (relative to `localpilot.`) that package.json scopes to the machine or the application, which
+ *  VS Code only accepts in User settings. `configuration` is `contributes.configuration` (one object or an array). */
+export function machineScopedKeys(configuration: unknown, keys: readonly string[]): string[] {
+  const props: Record<string, { scope?: string }> = {};
+  for (const c of ([] as unknown[]).concat(configuration ?? [])) {
+    Object.assign(props, (c as { properties?: Record<string, { scope?: string }> })?.properties ?? {});
+  }
+  return keys.filter((k) => ['machine', 'application'].includes(String(props[`localpilot.${k}`]?.scope)));
+}
 
 /** Commands the webview is allowed to trigger. */
 const ALLOWED_COMMANDS = new Set([
@@ -408,8 +422,6 @@ export class SettingsPanel implements vscode.Disposable {
   /** A deep link from the chat: the setting to scroll to (`key`) or the provider card to open (`expand`); sent once. */
   private focus?: { key?: string; expand?: string };
   private navigate = false;
-  /** The "reload to use the new settings" toast was shown once already (stale window after an in-place update). */
-  private staleReloadOffered = false;
   private pushSeq = 0;
   private modelsLoaded = false;
   private modelsRefresh?: ReturnType<typeof setTimeout>;
@@ -573,18 +585,17 @@ export class SettingsPanel implements vscode.Disposable {
         try {
           await this.update(m.key, m.type === 'set' ? m.value : undefined, m.scope);
         } catch (e) {
-          let error = e instanceof Error ? e.message : String(e);
-          this.log.warn(`settings: ${m.key} not saved: ${error}`);
+          const raw = e instanceof Error ? e.message : String(e);
+          this.log.warn(`settings: ${m.key} not saved: ${raw}`);
           // After an in-place update the page is new but VS Code still holds the old version's setting list until the
-          // window reloads, so every new setting fails to save. Say that once, with the fix, instead of VS Code's error per click.
-          if (/not a registered configuration/i.test(error)) {
-            error = 'LocalPilot was updated. Reload the window to save this setting.';
-            if (!this.staleReloadOffered) {
-              this.staleReloadOffered = true;
-              this.post({ type: 'toast', level: 'warn', text: 'LocalPilot was updated in this window. Reload it to use the new settings.', action: { label: 'Reload window', command: 'workbench.action.reloadWindow' } });
-            }
-          }
-          return this.post({ type: 'saved', id: m.id, key: m.key, ok: false, error });
+          // window reloads, so every new setting fails to save. Say so with the fix on the one error toast (the page shows
+          // an identical toast once, however often it is clicked), instead of VS Code's wording.
+          const stale = isUnregisteredSettingError(raw);
+          return this.post({
+            type: 'saved', id: m.id, key: m.key, ok: false,
+            error: stale ? 'LocalPilot was updated in this window. Reload it to save new settings.' : raw,
+            ...(stale ? { action: { label: 'Reload window', command: 'workbench.action.reloadWindow' } } : {}),
+          });
         }
         this.post({ type: 'saved', id: m.id, key: m.key, ok: true });
         if (m.type === 'set' && m.key === 'history.includeCli') {
@@ -1228,11 +1239,22 @@ export class SettingsPanel implements vscode.Disposable {
     return `Deletes ${st.events.toLocaleString()} event${st.events === 1 ? '' : 's'} and ${st.files} file${st.files === 1 ? '' : 's'} (${formatBytes(st.bytes)})${since}${host ? `, and the Redis streams at ${host}` : ''}. This cannot be undone.`;
   }
 
+  private machineKeyList?: string[];
+  /** Keys this page writes whose package.json scope is `machine` or `application`: VS Code refuses them in Workspace
+   *  settings, so they always go to User settings (the page marks them "User only"). */
+  private machineKeys(): string[] {
+    if (!this.machineKeyList) {
+      const conf = (this.ctx.extension.packageJSON as { contributes?: { configuration?: unknown } }).contributes?.configuration;
+      this.machineKeyList = machineScopedKeys(conf, SETTING_KEYS);
+    }
+    return this.machineKeyList;
+  }
+
   private async update(key: string, value: unknown, scope: 'user' | 'workspace'): Promise<void> {
     if (!(SETTING_KEYS as readonly string[]).includes(key)) {
       throw new Error(`Unknown setting: ${key}`);
     }
-    if (isUserOnlySetting(key)) {
+    if (isUserOnlySetting(key) || this.machineKeys().includes(key)) {
       scope = 'user';
     }
     if (scope === 'workspace' && !vscode.workspace.workspaceFolders?.length) {
@@ -1768,6 +1790,7 @@ export class SettingsPanel implements vscode.Disposable {
       isMac: process.platform === 'darwin',
       secrets: this.secretsView(),
       settingsMeta: { missingPaths },
+      machineKeys: this.machineKeys(),
       healing,
     });
     this.section = undefined;
