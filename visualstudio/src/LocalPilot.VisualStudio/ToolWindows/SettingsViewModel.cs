@@ -40,7 +40,20 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
     private string dashCost = string.Empty;
     private string dashTools = string.Empty;
     private string approvalsNote = string.Empty;
+    private string approvalsLockNote = string.Empty;
+    private bool telemetryLocked;
+    private string gallerySource = "ollama";
+    private string galleryQuery = string.Empty;
+    private string galleryStatus = string.Empty;
+    private bool galleryHasMore;
+    private int galleryPage = 1;
+    private string skillsSummary = string.Empty;
+    private string noteName = string.Empty;
+    private string noteText = string.Empty;
+    private bool noteGlobal;
     private bool syncing;
+    private int loads;
+    private AgentSettings? current;
     private CancellationTokenSource? jobPoll;
 
     public SettingsViewModel(LocalPilotService service)
@@ -54,7 +67,15 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
 
         this.RefreshCommand = new AsyncCommand((_, ct) => this.LoadAsync(ct));
         this.AddProviderCommand = new AsyncCommand((_, ct) => this.AddProviderAsync(ct));
-        this.PullCommand = new AsyncCommand((_, ct) => this.PullAsync(ct));
+        this.PullCommand = new AsyncCommand((_, ct) => this.PullAsync(this.PullName.Trim(), "ollama", ct));
+        this.SearchGalleryCommand = new AsyncCommand((_, ct) => this.SearchGalleryAsync(1, ct));
+        this.MoreGalleryCommand = new AsyncCommand((_, ct) => this.SearchGalleryAsync(this.galleryPage + 1, ct));
+        this.SaveNoteCommand = new AsyncCommand((_, ct) => this.SaveNoteAsync(ct));
+        foreach (var (key, label) in GallerySourceList)
+        {
+            this.GallerySources.Add(new PresetChoiceViewModel(key, label));
+        }
+
         this.StartOllamaCommand = new AsyncCommand((_, ct) => this.RunAsync(ManageMethods.ModelsStartOllama, null, ct, reload: "models"));
         this.SaveMaxIterationsCommand = new AsyncCommand((_, ct) => this.SaveMaxIterationsAsync(ct));
         this.AddMcpCommand = new AsyncCommand((_, ct) => this.AddMcpAsync(ct));
@@ -74,7 +95,9 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         ("dashboard", "Dashboard", "KnownMonikers.BarChart"),
         ("providers", "Providers", "KnownMonikers.CloudServer"),
         ("models", "Models", "KnownMonikers.NeuralNetwork"),
+        ("gallery", "Model gallery", "KnownMonikers.Gallery"),
         ("approvals", "Agent & approvals", "KnownMonikers.UACShield"),
+        ("skills", "Skills & subagents", "KnownMonikers.Library"),
         ("mcp", "MCP servers", "KnownMonikers.ServerSettings"),
         ("secrets", "Secrets", "KnownMonikers.Lock"),
         ("memory", "Memory & history", "KnownMonikers.History"),
@@ -195,7 +218,7 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         }
     }
 
-    /// <summary>Bullets drawn over the key box (Remote UI cannot bind a PasswordBox).</summary>
+    /// <summary>Bullets drawn over the key box (a WPF PasswordBox cannot be bound, and Remote UI has no code-behind).</summary>
     [DataMember]
     public string AddKeyMask => Mask(this.addKey);
 
@@ -213,6 +236,55 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         set => this.SetProperty(ref this.pullName, value ?? string.Empty);
     }
 
+    // ---- Model gallery
+    internal static readonly (string Key, string Label)[] GallerySourceList =
+    [
+        ("ollama", "Ollama library"),
+        ("docker", "Docker Hub (ai/)"),
+        ("huggingface", "Hugging Face (GGUF)"),
+    ];
+
+    [DataMember]
+    public ObservableList<PresetChoiceViewModel> GallerySources { get; } = new();
+
+    [DataMember]
+    public string GallerySource
+    {
+        get => this.gallerySource;
+        set
+        {
+            if (this.SetProperty(ref this.gallerySource, string.IsNullOrEmpty(value) ? "ollama" : value) && this.Section == "gallery")
+            {
+                _ = this.SearchGalleryAsync(1, CancellationToken.None);
+            }
+        }
+    }
+
+    [DataMember]
+    public string GalleryQuery
+    {
+        get => this.galleryQuery;
+        set => this.SetProperty(ref this.galleryQuery, value ?? string.Empty);
+    }
+
+    /// <summary>"12 models", "Searching…" or why the registry did not answer.</summary>
+    [DataMember]
+    public string GalleryStatus
+    {
+        get => this.galleryStatus;
+        private set => this.SetProperty(ref this.galleryStatus, value);
+    }
+
+    [DataMember]
+    public bool GalleryHasMore
+    {
+        get => this.galleryHasMore;
+        private set => this.SetProperty(ref this.galleryHasMore, value);
+    }
+
+    [DataMember]
+    public ObservableList<GalleryRowViewModel> GalleryModels { get; } = new();
+
     // ---- Agent & approvals
     [DataMember]
     public ObservableList<ApprovalPresetViewModel> ApprovalPresetList { get; } = new();
@@ -225,6 +297,30 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
     {
         get => this.approvalsNote;
         private set => this.SetProperty(ref this.approvalsNote, value);
+    }
+
+    /// <summary>What the organization's policy decides here (empty when nothing is managed).</summary>
+    [DataMember]
+    public string ApprovalsLockNote
+    {
+        get => this.approvalsLockNote;
+        private set
+        {
+            if (this.SetProperty(ref this.approvalsLockNote, value))
+            {
+                this.RaiseNotifyPropertyChangedEvent(nameof(this.ApprovalsLocked));
+            }
+        }
+    }
+
+    [DataMember]
+    public bool ApprovalsLocked => this.approvalsLockNote.Length > 0;
+
+    [DataMember]
+    public bool TelemetryLocked
+    {
+        get => this.telemetryLocked;
+        private set => this.SetProperty(ref this.telemetryLocked, value);
     }
 
     [DataMember]
@@ -255,7 +351,7 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         {
             if (this.SetProperty(ref this.memoryEnabled, value) && !this.syncing)
             {
-                _ = this.SetSettingAsync("memoryEnabled", value);
+                _ = this.SetSettingAsync(ManageMethods.MemoryEnabledKey, value);
             }
         }
     }
@@ -272,6 +368,20 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
             }
         }
     }
+
+    // ---- Skills & subagents
+    [DataMember]
+    public string SkillsSummary
+    {
+        get => this.skillsSummary;
+        private set => this.SetProperty(ref this.skillsSummary, value);
+    }
+
+    [DataMember]
+    public ObservableList<SkillRowViewModel> Skills { get; } = new();
+
+    [DataMember]
+    public ObservableList<InfoRowViewModel> Subagents { get; } = new();
 
     // ---- MCP
     [DataMember]
@@ -341,6 +451,28 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
     [DataMember]
     public ObservableList<MemoryRowViewModel> Notes { get; } = new();
 
+    [DataMember]
+    public string NoteName
+    {
+        get => this.noteName;
+        set => this.SetProperty(ref this.noteName, value ?? string.Empty);
+    }
+
+    [DataMember]
+    public string NoteText
+    {
+        get => this.noteText;
+        set => this.SetProperty(ref this.noteText, value ?? string.Empty);
+    }
+
+    /// <summary>Save the note for every project (global) instead of this one.</summary>
+    [DataMember]
+    public bool NoteGlobal
+    {
+        get => this.noteGlobal;
+        set => this.SetProperty(ref this.noteGlobal, value);
+    }
+
     // ---- Advanced
     [DataMember]
     public ObservableList<InfoRowViewModel> Environment { get; } = new();
@@ -356,6 +488,15 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
 
     [DataMember]
     public IAsyncCommand StartOllamaCommand { get; }
+
+    [DataMember]
+    public IAsyncCommand SearchGalleryCommand { get; }
+
+    [DataMember]
+    public IAsyncCommand MoreGalleryCommand { get; }
+
+    [DataMember]
+    public IAsyncCommand SaveNoteCommand { get; }
 
     [DataMember]
     public IAsyncCommand SaveMaxIterationsCommand { get; }
@@ -429,7 +570,13 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
             return;
         }
 
-        this.Loading = true;
+        if (SectionMethod(id) is { } needed && !this.service.SupportsAgentMethod(needed))
+        {
+            this.Say("This LocalPilot version does not have this section yet. Update the extension.", error: true);
+            return;
+        }
+
+        this.Loading = Interlocked.Increment(ref this.loads) > 0;
         try
         {
             switch (id)
@@ -437,7 +584,9 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
                 case "dashboard": await this.LoadDashboardAsync(cancellationToken); break;
                 case "providers": await this.LoadProvidersAsync(cancellationToken); break;
                 case "models": await this.LoadModelsAsync(cancellationToken); break;
+                case "gallery": await this.LoadGalleryAsync(cancellationToken); break;
                 case "approvals": await this.LoadSettingsAsync(cancellationToken); break;
+                case "skills": await this.LoadSkillsAsync(cancellationToken); break;
                 case "mcp": await this.LoadMcpAsync(cancellationToken); break;
                 case "secrets": await this.LoadSecretsAsync(cancellationToken); break;
                 case "memory": await this.LoadMemoryAsync(cancellationToken); break;
@@ -450,8 +599,41 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         }
         finally
         {
-            this.Loading = false;
+            this.Loading = Interlocked.Decrement(ref this.loads) > 0;
         }
+    }
+
+    /// <summary>The method a section needs beyond <see cref="ManageMethods.Required"/> (an older CLI may not have it).</summary>
+    internal static string? SectionMethod(string id) => id switch
+    {
+        "gallery" => ManageMethods.ModelsGallery,
+        "skills" => ManageMethods.SkillsList,
+        _ => null,
+    };
+
+    /// <summary>
+    /// Replaces a list's items in one step. Loads run concurrently (a section reload and the download poll), so the
+    /// clear and the adds of one must not interleave with another's.
+    /// </summary>
+    internal static void Replace<T>(ObservableList<T> list, IEnumerable<T> items)
+    {
+        var all = items.ToList();
+        lock (list)
+        {
+            list.Clear();
+            list.AddRange(all);
+        }
+    }
+
+    private async Task OpenPathAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path))
+        {
+            this.Say($"{path} does not exist (yet).", error: true);
+            return;
+        }
+
+        await this.service.OpenFileAsync(path, cancellationToken);
     }
 
     private void Say(string text, bool error = false)
@@ -488,17 +670,13 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         this.DashTokens = $"{d.PromptTokens.ToString("N0", c)} tokens in · {d.CompletionTokens.ToString("N0", c)} out · {d.ModelCalls.ToString("N0", c)} model calls{(d.TokPerSec > 0 ? $" · {d.TokPerSec:0.#} tok/s" : string.Empty)}";
         this.DashCost = d.CostText;
         this.DashTools = $"{d.ToolCalls.ToString("N0", c)} tool calls";
-        this.DashModels.Clear();
-        foreach (var m in d.Models)
-        {
-            this.DashModels.Add(new InfoRowViewModel(m.Model, $"{m.Calls} calls · {(m.PromptTokens + m.CompletionTokens).ToString("N0", c)} tokens{(m.CostUsd is { } usd ? $" · ${usd:0.00}" : m.Remote ? " · price unknown" : " · local")}", null));
-        }
+        Replace(this.DashModels, d.Models.Select(m => new InfoRowViewModel(m.Model, $"{m.Calls} calls · {(m.PromptTokens + m.CompletionTokens).ToString("N0", c)} tokens{(m.CostUsd is { } usd ? $" · ${usd:0.00}" : m.Remote ? " · price unknown" : " · local")}", null)));
     }
 
     private async Task LoadProvidersAsync(CancellationToken cancellationToken)
     {
         var list = Items(await this.CallAsync(ManageMethods.ProvidersList, new JsonObject { ["probe"] = true }, cancellationToken), "providers").Select(ProviderInfo.Parse).ToList();
-        this.Providers.Clear();
+        var rows = new List<ProviderRowViewModel>();
         foreach (var p in list)
         {
             string id = p.Id;
@@ -533,16 +711,14 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
                         await this.RunAsync(ManageMethods.ProvidersRemove, new JsonObject { ["id"] = id }, ct);
                     }
                 }));
-            this.Providers.Add(row);
+            rows.Add(row);
         }
 
+        Replace(this.Providers, rows);
         if (this.Presets.Count == 0)
         {
-            foreach (var pr in Items(await this.CallAsync(ManageMethods.ProvidersPresets, null, cancellationToken), "presets").Select(ProviderPresetInfo.Parse))
-            {
-                string group = pr.Group switch { "local" => "On this machine", "cloud" => "Cloud API (your key)", _ => "Gateway" };
-                this.Presets.Add(new PresetChoiceViewModel(pr.Key, $"{pr.Label} ({group})"));
-            }
+            Replace(this.Presets, Items(await this.CallAsync(ManageMethods.ProvidersPresets, null, cancellationToken), "presets").Select(ProviderPresetInfo.Parse).Select(pr =>
+                new PresetChoiceViewModel(pr.Key, $"{pr.Label} ({pr.Group switch { "local" => "On this machine", "cloud" => "Cloud API (your key)", _ => "Gateway" }})")));
         }
     }
 
@@ -570,41 +746,48 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
     private async Task LoadModelsAsync(CancellationToken cancellationToken)
     {
         var list = Items(await this.CallAsync(ManageMethods.ModelsList, new JsonObject { ["refresh"] = true }, cancellationToken), "models").Select(ModelEntry.Parse).ToList();
-        this.Models.Clear();
-        foreach (var m in list)
+        Replace(this.Models, list.Select(m =>
         {
             string id = m.Id;
-            this.Models.Add(new ModelRowViewModel(m, new AsyncCommand((_, ct) => this.RunAsync(ManageMethods.ModelsSetDefault, new JsonObject { ["id"] = id }, ct, reload: "models"))));
-        }
-
+            return new ModelRowViewModel(m, new AsyncCommand((_, ct) => this.RunAsync(ManageMethods.ModelsSetDefault, new JsonObject { ["id"] = id }, ct, reload: "models")));
+        }));
         await this.LoadJobsAsync(cancellationToken);
     }
 
-    private async Task LoadJobsAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ModelJobInfo>> LoadJobsAsync(CancellationToken cancellationToken)
     {
-        var jobs = Items(await this.CallAsync(ManageMethods.ModelsJobs, null, cancellationToken), "jobs").Select(ModelJobInfo.Parse).Where(j => j.Kind == "pull").Take(6).ToList();
-        this.Jobs.Clear();
-        foreach (var j in jobs)
+        // Newest first (the model manager's order): the downloads of this session.
+        var jobs = Items(await this.CallAsync(ManageMethods.ModelsJobs, null, cancellationToken), "jobs").Select(ModelJobInfo.Parse).Where(j => j.Kind == "pull").ToList();
+        Replace(this.Jobs, jobs.Take(6).Select(j =>
         {
             string jid = j.Id;
-            this.Jobs.Add(new JobRowViewModel(j, new AsyncCommand((_, ct) => this.RunAsync(ManageMethods.ModelsCancel, new JsonObject { ["jobId"] = jid }, ct, reload: "models"))));
-        }
+            return new JobRowViewModel(j, new AsyncCommand((_, ct) => this.RunAsync(ManageMethods.ModelsCancel, new JsonObject { ["jobId"] = jid }, ct, reload: "models")));
+        }));
+        return jobs;
     }
 
-    /// <summary>Pull: the CLI's model manager downloads in the background; the list polls its progress until it ends.</summary>
-    private async Task PullAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Download: the CLI's model manager runs it in the background; the job list shows its progress, polled once a
+    /// second until that job ends (a new download, the page closing or VS shutting down stops the poll).
+    /// </summary>
+    private async Task PullAsync(string name, string target, CancellationToken cancellationToken)
     {
-        string name = this.PullName.Trim();
         if (name.Length == 0)
         {
             this.Say("Type a model name, for example qwen3:8b.", error: true);
             return;
         }
 
+        string? jobId;
         try
         {
-            await this.CallAsync(ManageMethods.ModelsPull, new JsonObject { ["model"] = name, ["target"] = "ollama" }, cancellationToken);
-            this.PullName = string.Empty;
+            var r = await this.CallAsync(ManageMethods.ModelsPull, new JsonObject { ["model"] = name, ["target"] = target }, cancellationToken);
+            jobId = PullStarted.JobId(r);
+            if (target == "ollama" && name == this.PullName.Trim())
+            {
+                this.PullName = string.Empty;
+            }
+
             this.Say($"Downloading {name}…");
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -613,12 +796,12 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
             return;
         }
 
-        if (this.jobPoll is { } previous)
+        var poll = new CancellationTokenSource();
+        if (Interlocked.Exchange(ref this.jobPoll, poll) is { } previous)
         {
             await previous.CancelAsync();
         }
 
-        var poll = this.jobPoll = new CancellationTokenSource();
         _ = Task.Run(async () =>
         {
             try
@@ -626,19 +809,23 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
                 for (int i = 0; i < 7200 && !poll.IsCancellationRequested; i++)
                 {
                     await Task.Delay(1000, poll.Token);
-                    await this.LoadJobsAsync(poll.Token);
-                    if (!this.Jobs.Any(j => j.IsRunning))
+                    var jobs = await this.LoadJobsAsync(poll.Token);
+                    var job = jobId is null ? jobs.FirstOrDefault(j => j.Model == name) : jobs.FirstOrDefault(j => j.Id == jobId);
+                    if (job is null || !job.IsRunning)
                     {
-                        await this.LoadModelsAsync(poll.Token);
-                        var done = this.Jobs.FirstOrDefault(j => j.Model == name);
-                        this.Say(done is { Failed: true } ? $"{name}: {done.Detail}" : $"{name} is ready.", error: done is { Failed: true });
+                        if (this.Section == "models")
+                        {
+                            await this.LoadModelsAsync(poll.Token);
+                        }
+
+                        this.Say(DownloadOutcome(name, job), error: job?.Status == "error");
                         return;
                     }
                 }
             }
             catch (OperationCanceledException)
             {
-                // The page closed or a new download started.
+                // A new download started (it polls every job) or the page closed.
             }
             catch (Exception e)
             {
@@ -647,10 +834,89 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         });
     }
 
+    /// <summary>What a finished download says: ready, stopped or why it failed.</summary>
+    internal static string DownloadOutcome(string name, ModelJobInfo? job) => job?.Status switch
+    {
+        "error" => $"{name}: {job.Error ?? job.Detail}",
+        "cancelled" => $"{name}: download stopped.",
+        _ => $"{name} is ready.",
+    };
+
+    private Task LoadGalleryAsync(CancellationToken cancellationToken) =>
+        this.GalleryModels.Count == 0 ? this.SearchGalleryAsync(1, cancellationToken) : this.LoadJobsAsync(cancellationToken);
+
+    /// <summary>Searches the chosen registry (page 1 replaces the results, later pages add to them).</summary>
+    private async Task SearchGalleryAsync(int page, CancellationToken cancellationToken)
+    {
+        string source = this.GallerySource;
+        this.GalleryStatus = "Searching…";
+        try
+        {
+            var n = await this.CallAsync(ManageMethods.ModelsGallery, new JsonObject { ["source"] = source, ["q"] = this.GalleryQuery.Trim(), ["page"] = page }, cancellationToken);
+            if (source != this.GallerySource)
+            {
+                return; // the source changed while this search ran; its own search shows the results
+            }
+
+            var result = GalleryPage.Parse(n);
+            var rows = result.Models.Select(m => this.GalleryRow(source, m)).ToList();
+            if (page == 1)
+            {
+                Replace(this.GalleryModels, rows);
+            }
+            else
+            {
+                lock (this.GalleryModels)
+                {
+                    this.GalleryModels.AddRange(rows);
+                }
+            }
+
+            this.galleryPage = page;
+            this.GalleryHasMore = result.HasMore;
+            this.GalleryStatus = result.Error ?? (this.GalleryModels.Count == 0 ? "No models match." : $"{this.GalleryModels.Count} model{(this.GalleryModels.Count == 1 ? string.Empty : "s")}{(this.GalleryHasMore ? ", more below" : string.Empty)}.");
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            this.GalleryStatus = e.Message;
+        }
+    }
+
+    private GalleryRowViewModel GalleryRow(string source, GalleryModel m)
+    {
+        GalleryRowViewModel? row = null;
+        row = new GalleryRowViewModel(m, new AsyncCommand(async (_, ct) =>
+        {
+            if (row!.TagsShown)
+            {
+                row.TagsShown = false;
+                return;
+            }
+
+            row.TagsShown = true;
+            row.TagsText = "Loading versions…";
+            try
+            {
+                var n = await this.CallAsync(ManageMethods.ModelsGalleryTags, new JsonObject { ["source"] = source, ["name"] = m.Name }, ct);
+                var list = GalleryTagList.Parse(n);
+                var tags = list.Tags;
+                Replace(row.Tags, tags.Select(t => new GalleryTagRowViewModel(t, t.Installs.Select(i =>
+                    new GalleryInstallViewModel($"Download for {i.RuntimeLabel}", $"Download {i.Ref} with {i.RuntimeLabel}", new AsyncCommand((_, ct2) => this.PullAsync(i.Ref, i.Target, ct2)))))));
+                row.TagsText = list.Error ?? (tags.Count == 0 ? (m.Cloud ? "Cloud only: nothing to download." : "No downloadable versions.") : string.Empty);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                row.TagsText = e.Message;
+            }
+        }));
+        return row;
+    }
+
     private async Task LoadSettingsAsync(CancellationToken cancellationToken) => this.ApplySettings(AgentSettings.Parse(await this.CallAsync(ManageMethods.SettingsGet, null, cancellationToken)));
 
     private void ApplySettings(AgentSettings s)
     {
+        this.current = s;
         this.syncing = true;
         try
         {
@@ -665,29 +931,37 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         }
 
         string? preset = ApprovalPresets.Match(s.Approvals);
-        this.ApprovalPresetList.Clear();
-        foreach (var p in ApprovalPresets.All)
+        Replace(this.ApprovalPresetList, ApprovalPresets.All.Select(p =>
         {
-            var levels = p.Levels;
-            this.ApprovalPresetList.Add(new ApprovalPresetViewModel(p.Title, p.Description, p.Id == preset, new AsyncCommand(async (_, ct) =>
+            string pid = p.Id;
+            string title = p.Title;
+            return new ApprovalPresetViewModel(p.Title, p.Description, p.Id == preset, new AsyncCommand(async (_, ct) =>
             {
-                foreach (var (k, v) in levels)
+                // Only what differs, and never a level the organization locks or refuses (as VS Code applies a preset).
+                bool ok = true;
+                foreach (var (k, v) in ApprovalPresets.Changes(pid, this.current ?? s))
                 {
-                    await this.SetSettingAsync($"approvals.{k}", v, reload: false);
+                    ok &= await this.SetSettingAsync($"approvals.{k}", v, reload: false);
                 }
 
                 await this.LoadSectionAsync("approvals", ct);
-                this.Say($"Approvals: {p.Title}.");
-            })));
-        }
+                if (ok)
+                {
+                    this.Say($"Approvals: {title}.");
+                }
+            }));
+        }));
 
-        this.ApprovalKinds.Clear();
-        foreach (var (kind, label, detail) in ApprovalKindList)
+        Replace(this.ApprovalKinds, ApprovalKindList.Select(a =>
         {
-            string k = kind;
-            this.ApprovalKinds.Add(new ApprovalKindViewModel(label, detail, s.Approvals[kind], kind == "terminal", v => this.SetSettingAsync($"approvals.{k}", v)));
-        }
+            string key = $"approvals.{a.Kind}";
+            return new ApprovalKindViewModel(a.Label, a.Detail, s.Approvals[a.Kind], a.Kind == "terminal", s.LockReason(key), v => s.Refuses(key, v), v => this.SetSettingAsync(key, v));
+        }));
 
+        this.TelemetryLocked = s.LockReason("telemetry.enabled") is not null;
+        this.ApprovalsLockNote = s.Locked.Count + s.DisabledOptions.Count == 0
+            ? string.Empty
+            : "Your organization's policy decides some of these: " + string.Join("; ", s.Locked.Select(kv => $"{kv.Key}: {kv.Value}").Concat(s.DisabledOptions.Select(kv => $"{kv.Key} cannot be {string.Join(" or ", kv.Value)}")));
         this.ApprovalsNote = "These levels are saved in your LocalPilot settings, shared with the CLI and VS Code. Inside Visual Studio every action still asks you (Allow / Block apply as Ask, Block stays refused), so nothing runs without the approval card.";
     }
 
@@ -700,7 +974,8 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         ("mcp", "MCP tools", "Tools of your MCP servers"),
     ];
 
-    private async Task SetSettingAsync(string key, object value, bool reload = true)
+    /// <summary>Saves one setting; on failure shows why and puts the saved values back on the page.</summary>
+    private async Task<bool> SetSettingAsync(string key, object value, bool reload = true)
     {
         try
         {
@@ -711,22 +986,59 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
             {
                 this.ApplySettings(s);
             }
+
+            return true;
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             this.Say(e.Message, error: true);
+            try
+            {
+                await this.LoadSettingsAsync(CancellationToken.None);
+            }
+            catch (Exception again) when (again is not OperationCanceledException)
+            {
+                // The first error is the one to show.
+            }
+
+            return false;
         }
     }
 
     private async Task SaveMaxIterationsAsync(CancellationToken cancellationToken)
     {
-        if (!int.TryParse(this.MaxIterations.Trim(), NumberStyles.Integer, CultureInfo.CurrentCulture, out int n) || n < 1 || n > 1000)
+        if (AgentSettings.ParseMaxIterations(this.MaxIterations) is not { } n)
         {
-            this.Say("Max steps is a whole number from 1 to 1000.", error: true);
+            this.Say($"Max steps is a whole number from {AgentSettings.MinIterations} to {AgentSettings.MaxIterationsLimit}.", error: true);
             return;
         }
 
         await this.SetSettingAsync("maxIterations", n);
+    }
+
+    private async Task LoadSkillsAsync(CancellationToken cancellationToken)
+    {
+        var overview = SkillsOverview.Parse(await this.CallAsync(ManageMethods.SkillsList, null, cancellationToken));
+        var skills = overview.Skills;
+        var agents = overview.Agents;
+        this.SkillsSummary = overview.Summary;
+        Replace(this.Skills, skills.Select(x =>
+        {
+            string name = x.Name;
+            string? path = x.Path;
+            return new SkillRowViewModel(
+                x,
+                new AsyncCommand((_, ct) => this.RunAsync(ManageMethods.SkillsSetEnabled, new JsonObject { ["name"] = name, ["enabled"] = x.Disabled }, ct, reload: "skills")),
+                path is null ? null : new AsyncCommand((_, ct) => this.OpenPathAsync(path, ct)),
+                x.Removable ? new AsyncCommand(async (_, ct) =>
+                {
+                    if (await this.service.ConfirmAsync($"Delete the skill {name}? Its folder is removed from disk.", ct))
+                    {
+                        await this.RunAsync(ManageMethods.SkillsRemove, new JsonObject { ["name"] = name }, ct, reload: "skills");
+                    }
+                }) : null);
+        }));
+        Replace(this.Subagents, agents.Select(a => new InfoRowViewModel(a.Name, $"{a.SourceLabel} · {a.Description}", null)));
     }
 
     private async Task LoadMcpAsync(CancellationToken cancellationToken)
@@ -737,13 +1049,25 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
             p["cwd"] = cwd;
         }
 
-        var list = Items(await this.CallAsync(ManageMethods.McpList, p, cancellationToken), "servers").Select(McpServerInfo.Parse).ToList();
-        this.McpServers.Clear();
+        var n = await this.CallAsync(ManageMethods.McpList, p, cancellationToken);
+        var list = Items(n, "servers").Select(McpServerInfo.Parse).ToList();
+        if (McpProblems.Parse(n) is { Count: > 0 } problems)
+        {
+            this.Say($"Invalid MCP configuration: {string.Join(" · ", problems)}", error: true);
+        }
+
+        bool canSignIn = this.service.SupportsAgentMethod(ManageMethods.McpAuth);
+        var rows = new List<McpRowViewModel>();
         foreach (var s in list)
         {
             string name = s.Name;
-            this.McpServers.Add(new McpRowViewModel(
+            rows.Add(new McpRowViewModel(
                 s,
+                canSignIn && s.Remote && s.Enabled ? new AsyncCommand(async (_, ct) =>
+                {
+                    this.Say($"Signing in to {name}: finish in your browser…");
+                    await this.RunAsync(ManageMethods.McpAuth, this.WithCwd(new JsonObject { ["name"] = name }), ct);
+                }) : null,
                 new AsyncCommand((_, ct) => this.RunAsync(ManageMethods.McpSetEnabled, this.WithCwd(new JsonObject { ["name"] = name, ["enabled"] = !s.Enabled }), ct)),
                 new AsyncCommand(async (_, ct) =>
                 {
@@ -753,6 +1077,8 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
                     }
                 })));
         }
+
+        Replace(this.McpServers, rows);
     }
 
     private JsonObject WithCwd(JsonObject p)
@@ -790,7 +1116,7 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         this.StoreText = locked
             ? $"The secret store is locked: {n?["error"]}"
             : $"{n?["count"]} secret(s) in {n?["file"]} · {n?["cipher"]}, unlocked by {n?["unlockedBy"]}. Values are never shown.";
-        this.Secrets.Clear();
+        var rows = new List<SecretRowViewModel>();
         foreach (var s in Items(n, "secrets").Select(SecretInfo.Parse))
         {
             string name = s.Name;
@@ -817,8 +1143,10 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
                         await this.RunAsync(ManageMethods.SecretsDelete, new JsonObject { ["name"] = name }, ct, reload: "secrets");
                     }
                 }));
-            this.Secrets.Add(row);
+            rows.Add(row);
         }
+
+        Replace(this.Secrets, rows);
     }
 
     private async Task AddSecretAsync(CancellationToken cancellationToken)
@@ -839,47 +1167,80 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
     private async Task LoadMemoryAsync(CancellationToken cancellationToken)
     {
         var n = await this.CallAsync(ManageMethods.MemoryList, null, cancellationToken);
-        this.InstructionFiles.Clear();
-        foreach (var f in Items(n, "instructionFiles").Select(InstructionFileInfo.Parse))
+        Replace(this.InstructionFiles, Items(n, "instructionFiles").Select(InstructionFileInfo.Parse).Select(f =>
         {
             string? path = f.Path;
-            this.InstructionFiles.Add(new InfoRowViewModel(f.Label, f.Scope, path is null ? null : new AsyncCommand((_, ct) => this.service.OpenFileAsync(path, ct))));
-        }
-
-        this.Notes.Clear();
-        foreach (var note in Items(n, "notes").Select(MemoryNoteInfo.Parse))
+            return new InfoRowViewModel(f.Label, f.Scope, path is null ? null : new AsyncCommand((_, ct) => this.OpenPathAsync(path, ct)));
+        }));
+        Replace(this.Notes, Items(n, "notes").Select(MemoryNoteInfo.Parse).Select(note =>
         {
             string name = note.Name;
             string scope = note.Scope;
             string? path = note.Path;
-            this.Notes.Add(new MemoryRowViewModel(
+            return new MemoryRowViewModel(
                 note,
-                path is null ? null : new AsyncCommand((_, ct) => this.service.OpenFileAsync(path, ct)),
+                path is null ? null : new AsyncCommand((_, ct) => this.OpenPathAsync(path, ct)),
                 new AsyncCommand(async (_, ct) =>
                 {
                     if (await this.service.ConfirmAsync($"Delete the memory note {name}?", ct))
                     {
                         await this.RunAsync(ManageMethods.MemoryDelete, new JsonObject { ["name"] = name, ["scope"] = scope }, ct, reload: "memory");
                     }
-                })));
+                }));
+        }));
+    }
+
+    /// <summary>Writes a note (a new one, or replaces the one with that name); then it opens in the editor for more edits.</summary>
+    private async Task SaveNoteAsync(CancellationToken cancellationToken)
+    {
+        string name = this.NoteName.Trim();
+        if (name.Length == 0 || this.NoteText.Trim().Length == 0)
+        {
+            this.Say("Enter a name and the note's text.", error: true);
+            return;
         }
+
+        if (!this.service.SupportsAgentMethod(ManageMethods.MemorySave))
+        {
+            this.Say("This LocalPilot version cannot write notes yet. Update the extension.", error: true);
+            return;
+        }
+
+        try
+        {
+            var r = await this.CallAsync(ManageMethods.MemorySave, new JsonObject { ["name"] = name, ["content"] = this.NoteText, ["scope"] = this.NoteGlobal ? "global" : "project" }, cancellationToken);
+            this.Say(ManageResult.Parse(r).Message);
+            this.NoteName = string.Empty;
+            this.NoteText = string.Empty;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            this.Say(e.Message, error: true);
+            return;
+        }
+
+        await this.LoadSectionAsync("memory", cancellationToken);
     }
 
     private async Task LoadAdvancedAsync(CancellationToken cancellationToken)
     {
         var env = AgentEnvironment.Parse(await this.CallAsync(ManageMethods.Info, null, cancellationToken));
-        this.Environment.Clear();
-        this.Environment.Add(new InfoRowViewModel("LocalPilot", env.Version, null));
-        this.Environment.Add(new InfoRowViewModel("Node.js", $"{env.Node} (set its path in Tools > Options > LocalPilot)", null));
-        this.Environment.Add(new InfoRowViewModel("Agent", env.Cli, null));
-        this.Environment.Add(new InfoRowViewModel("Settings file", env.ConfigFile, new AsyncCommand((_, ct) => this.service.OpenLocalPilotSettingsAsync(ct))));
-        this.Environment.Add(new InfoRowViewModel("MCP servers file", env.McpUserFile, new AsyncCommand((_, ct) => this.service.OpenFileAsync(env.McpUserFile, ct))));
-        this.Environment.Add(new InfoRowViewModel("Log file", env.LogFile, new AsyncCommand((_, ct) => this.service.OpenFileAsync(env.LogFile, ct))));
-        this.Environment.Add(new InfoRowViewModel("Secret store", env.SecretsFile, null));
+        var rows = new List<InfoRowViewModel>
+        {
+            new("LocalPilot", env.Version, null),
+            new("Node.js", $"{env.Node} (set its path in Tools > Options > LocalPilot)", null),
+            new("Agent", env.Cli, null),
+            new("Settings file", env.ConfigFile, new AsyncCommand((_, ct) => this.service.OpenLocalPilotSettingsAsync(ct))),
+            new("MCP servers file", env.McpUserFile, new AsyncCommand((_, ct) => this.OpenPathAsync(env.McpUserFile, ct))),
+            new("Log file", env.LogFile, new AsyncCommand((_, ct) => this.OpenPathAsync(env.LogFile, ct))),
+            new("Secret store", env.SecretsFile, null),
+        };
         if (env.Managed)
         {
-            this.Environment.Add(new InfoRowViewModel("Organization policy", "Some settings are set by your organization and cannot be changed here.", null));
+            rows.Add(new InfoRowViewModel("Organization policy", "Some settings are set by your organization and cannot be changed here.", null));
         }
+
+        Replace(this.Environment, rows);
     }
 }
 
@@ -1136,23 +1497,37 @@ internal sealed class ApprovalPresetViewModel
 [DataContract]
 internal sealed class ApprovalKindViewModel : NotifyPropertyChangedObject
 {
-    private readonly Func<string, Task> save;
+    private readonly Func<string, Task<bool>> save;
     private string level;
 
-    public ApprovalKindViewModel(string label, string detail, string level, bool terminal, Func<string, Task> save)
+    public ApprovalKindViewModel(string label, string detail, string level, bool terminal, string? lockReason, Func<string, bool> refused, Func<string, Task<bool>> save)
     {
         this.Label = label;
         this.Detail = detail;
         this.level = level;
         this.save = save;
-        this.Levels.Add(new PresetChoiceViewModel("ask", "Ask"));
+        this.CanChange = lockReason is null;
+        this.LockReason = lockReason;
+        foreach (var (key, text) in LevelChoices(terminal))
+        {
+            // A level the organization refuses is not offered (the current value stays listed, so it shows).
+            if (!refused(key) || key == level)
+            {
+                this.Levels.Add(new PresetChoiceViewModel(key, text));
+            }
+        }
+    }
+
+    internal static IEnumerable<(string Key, string Text)> LevelChoices(bool terminal)
+    {
+        yield return ("ask", "Ask");
         if (terminal)
         {
-            this.Levels.Add(new PresetChoiceViewModel("safe", "Allow safe commands"));
+            yield return ("safe", "Allow safe commands");
         }
 
-        this.Levels.Add(new PresetChoiceViewModel("always", "Allow"));
-        this.Levels.Add(new PresetChoiceViewModel("never", "Block"));
+        yield return ("always", "Allow");
+        yield return ("never", "Block");
     }
 
     [DataMember]
@@ -1160,6 +1535,14 @@ internal sealed class ApprovalKindViewModel : NotifyPropertyChangedObject
 
     [DataMember]
     public string Detail { get; }
+
+    /// <summary>Not locked by the organization's policy.</summary>
+    [DataMember]
+    public bool CanChange { get; }
+
+    /// <summary>Why the organization locks it (the picker's tooltip), or null.</summary>
+    [DataMember]
+    public string? LockReason { get; }
 
     [DataMember]
     public ObservableList<PresetChoiceViewModel> Levels { get; } = new();
@@ -1170,7 +1553,7 @@ internal sealed class ApprovalKindViewModel : NotifyPropertyChangedObject
         get => this.level;
         set
         {
-            if (this.SetProperty(ref this.level, value) && !string.IsNullOrEmpty(value))
+            if (this.CanChange && this.SetProperty(ref this.level, value) && !string.IsNullOrEmpty(value))
             {
                 _ = this.save(value);
             }
@@ -1181,8 +1564,10 @@ internal sealed class ApprovalKindViewModel : NotifyPropertyChangedObject
 [DataContract]
 internal sealed class McpRowViewModel
 {
-    public McpRowViewModel(McpServerInfo s, IAsyncCommand toggle, IAsyncCommand remove)
+    public McpRowViewModel(McpServerInfo s, IAsyncCommand? signIn, IAsyncCommand toggle, IAsyncCommand remove)
     {
+        this.SignInCommand = signIn;
+        this.CanSignIn = signIn is not null;
         this.Name = s.Name;
         this.Detail = $"{s.Transport} · {s.Target}";
         this.Source = s.Source switch { "user" => "Your servers file", "project" => "This project (.mcp.json)", "managed" => "Organization policy", "settings" => "VS Code setting", "plugin" => "Plugin", _ => s.Source };
@@ -1220,6 +1605,13 @@ internal sealed class McpRowViewModel
 
     [DataMember]
     public IAsyncCommand RemoveCommand { get; }
+
+    /// <summary>A remote server: sign in (OAuth in the browser).</summary>
+    [DataMember]
+    public bool CanSignIn { get; }
+
+    [DataMember]
+    public IAsyncCommand? SignInCommand { get; }
 }
 
 [DataContract]
@@ -1294,4 +1686,151 @@ internal sealed class MemoryRowViewModel
 
     [DataMember]
     public IAsyncCommand DeleteCommand { get; }
+}
+
+/// <summary>A gallery model; its versions load when the row is expanded.</summary>
+[DataContract]
+internal sealed class GalleryRowViewModel : NotifyPropertyChangedObject
+{
+    private bool tagsShown;
+    private string tagsText = string.Empty;
+
+    public GalleryRowViewModel(GalleryModel m, IAsyncCommand showTags)
+    {
+        this.Name = m.Name;
+        this.Description = m.Description;
+        this.Facts = m.Facts;
+        this.ShowTagsCommand = showTags;
+    }
+
+    [DataMember]
+    public string Name { get; }
+
+    [DataMember]
+    public string Description { get; }
+
+    [DataMember]
+    public string Facts { get; }
+
+    [DataMember]
+    public bool TagsShown
+    {
+        get => this.tagsShown;
+        set
+        {
+            if (this.SetProperty(ref this.tagsShown, value))
+            {
+                this.RaiseNotifyPropertyChangedEvent(nameof(this.ToggleLabel));
+            }
+        }
+    }
+
+    [DataMember]
+    public string ToggleLabel => this.tagsShown ? "Hide versions" : "Versions";
+
+    /// <summary>"Loading versions…", an error, or empty when the versions are listed.</summary>
+    [DataMember]
+    public string TagsText
+    {
+        get => this.tagsText;
+        set => this.SetProperty(ref this.tagsText, value);
+    }
+
+    [DataMember]
+    public ObservableList<GalleryTagRowViewModel> Tags { get; } = new();
+
+    [DataMember]
+    public IAsyncCommand ShowTagsCommand { get; }
+}
+
+[DataContract]
+internal sealed class GalleryTagRowViewModel
+{
+    public GalleryTagRowViewModel(GalleryTag t, IEnumerable<GalleryInstallViewModel> installs)
+    {
+        this.Tag = t.Tag;
+        this.Facts = t.Facts;
+        this.Installs.AddRange(installs);
+    }
+
+    [DataMember]
+    public string Tag { get; }
+
+    [DataMember]
+    public string Facts { get; }
+
+    [DataMember]
+    public ObservableList<GalleryInstallViewModel> Installs { get; } = new();
+}
+
+[DataContract]
+internal sealed class GalleryInstallViewModel
+{
+    public GalleryInstallViewModel(string label, string automationName, IAsyncCommand download)
+    {
+        this.Label = label;
+        this.AutomationName = automationName;
+        this.DownloadCommand = download;
+    }
+
+    [DataMember]
+    public string Label { get; }
+
+    [DataMember]
+    public string AutomationName { get; }
+
+    [DataMember]
+    public IAsyncCommand DownloadCommand { get; }
+}
+
+[DataContract]
+internal sealed class SkillRowViewModel
+{
+    public SkillRowViewModel(SkillInfo s, IAsyncCommand toggle, IAsyncCommand? open, IAsyncCommand? remove)
+    {
+        this.Name = s.Name;
+        this.Description = s.Description;
+        this.Detail = $"{s.SourceLabel}{(s.Disabled ? " · disabled" : string.Empty)}{(s.AlwaysEnabled ? " · always on (organization)" : string.Empty)}";
+        this.Icon = s.Disabled ? "KnownMonikers.StatusNotStarted" : "KnownMonikers.StatusOK";
+        this.ToggleLabel = s.Disabled ? "Enable" : "Disable";
+        this.CanToggle = s.Disabled || !s.AlwaysEnabled;
+        this.ToggleCommand = toggle;
+        this.OpenCommand = open;
+        this.CanOpen = open is not null;
+        this.RemoveCommand = remove;
+        this.CanRemove = remove is not null;
+    }
+
+    [DataMember]
+    public string Name { get; }
+
+    [DataMember]
+    public string Description { get; }
+
+    [DataMember]
+    public string Detail { get; }
+
+    [DataMember]
+    public string Icon { get; }
+
+    [DataMember]
+    public string ToggleLabel { get; }
+
+    [DataMember]
+    public bool CanToggle { get; }
+
+    [DataMember]
+    public IAsyncCommand ToggleCommand { get; }
+
+    [DataMember]
+    public bool CanOpen { get; }
+
+    [DataMember]
+    public IAsyncCommand? OpenCommand { get; }
+
+    [DataMember]
+    public bool CanRemove { get; }
+
+    [DataMember]
+    public IAsyncCommand? RemoveCommand { get; }
 }

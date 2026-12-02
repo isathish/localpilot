@@ -516,7 +516,9 @@ public class ManagementModelTests
     public void ApprovalPresetsMatchLikeVsCode()
     {
         var balanced = new Dictionary<string, string> { ["terminal"] = "ask", ["write"] = "always", ["delete"] = "ask", ["network"] = "always", ["mcp"] = "ask" };
-        Assert.Equal("balanced", ApprovalPresets.Match(balanced)); // MCP does not decide the preset
+        Assert.Null(ApprovalPresets.Match(balanced)); // all five levels decide, as in VS Code (media/settings.js)
+        balanced["mcp"] = "always";
+        Assert.Equal("balanced", ApprovalPresets.Match(balanced));
         balanced["terminal"] = "never";
         Assert.Null(ApprovalPresets.Match(balanced));
         Assert.Equal("safe", ApprovalPresets.Match(ApprovalPresets.All[0].Levels));

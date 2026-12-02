@@ -21,17 +21,27 @@ public static class ManageMethods
     public const string ModelsJobs = "_localpilot/models/jobs";
     public const string ModelsCancel = "_localpilot/models/cancel";
     public const string ModelsStartOllama = "_localpilot/models/startOllama";
+    public const string ModelsGallery = "_localpilot/models/gallery";
+    public const string ModelsGalleryTags = "_localpilot/models/galleryTags";
     public const string SettingsGet = "_localpilot/settings/get";
     public const string SettingsSet = "_localpilot/settings/set";
     public const string McpList = "_localpilot/mcp/list";
     public const string McpAdd = "_localpilot/mcp/add";
     public const string McpRemove = "_localpilot/mcp/remove";
     public const string McpSetEnabled = "_localpilot/mcp/setEnabled";
+    public const string McpAuth = "_localpilot/mcp/auth";
     public const string SecretsList = "_localpilot/secrets/list";
     public const string SecretsSet = "_localpilot/secrets/set";
     public const string SecretsDelete = "_localpilot/secrets/delete";
     public const string MemoryList = "_localpilot/memory/list";
     public const string MemoryDelete = "_localpilot/memory/delete";
+    public const string MemorySave = "_localpilot/memory/save";
+    public const string SkillsList = "_localpilot/skills/list";
+    public const string SkillsSetEnabled = "_localpilot/skills/setEnabled";
+    public const string SkillsRemove = "_localpilot/skills/remove";
+
+    /// <summary>The setting key for "use memory notes" (<c>memory.enabled</c>; 1.x clients sent <c>memoryEnabled</c>, which nothing read).</summary>
+    public const string MemoryEnabledKey = "memory.enabled";
 
     /// <summary>The methods the panel needs before it shows anything; an older CLI without them gets an "update" note.</summary>
     public static readonly string[] Required = [Info, ProvidersList, SettingsGet];
@@ -122,15 +132,46 @@ public sealed record ModelJobInfo(string Id, string Kind, string Model, string S
     public int Percent => this.Progress < 0 ? -1 : (int)Math.Round(Math.Clamp(this.Progress, 0, 1) * 100);
 }
 
-/// <summary>The settings the panel edits, as the CLI reads them.</summary>
-public sealed record AgentSettings(string DefaultModel, IReadOnlyDictionary<string, string> Approvals, bool DangerousAlwaysAsk, int MaxIterations, bool MemoryEnabled, bool TelemetryEnabled, string ConfigFile)
+/// <summary>The settings the panel edits, as the CLI reads them, with what the organization's policy locks.</summary>
+public sealed record AgentSettings(
+    string DefaultModel,
+    IReadOnlyDictionary<string, string> Approvals,
+    bool DangerousAlwaysAsk,
+    int MaxIterations,
+    bool MemoryEnabled,
+    bool TelemetryEnabled,
+    string ConfigFile,
+    IReadOnlyDictionary<string, string> Locked,
+    IReadOnlyDictionary<string, IReadOnlyList<string>> DisabledOptions)
 {
     public static readonly string[] Kinds = ["terminal", "write", "delete", "network", "mcp"];
+
+    /// <summary>The range the agent accepts for "max steps" (package.json: 5–500; other values are clamped when read).</summary>
+    public const int MinIterations = 5;
+    public const int MaxIterationsLimit = 500;
 
     public static AgentSettings Parse(JsonNode? n) => new(
         AgentEnvironment.S(n, "defaultModel"),
         Kinds.ToDictionary(k => k, k => Json.Str(n?["approvals"]?[k]) ?? "ask"),
-        Json.Bool(n?["dangerousAlwaysAsk"]) ?? true, Dashboard.I(n, "maxIterations"), Json.Bool(n?["memoryEnabled"]) ?? true, Json.Bool(n?["telemetryEnabled"]) ?? true, AgentEnvironment.S(n, "configFile"));
+        Json.Bool(n?["dangerousAlwaysAsk"]) ?? true,
+        Dashboard.I(n, "maxIterations") is > 0 and var m ? m : 40,
+        Json.Bool(n?["memoryEnabled"]) ?? true,
+        Json.Bool(n?["telemetryEnabled"]) ?? true,
+        AgentEnvironment.S(n, "configFile"),
+        n?["locked"] is JsonObject l ? l.Where(kv => Json.Str(kv.Value) is not null).ToDictionary(kv => kv.Key, kv => Json.Str(kv.Value)!) : new Dictionary<string, string>(),
+        n?["disabledOptions"] is JsonObject o
+            ? o.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)Json.Items(kv.Value).Select(Json.Str).Where(x => x is not null).Select(x => x!).ToList())
+            : new Dictionary<string, IReadOnlyList<string>>());
+
+    /// <summary>Why the organization locks a setting, or null.</summary>
+    public string? LockReason(string key) => this.Locked.TryGetValue(key, out var r) ? r : null;
+
+    /// <summary>Whether the organization refuses this value for the setting.</summary>
+    public bool Refuses(string key, string value) => this.DisabledOptions.TryGetValue(key, out var v) && v.Contains(value);
+
+    /// <summary>A "max steps" entry as the number to save, or null when it is not a whole number from 5 to 500.</summary>
+    public static int? ParseMaxIterations(string text) =>
+        int.TryParse(text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.CurrentCulture, out int n) && n is >= MinIterations and <= MaxIterationsLimit ? n : null;
 }
 
 /// <summary>The approval presets of VS Code's Settings page (media/settings.js APPROVAL_PRESETS).</summary>
@@ -143,9 +184,25 @@ public static class ApprovalPresets
         ("autonomous", "Autonomous", "Let the agent run commands and edit freely; only deletes need approval.", Levels("always", "always", "ask", "always", "always")),
     ];
 
-    /// <summary>The preset the levels match (terminal, write, delete and network decide, as in VS Code), or null.</summary>
+    /// <summary>The preset all five levels match (as VS Code marks the current one), or null.</summary>
     public static string? Match(IReadOnlyDictionary<string, string> levels) =>
-        All.FirstOrDefault(p => new[] { "terminal", "write", "delete", "network" }.All(k => levels.GetValueOrDefault(k) == p.Levels[k])).Id;
+        All.FirstOrDefault(p => p.Levels.All(kv => levels.GetValueOrDefault(kv.Key) == kv.Value)).Id;
+
+    /// <summary>The levels applying a preset changes: those that differ, without the ones the organization locks or refuses.</summary>
+    public static IReadOnlyList<(string Kind, string Level)> Changes(string presetId, AgentSettings current)
+    {
+        var p = All.FirstOrDefault(x => x.Id == presetId);
+        if (p.Levels is null)
+        {
+            return [];
+        }
+
+        return p.Levels
+            .Where(kv => current.Approvals.GetValueOrDefault(kv.Key) != kv.Value)
+            .Where(kv => current.LockReason($"approvals.{kv.Key}") is null && !current.Refuses($"approvals.{kv.Key}", kv.Value))
+            .Select(kv => (kv.Key, kv.Value))
+            .ToList();
+    }
 
     private static IReadOnlyDictionary<string, string> Levels(string terminal, string write, string delete, string network, string mcp) =>
         new Dictionary<string, string> { ["terminal"] = terminal, ["write"] = write, ["delete"] = delete, ["network"] = network, ["mcp"] = mcp };
@@ -157,6 +214,75 @@ public sealed record McpServerInfo(string Name, string Source, string? File, str
 
     /// <summary>Only the user and project files can be changed from here (policy, setting and plugin servers cannot).</summary>
     public bool Editable => this.Source is "user" or "project";
+
+    /// <summary>A remote (HTTP) server: the only kind that signs in.</summary>
+    public bool Remote => this.Target.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || this.Target.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>What <c>mcp/list</c> found wrong in the server files, as one line per file.</summary>
+public static class McpProblems
+{
+    public static IReadOnlyList<string> Parse(JsonNode? n) =>
+        Json.Items(n?["problems"]).Select(p => $"{Json.Str(p?["file"])}: {string.Join("; ", Json.Items(p?["problems"]).Select(Json.Str).Where(x => x is not null))}").ToList();
+}
+
+/// <summary>One model family in the gallery (Ollama library, Docker Hub ai/, Hugging Face GGUF).</summary>
+public sealed record GalleryModel(string Name, string Description, IReadOnlyList<string> Capabilities, IReadOnlyList<string> Sizes, string? Pulls, bool Cloud, string Url)
+{
+    public static GalleryModel Parse(JsonNode? n) => new(
+        AgentEnvironment.S(n, "name"), AgentEnvironment.S(n, "description"),
+        Json.Items(n?["capabilities"]).Select(Json.Str).Where(x => x is not null).Select(x => x!).ToList(),
+        Json.Items(n?["sizes"]).Select(Json.Str).Where(x => x is not null).Select(x => x!).ToList(),
+        Json.Str(n?["pulls"]), Json.Bool(n?["cloud"]) ?? false, AgentEnvironment.S(n, "url"));
+
+    /// <summary>"tools · vision · 1b, 4b · 4.8M pulls", what the row's second line says.</summary>
+    public string Facts => string.Join(" · ", new[]
+    {
+        this.Cloud ? "cloud only" : null,
+        this.Capabilities.Count > 0 ? string.Join(", ", this.Capabilities) : null,
+        this.Sizes.Count > 0 ? string.Join(", ", this.Sizes.Take(8)) : null,
+        this.Pulls is { } p ? $"{p} pulls" : null,
+    }.Where(x => x is not null));
+}
+
+/// <summary>A runtime that can download a gallery tag, and the name it downloads.</summary>
+public sealed record GalleryInstall(string Target, string Ref)
+{
+    public string RuntimeLabel => this.Target switch { "docker" => "Docker", "lmstudio" => "LM Studio", _ => "Ollama" };
+}
+
+public sealed record GalleryTag(string Tag, string Model, double? SizeGb, string? Context, bool IsLatest, IReadOnlyList<GalleryInstall> Installs)
+{
+    public static GalleryTag Parse(JsonNode? n) => new(
+        AgentEnvironment.S(n, "tag"), AgentEnvironment.S(n, "model"), Dashboard.D(n, "sizeGb"), Json.Str(n?["context"]), Json.Bool(n?["isLatest"]) ?? false,
+        Json.Items(n?["installs"]).Select(i => new GalleryInstall(AgentEnvironment.S(i, "target"), AgentEnvironment.S(i, "ref"))).Where(i => i.Ref.Length > 0).ToList());
+
+    public string Facts => string.Join(" · ", new[]
+    {
+        this.SizeGb is { } gb ? $"{gb:0.#} GB" : null,
+        this.Context is { } c ? $"{c} context" : null,
+        this.IsLatest ? "latest" : null,
+    }.Where(x => x is not null));
+}
+
+/// <summary>An installed skill (a SKILL.md playbook).</summary>
+public sealed record SkillInfo(string Name, string Description, string Source, bool Disabled, bool AlwaysEnabled, string? Path, bool Removable)
+{
+    public static SkillInfo Parse(JsonNode? n) => new(
+        AgentEnvironment.S(n, "name"), AgentEnvironment.S(n, "description"), AgentEnvironment.S(n, "source"),
+        Json.Bool(n?["disabled"]) ?? false, Json.Bool(n?["alwaysEnabled"]) ?? false, Json.Str(n?["path"]), Json.Bool(n?["removable"]) ?? false);
+
+    public string SourceLabel => SourceText(this.Source);
+
+    internal static string SourceText(string source) => source switch { "builtin" => "built-in", "managed" => "organization", "workspace" => "this project", "user" => "your skills", _ => source };
+}
+
+/// <summary>A subagent the agent can delegate to.</summary>
+public sealed record SubagentInfo(string Name, string Description, string Source)
+{
+    public static SubagentInfo Parse(JsonNode? n) => new(AgentEnvironment.S(n, "name"), AgentEnvironment.S(n, "description"), AgentEnvironment.S(n, "source"));
+
+    public string SourceLabel => SkillInfo.SourceText(this.Source);
 }
 
 /// <summary>A stored secret: its name and what uses it. The value never leaves the agent.</summary>
@@ -178,4 +304,32 @@ public sealed record MemoryNoteInfo(string Name, string Scope, string Summary, s
 public sealed record InstructionFileInfo(string Label, string Scope, string? Path)
 {
     public static InstructionFileInfo Parse(JsonNode? n) => new(AgentEnvironment.S(n, "label"), AgentEnvironment.S(n, "scope"), Json.Str(n?["path"]));
+}
+
+/// <summary>One page of <c>models/gallery</c> results, or why the registry did not answer.</summary>
+public sealed record GalleryPage(IReadOnlyList<GalleryModel> Models, bool HasMore, string? Error)
+{
+    public static GalleryPage Parse(JsonNode? n) => new(Json.Items(n?["models"]).Select(GalleryModel.Parse).ToList(), Json.Bool(n?["hasMore"]) ?? false, Json.Str(n?["error"]));
+}
+
+/// <summary>The versions of a gallery model that some runtime can download (<c>models/galleryTags</c>).</summary>
+public sealed record GalleryTagList(IReadOnlyList<GalleryTag> Tags, string? Error)
+{
+    public static GalleryTagList Parse(JsonNode? n) => new(Json.Items(n?["tags"]).Select(GalleryTag.Parse).Where(t => t.Installs.Count > 0).ToList(), Json.Str(n?["error"]));
+}
+
+/// <summary>Installed skills and subagents (<c>skills/list</c>).</summary>
+public sealed record SkillsOverview(bool Available, IReadOnlyList<SkillInfo> Skills, IReadOnlyList<SubagentInfo> Agents)
+{
+    public static SkillsOverview Parse(JsonNode? n) => new(Json.Bool(n?["available"]) ?? true, Json.Items(n?["skills"]).Select(SkillInfo.Parse).ToList(), Json.Items(n?["agents"]).Select(SubagentInfo.Parse).ToList());
+
+    public string Summary => !this.Available
+        ? "Skills are not available in this LocalPilot."
+        : $"{this.Skills.Count(x => !x.Disabled)} of {this.Skills.Count} skills enabled · {this.Agents.Count} subagent{(this.Agents.Count == 1 ? string.Empty : "s")}. Disabled skills stay on disk; the agent no longer sees them.";
+}
+
+/// <summary>The job a <c>models/pull</c> started (null when the CLI did not report one).</summary>
+public static class PullStarted
+{
+    public static string? JobId(JsonNode? n) => n?["job"] is JsonObject j ? Json.Str(j["id"]) : null;
 }
