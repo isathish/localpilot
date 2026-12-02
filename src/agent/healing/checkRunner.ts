@@ -224,6 +224,8 @@ interface Clock {
   /** Set when a check was killed because the budget or deadline ran out. Timers can fire a millisecond before the
    *  clock agrees, so re-reading the clock afterwards could wrongly find time left and start the next check. */
   spent?: boolean;
+  /** Which limit ran out when `spent` was set: decided when the timer was armed, for the same reason. */
+  spentBy?: 'budget' | 'deadline';
 }
 
 export class CheckRunner {
@@ -385,7 +387,19 @@ export class CheckRunner {
   }
 
   private deadlinePassed(c: Clock): boolean {
-    return c.deadlineAt !== undefined && this.now() >= c.deadlineAt;
+    return c.spentBy === 'deadline' || (c.deadlineAt !== undefined && this.now() >= c.deadlineAt);
+  }
+
+  /** The limit that runs out first from now: the recovery deadline or the check budget. */
+  private bindingLimit(c: Clock): 'budget' | 'deadline' {
+    const t = this.now();
+    return c.deadlineAt !== undefined && c.deadlineAt - t <= c.budgetMs - (t - c.start) ? 'deadline' : 'budget';
+  }
+
+  /** Marks the clock spent by whichever limit `by` names (a timer fired; the clock may not agree yet). */
+  private markSpent(c: Clock, by: 'budget' | 'deadline'): void {
+    c.spent = true;
+    c.spentBy ??= by;
   }
 
   private exhausted(c: Clock): boolean {
@@ -415,6 +429,7 @@ export class CheckRunner {
     }
     // worktrees get their own lane; a gate rerun against the main root passes root = mainRoot
     const waitLimit = waitMs < MAX_TIMER_MS ? AbortSignal.timeout(Math.max(1, waitMs)) : undefined;
+    const waitBoundBy = this.bindingLimit(clock);
     let release: () => void;
     try {
       release = await this.opts.semaphore.acquire(root, waitLimit ? AbortSignal.any([signal, waitLimit]) : signal);
@@ -423,6 +438,8 @@ export class CheckRunner {
         throw abortError();
       }
       if (waitLimit?.aborted) {
+        // The wait timer can fire a millisecond before the clock agrees: the limit it stood for is spent.
+        this.markSpent(clock, waitBoundBy);
         return this.budgetSkip(p, clock, fingerprint);
       }
       throw e;
@@ -439,7 +456,8 @@ export class CheckRunner {
       const specMs = p.spec.timeoutSeconds > 0 ? p.spec.timeoutSeconds * 1000 : MAX_TIMER_MS;
       const limitMs = Math.max(1, Math.min(specMs, remaining, MAX_TIMER_MS));
       const budgetBound = remaining <= specMs && remaining <= MAX_TIMER_MS;
-      handle = setTimeout(() => { if (budgetBound) { clock.spent = true; } kill.abort(); }, limitMs);
+      const boundBy = this.bindingLimit(clock);
+      handle = setTimeout(() => { if (budgetBound) { this.markSpent(clock, boundBy); } kill.abort(); }, limitMs);
       const timer = kill.signal;
       const combined = AbortSignal.any([signal, timer]);
       const spec: CheckSpec = { ...p.spec, timeoutSeconds: Math.max(1, Math.ceil(limitMs / 1000)) };
