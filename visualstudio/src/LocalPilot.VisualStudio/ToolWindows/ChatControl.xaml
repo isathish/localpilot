@@ -352,13 +352,13 @@
               <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Run" /><AccessText Text="Start _Ollama" Margin="4,0,0,0" /></StackPanel>
             </Button>
             <Button x:Name="SetupSettings" Visibility="Collapsed" Command="{Binding OpenSettingsCommand}" Margin="0,0,6,4">
-              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Settings" /><AccessText Text="Open _settings" Margin="4,0,0,0" /></StackPanel>
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Settings" /><AccessText Text="Open sett_ings" Margin="4,0,0,0" /></StackPanel>
             </Button>
             <Button x:Name="SetupRetry" Visibility="Collapsed" Command="{Binding RetryCommand}" Margin="0,0,6,4">
               <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Refresh" /><AccessText Text="_Retry" Margin="4,0,0,0" /></StackPanel>
             </Button>
             <Button x:Name="SetupRestart" Visibility="Collapsed" Command="{Binding RestartCommand}" Margin="0,0,6,4">
-              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Restart" /><AccessText Text="Re_start LocalPilot" Margin="4,0,0,0" /></StackPanel>
+              <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.Restart" /><AccessText Text="Restart _LocalPilot" Margin="4,0,0,0" /></StackPanel>
             </Button>
             <Button x:Name="SetupHelp" Command="{Binding OpenOptionsHelpCommand}" Margin="0,0,6,4">
               <StackPanel Orientation="Horizontal"><vs:Image Source="KnownMonikers.StatusHelp" /><AccessText Text="_Help" Margin="4,0,0,0" /></StackPanel>
