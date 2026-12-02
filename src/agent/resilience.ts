@@ -12,7 +12,9 @@ export class ModelStallError extends Error {
 
 const OVERFLOW = /context (length|window|size)|too (long|large|many tokens)|exceeds? .*(limit|maximum|context)|maximum context|prompt is too long|input length|num_ctx|token limit|reduce the length/i;
 const UNROUTABLE = /no (eligible|available|healthy|matching|valid) (route|provider|account|target|deployment|connection)s?|no providers? (are |is )?(configured|connected|available)|all (providers|accounts|targets|routes) (failed|exhausted|unavailable)|no deployments? available|invalid model name passed in model=/i;
-const QUOTA = /insufficient_quota|exceeded your current quota|quota exceeded|credit balance is too low|billing|payment required|out of credits|no credits|insufficient (credits|balance|funds)/i;
+const QUOTA = /insufficient_quota|exceeded your current quota|quota exceeded|credit balance is too low|billing|payment required|out of credits|no credits|insufficient (credits|balance|funds)|(?:does not|doesn't|do not|don't) have (?:any |enough )?credits|requires more credits|credit limit|reached your [\w\s-]{0,40}quota/i;
+/** A rejected key that some APIs answer with 400 rather than 401 (Gemini, xAI) or 403. */
+const BAD_KEY = /api key not valid|API_KEY_INVALID|invalid[ _-]api[ _-]?key|incorrect api key|invalid x-api-key|invalid authentication|unauthenticated|no auth credentials/i;
 /** The server ran out of memory loading or running the model (Ollama, llama.cpp, vLLM): retrying unchanged rarely helps. */
 const OVERLOAD = /out of memory|\bOOM\b|CUDA error|failed to allocate|requires more system memory|insufficient memory|llama runner process has terminated/i;
 const NETWORK = /No local models found|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|network|terminated|aborted|other side closed|UND_ERR/i;
@@ -22,18 +24,27 @@ export function classifyModelError(e: unknown): ModelFailure {
     return 'stall';
   }
   if (e instanceof HttpError) {
-    // Out of credits or quota is also sent as 429 (OpenAI) or 400/402 (Anthropic): waiting does not help.
-    if (QUOTA.test(e.body) && (e.status === 429 || e.status === 402 || e.status === 400 || e.status === 403)) {
+    // A 429 that says when to try again within a couple of minutes is a per-minute limit, even when worded as a quota
+    // (Gemini: "You exceeded your current quota … Please retry in 41s"; LiteLLM: "No deployments available … Try again in 60 seconds").
+    const shortWait = e.status === 429 && e.retryAfterMs !== undefined && e.retryAfterMs <= 120_000;
+    // OpenAI's "Request too large for gpt-4o … on tokens per min (TPM)": one request above the per-minute budget; only
+    // a smaller request can pass, so it is handled like an overflow (compaction), not retried as it is.
+    if (e.status === 429 && /request too large/i.test(e.body)) {
+      return 'overflow';
+    }
+    // Out of credits or quota is also sent as 429 (OpenAI) or 400/402 (Anthropic): waiting does not help. 402 is
+    // always billing (OpenRouter "requires more credits", Together "credit limit exceeded", DeepSeek "Insufficient Balance").
+    if (e.status === 402 || (QUOTA.test(e.body) && !shortWait && (e.status === 429 || e.status === 400 || e.status === 403))) {
       return 'quota';
     }
     // A gateway (OmniRoute, LiteLLM) that is up but has no upstream it may send this model to: not worth retrying.
-    if (UNROUTABLE.test(e.body)) {
+    if (UNROUTABLE.test(e.body) && !shortWait) {
       return 'unroutable';
     }
     if (e.status === 429) {
       return 'ratelimit';
     }
-    if (e.status === 401 || (e.status === 403 && /api[ _-]?key|auth|permission|forbidden|unauthori[sz]ed/i.test(e.body))) {
+    if (e.status === 401 || (e.status === 403 && /api[ _-]?key|auth|permission|forbidden|unauthori[sz]ed/i.test(e.body)) || ((e.status === 400 || e.status === 403) && BAD_KEY.test(e.body))) {
       return 'auth';
     }
     if (OVERFLOW.test(e.body)) {
@@ -62,11 +73,12 @@ export function classifyModelError(e: unknown): ModelFailure {
   if (UNROUTABLE.test(msg)) {
     return 'unroutable';
   }
-  if (OVERFLOW.test(msg)) {
-    return 'overflow';
-  }
+  // Before the overflow check: "rate limit exceeded" would otherwise read as a limit the prompt exceeds.
   if (/rate.?limit|too many requests/i.test(msg)) {
     return 'ratelimit';
+  }
+  if (OVERFLOW.test(msg)) {
+    return 'overflow';
   }
   if (OVERLOAD.test(msg)) {
     return 'overload';
@@ -144,14 +156,21 @@ export function describeModelError(kind: ModelFailure, raw: string, modelName: s
     case 'quota':
       return `The provider says the account behind ${modelName} is out of credits or quota. Add credits or raise the limit with the provider, or pick another model.${detail ? ` (${detail})` : ''}`;
     case 'overflow':
+      if (/tokens per min|\bTPM\b/i.test(raw)) {
+        return `One request for ${modelName} is larger than the account's tokens-per-minute limit, even after compacting. Start a new chat, raise the limit with the provider, or pick another model.${detail ? ` (${detail})` : ''}`;
+      }
       return `The conversation no longer fits ${modelName}'s context window even after compacting. Start a new chat, raise the context window in Settings → Models, or pick a model with a larger window.`;
     case 'stall':
       return `${modelName} stopped responding. ${detail}. The request was cancelled — try again; if it keeps happening, the model may be too large for this machine.`;
     default: {
       // Ollama and llama.cpp: the chosen model is not on this server (removed, or set as a default on another machine).
-      const missing = /model ['"]?([^'"\s]+)['"]? not found/i.exec(raw)?.[1];
+      // The body may be JSON, with the quotes escaped: {"error":"model \"llama3\" not found, try pulling it first"}.
+      const missing = /model \\?['"]?([^'"\\\s]+)\\?['"]? not found/i.exec(raw)?.[1];
       if (missing) {
         return `The model ${missing} is not installed on its server. Install it (Settings → Models → Model gallery), or pick another model.`;
+      }
+      if (/only supported in v1\/responses|responses api only/i.test(raw)) {
+        return `${modelName} is served only through OpenAI's Responses API, which LocalPilot does not use. Pick another model.${detail ? ` (${detail})` : ''}`;
       }
       return detail || raw;
     }

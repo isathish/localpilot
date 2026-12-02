@@ -84,6 +84,7 @@ import { sessionSmoke } from './smokeSession';
 import { syncSmoke } from './smokeSync';
 import { secretsSmoke } from './smokeSecrets';
 import { chatUxSmoke } from './smokeChatUx';
+import { providersSmoke } from './smokeProviders';
 import { orgPolicySmoke } from './smokeOrgPolicy';
 import { cliParity } from './smokeCliParity';
 import { editorIntegration } from './smokeEditorIntegration';
@@ -2711,6 +2712,7 @@ async function healingSmokes() {
   await workspaceRoots(check);
   await webTools(check);
   await pricing(check);
+  await providersSmoke(check);
   vscodeLm(check);
   await cliSlash(check);
   await automation(check);

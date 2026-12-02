@@ -6,8 +6,23 @@ export class HttpError extends Error {
 
   constructor(public status: number, public body: string, url: string, headers?: Headers) {
     super(`HTTP ${status} from ${url}: ${body.slice(0, 500)}`);
-    this.retryAfterMs = headers ? retryAfter(headers) : undefined;
+    this.retryAfterMs = (headers ? retryAfter(headers) : undefined) ?? retryHintInBody(body);
   }
+}
+
+/**
+ * A wait the error body asks for when no header says it: Gemini's `"retryDelay": "41s"` / "Please retry in 41.7s",
+ * Azure's "Please retry after 6 seconds", OpenAI's and LiteLLM's "try again in 1.5s" / "in 20ms" / "in 60 seconds".
+ */
+export function retryHintInBody(body: string): number | undefined {
+  const m = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(body) ?? /(?:retry|try again)(?: after| in)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)?\b/i.exec(body);
+  if (!m) {
+    return undefined;
+  }
+  const n = Number(m[1]);
+  const unit = (m[2] ?? 's').toLowerCase();
+  const ms = unit.startsWith('ms') || unit.startsWith('milli') ? n : unit.startsWith('m') ? n * 60_000 : n * 1000;
+  return Number.isFinite(ms) && ms > 0 ? Math.round(ms) : undefined;
 }
 
 /** `retry-after-ms`, or `retry-after` as seconds or an HTTP date. */
@@ -68,10 +83,13 @@ export async function* streamLines(url: string, body: unknown, headers: Record<s
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let finished = false;
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) {
+        finished = true;
+        buffer += decoder.decode();
         break;
       }
       buffer += decoder.decode(value, { stream: true });
@@ -85,27 +103,91 @@ export async function* streamLines(url: string, body: unknown, headers: Record<s
       }
     }
     if (buffer.trim().length) {
-      yield buffer;
+      yield buffer.replace(/\r$/, '');
     }
   } finally {
+    // A consumer that stops early (Stop, a stall, `[DONE]` before the server closed): cancel the body so the server
+    // sees the connection go and frees its slot instead of generating the rest of the answer for nobody.
+    if (!finished) {
+      await reader.cancel().catch(() => undefined);
+    }
     reader.releaseLock();
   }
 }
 
-/** Yields parsed JSON payloads from a Server-Sent-Events stream (`data: {...}` lines). */
+/**
+ * Yields parsed JSON payloads from a Server-Sent-Events stream (`data: {...}` lines, with or without the space).
+ * - A payload sent after `event: error` that is not already shaped as an error is yielded as `{ error: payload }`.
+ * - A payload split over several `data:` lines is joined back.
+ * - A server that ignored `stream: true` and answered with one JSON document (a completion, or an error with status
+ *   200) has that document yielded, instead of an empty answer.
+ */
 export async function* streamSse<T>(url: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal, onHeaders?: (h: Headers) => void): AsyncGenerator<T> {
+  let event = '';
+  let partial: string[] = [];
+  let sawData = false;
+  /** Lines of a body that is not SSE at all, kept (bounded) until the stream ends. */
+  let plain: string[] | undefined = [];
+  let plainSize = 0;
+  const parse = (data: string): unknown => {
+    const v = JSON.parse(data) as unknown;
+    if (event === 'error' && v && typeof v === 'object' && !('error' in v) && (v as { type?: unknown }).type !== 'error') {
+      return { error: v };
+    }
+    return v;
+  };
   for await (const line of streamLines(url, body, headers, signal, onHeaders)) {
-    if (!line.startsWith('data:')) {
+    if (line.startsWith('event:')) {
+      event = line.slice(6).trim();
       continue;
     }
+    if (!line.startsWith('data:')) {
+      if (!sawData && plain && !line.startsWith(':') && !/^(id|retry):/.test(line)) {
+        plainSize += line.length;
+        if (plainSize > 4_000_000) {
+          plain = undefined;
+        } else {
+          plain.push(line);
+        }
+      }
+      continue;
+    }
+    sawData = true;
     const data = line.slice(5).trim();
     if (data === '[DONE]') {
       return;
     }
+    let value: unknown;
     try {
-      yield JSON.parse(data) as T;
+      value = parse(data);
+      partial = [];
     } catch {
-      // ignore keep-alives / partial lines
+      // Keep-alives, or one payload over several `data:` lines.
+      partial.push(data);
+      try {
+        value = parse(partial.join('\n'));
+        partial = [];
+      } catch {
+        if (partial.length > 200) {
+          partial = [];
+        }
+        continue;
+      }
+    }
+    event = '';
+    yield value as T;
+  }
+  if (!sawData && plain?.length) {
+    try {
+      const doc = JSON.parse(plain.join('\n')) as unknown;
+      // Gemini sends its errors as a one-element array.
+      for (const d of Array.isArray(doc) ? doc : [doc]) {
+        if (d && typeof d === 'object') {
+          yield d as T;
+        }
+      }
+    } catch {
+      // not JSON either: nothing the caller could use
     }
   }
 }
