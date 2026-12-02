@@ -55,31 +55,34 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
     private AgentStatus agentStatus = AgentStatus.Stopped;
     private (string Text, IReadOnlyList<JsonNode> Context, string Display)? lastRequest;
     private bool syncing;
+    private string? slashDismissedFor;
+    private int threadsVersion;
+    private AgentHost? host;
 
     public ChatViewModel(LocalPilotService service, SynchronizationContext ui)
     {
         this.service = service;
         this.Ui = ui;
-        this.SendCommand = new AsyncCommand((p, ct) => this.SendAsync(p as string, ct));
-        this.StopCommand = new AsyncCommand((_, _) => service.StopAsync());
-        this.NewChatCommand = new AsyncCommand((_, ct) => service.NewChatAsync(ct));
-        this.RestartCommand = new AsyncCommand((_, ct) => service.RestartAsync(ct));
-        this.RetryCommand = new AsyncCommand((_, ct) => this.RetryAsync(ct));
-        this.OpenSettingsCommand = new AsyncCommand((_, ct) => service.OpenSettingsPanelAsync(this.SetupKind is "noModelServer" or "noModels" ? "providers" : null, ct));
-        this.OpenOptionsHelpCommand = new AsyncCommand((_, _) => LocalPilotService.OpenUrlAsync(LocalPilotService.DocsUrl));
-        this.GetNodeCommand = new AsyncCommand((_, _) => LocalPilotService.OpenUrlAsync(NodeLocator.DownloadUrl));
-        this.StartOllamaCommand = new AsyncCommand((_, ct) => service.StartOllamaAsync(ct));
+        this.SendCommand = this.Guarded("Send", (p, ct) => this.SendAsync(p as string, ct));
+        this.StopCommand = this.Guarded("Stop", (_, _) => service.StopAsync());
+        this.NewChatCommand = this.Guarded("New chat", (_, ct) => service.NewChatAsync(ct));
+        this.RestartCommand = this.Guarded("Restart", (_, ct) => service.RestartAsync(ct));
+        this.RetryCommand = this.Guarded("Retry", (_, ct) => this.RetryAsync(ct));
+        this.OpenSettingsCommand = this.Guarded("Open settings", (_, ct) => service.OpenSettingsPanelAsync(this.SetupKind is "noModelServer" or "noModels" ? "providers" : null, ct));
+        this.OpenOptionsHelpCommand = this.Guarded("Help", (_, _) => LocalPilotService.OpenUrlAsync(LocalPilotService.DocsUrl));
+        this.GetNodeCommand = this.Guarded("Download Node.js", (_, _) => LocalPilotService.OpenUrlAsync(NodeLocator.DownloadUrl));
+        this.StartOllamaCommand = this.Guarded("Start Ollama", (_, ct) => service.StartOllamaAsync(ct));
         this.DismissSetupCommand = new AsyncCommand((_, _) => this.OnUiAsync(() =>
         {
             this.setupDismissed = true;
             this.SetupKind = "none";
         }));
-        this.SwitchFolderCommand = new AsyncCommand((_, ct) => service.SwitchToSolutionFolderAsync(ct));
+        this.SwitchFolderCommand = this.Guarded("Start a new chat in the solution's folder", (_, ct) => service.SwitchToSolutionFolderAsync(ct));
         this.DismissFolderSwitchCommand = new AsyncCommand((_, _) => this.OnUiAsync(() => this.FolderSwitchPath = string.Empty));
-        this.OpenFolderCommand = new AsyncCommand((_, ct) => service.OpenWorkingFolderAsync(ct));
-        this.AttachFileCommand = new AsyncCommand((_, ct) => service.PickFilesAsync(ct));
-        this.KeepAllCommand = new AsyncCommand((_, ct) => service.KeepAllAsync(ct));
-        this.UndoAllCommand = new AsyncCommand((_, ct) => service.UndoAllAsync(ct));
+        this.OpenFolderCommand = this.Guarded("Open the folder", (_, ct) => service.OpenWorkingFolderAsync(ct));
+        this.AttachFileCommand = this.Guarded("Add files", (_, ct) => service.PickFilesAsync(ct));
+        this.KeepAllCommand = this.Guarded("Keep all", (_, ct) => service.KeepAllAsync(ct));
+        this.UndoAllCommand = this.Guarded("Undo all", (_, ct) => service.UndoAllAsync(ct));
         this.ToggleThreadsCommand = new AsyncCommand((_, _) => this.OnUiAsync(() =>
         {
             this.ShowThreads = !this.ShowThreads;
@@ -99,7 +102,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         this.ScrollMaxCommand = new AsyncCommand((p, _) => this.OnUiAsync(() => this.Scrolled(offset: null, max: p as double? ?? AsDouble(p))));
         foreach (var (title, detail, icon, text) in SuggestionPrompts)
         {
-            this.Suggestions.Add(new SuggestionViewModel(title, detail, icon, new AsyncCommand((_, ct) => this.SendTextAsync(text, ct))));
+            this.Suggestions.Add(new SuggestionViewModel(title, detail, icon, this.Guarded("Send", (_, ct) => this.SendTextAsync(text, ct))));
         }
 
         this.UpdateComposer();
@@ -161,9 +164,15 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         get => this.modeId;
         set
         {
-            if (this.SetProperty(ref this.modeId, value) && !this.syncing && !string.IsNullOrEmpty(value))
+            // A picker whose list is replaced pushes null back: that is no choice, keep the session's mode.
+            if (!this.syncing && string.IsNullOrEmpty(value))
             {
-                _ = this.service.SetModeAsync(value);
+                return;
+            }
+
+            if (this.SetProperty(ref this.modeId, value ?? string.Empty) && !this.syncing)
+            {
+                _ = this.service.SetModeAsync(value!);
             }
         }
     }
@@ -175,9 +184,14 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         get => this.modelId;
         set
         {
-            if (this.SetProperty(ref this.modelId, value) && !this.syncing && !string.IsNullOrEmpty(value))
+            if (!this.syncing && string.IsNullOrEmpty(value))
             {
-                _ = this.service.SetModelAsync(value);
+                return;
+            }
+
+            if (this.SetProperty(ref this.modelId, value ?? string.Empty) && !this.syncing)
+            {
+                _ = this.service.SetModelAsync(value!);
             }
         }
     }
@@ -449,6 +463,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
     /// <summary>Subscribes to the agent; called once.</summary>
     public void Attach(AgentHost host)
     {
+        this.host = host;
         var chat = host.Chat;
         chat.Cleared += () => this.Post(() =>
         {
@@ -494,9 +509,22 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         }
 
         AttachmentViewModel? vm = null;
-        vm = new AttachmentViewModel(label, path, text, new AsyncCommand((_, _) => this.OnUiAsync(() => this.Attachments.Remove(vm!))));
+        vm = new AttachmentViewModel(label, path, text, new AsyncCommand((_, _) => this.OnUiAsync(() =>
+        {
+            this.Attachments.Remove(vm!);
+            this.UpdateComposer();
+        })));
         this.Attachments.Add(vm);
         this.UpdateComposer();
+    });
+
+    /// <summary>Shows the session's mode and model again (a picker change the agent did not take).</summary>
+    public void Resync() => this.Post(() =>
+    {
+        if (this.host is { } h)
+        {
+            this.SyncState(h.Chat, h);
+        }
     });
 
     /// <summary>The working folder changed (or the agent started in one).</summary>
@@ -534,10 +562,28 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
     /// </summary>
     public void RefreshThreads() => _ = Task.Run(async () =>
     {
-        var (list, managed) = await this.service.ListThreadsAsync(CancellationToken.None);
+        // Refreshes overlap (every send, folder change and list change asks): only the newest one shows.
+        int version = Interlocked.Increment(ref this.threadsVersion);
+        IReadOnlyList<ChatThread> list;
+        bool managed;
+        try
+        {
+            (list, managed) = await this.service.ListThreadsAsync(CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            this.service.Trace($"Listing chats failed: {e.Message}");
+            return;
+        }
+
         string? current = this.service.CurrentSessionId;
         this.Post(() =>
         {
+            if (version != Volatile.Read(ref this.threadsVersion))
+            {
+                return;
+            }
+
             this.CanManageChats = managed;
             this.Threads.Clear();
             foreach (var t in list)
@@ -550,13 +596,13 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
                     When(t.Updated),
                     id == current,
                     managed,
-                    new AsyncCommand(async (_, ct) =>
+                    this.Guarded("Open the chat", async (_, ct) =>
                     {
                         await this.OnUiAsync(() => this.ShowThreads = false);
                         await this.service.OpenThreadAsync(id, ct);
                     }),
-                    new AsyncCommand((_, ct) => this.service.RenameThreadAsync(id, title, ct)),
-                    new AsyncCommand((_, ct) => this.service.DeleteThreadAsync(id, title, ct))));
+                    this.Guarded("Rename the chat", (_, ct) => this.service.RenameThreadAsync(id, title, ct)),
+                    this.Guarded("Delete the chat", (_, ct) => this.service.DeleteThreadAsync(id, title, ct))));
             }
         });
     });
@@ -633,7 +679,8 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         }
 
         string? current = this.currentFilePath;
-        if (fromComposer && !isCommand && this.IncludeCurrentFile && current is not null && File.Exists(current)
+        // The current file goes with suggestions too ("Write unit tests for the file you are working on" needs it).
+        if (!isCommand && this.IncludeCurrentFile && current is not null && File.Exists(current)
             && !attachments.Any(a => string.Equals(a.Path, current, StringComparison.OrdinalIgnoreCase)))
         {
             blocks.Add(ContentBlocks.Link(current));
@@ -648,6 +695,8 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
 
     private async Task RetryAsync(CancellationToken cancellationToken)
     {
+        // Taken before a restart: the restart's new chat clears the rows and, with them, the last request.
+        var request = this.lastRequest;
         await this.OnUiAsync(() =>
         {
             this.setupDismissed = false;
@@ -658,11 +707,32 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             await this.service.RestartAsync(cancellationToken);
         }
 
-        if (this.lastRequest is { } r && this.service.IsReady)
+        if (request is { } r && this.service.IsReady)
         {
+            this.lastRequest = r;
             await this.service.SendAsync(r.Text, r.Context, r.Display, cancellationToken);
         }
     }
+
+    /// <summary>
+    /// An async command whose failure shows as an error row in the chat. Remote UI drops an exception thrown by a
+    /// command, so without this a failed action (a new chat the agent refused…) would look like a dead button.
+    /// </summary>
+    private AsyncCommand Guarded(string action, Func<object?, CancellationToken, Task> run) => new(async (p, ct) =>
+    {
+        try
+        {
+            await run(p, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled (Stop, or the window closed).
+        }
+        catch (Exception e)
+        {
+            this.service.ReportFailure(action, e);
+        }
+    });
 
     // A NonConcurrentSynchronizationContext (ordering for Remote UI updates), not Visual Studio's UI thread.
 #pragma warning disable VSTHRD001
@@ -796,10 +866,10 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             vm = new ChangedFileViewModel(
                 path,
                 folder == "." ? string.Empty : folder,
-                new AsyncCommand((_, _) => this.service.OpenDiffAsync(path)),
-                new AsyncCommand((_, ct) => this.service.OpenFileAsync(path, ct)),
-                new AsyncCommand((_, _) => this.service.KeepAsync(path)),
-                new AsyncCommand((_, ct) => this.service.UndoAsync(path, ct)));
+                this.Guarded("Show the diff", (_, _) => this.service.OpenDiffAsync(path)),
+                this.Guarded("Open the file", (_, ct) => this.service.OpenFileAsync(path, ct)),
+                this.Guarded("Keep", (_, _) => this.service.KeepAsync(path)),
+                this.Guarded("Undo", (_, ct) => this.service.UndoAsync(path, ct)));
             this.files[path] = vm;
             this.ChangedFiles.Add(vm);
         }
@@ -825,7 +895,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
             foreach (var c in ApprovalChoices.For(p.Request.Options))
             {
                 string optionId = c.OptionId;
-                vm.Options.Add(new ApprovalOptionViewModel(c.Label, c.Tooltip, c.IsAllow, new AsyncCommand((_, _) =>
+                vm.Options.Add(new ApprovalOptionViewModel(c.Label, c.Tooltip, c.IsAllow, this.Guarded("Answer the approval", (_, _) =>
                 {
                     this.service.Respond(id, optionId);
                     return Task.CompletedTask;
@@ -836,7 +906,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
         if (item is ToolCallItem)
         {
             int id = item.Id;
-            vm.OpenCommand = new AsyncCommand((_, ct) => this.service.OpenToolLocationAsync(id, ct));
+            vm.OpenCommand = this.Guarded("Open the file", (_, ct) => this.service.OpenToolLocationAsync(id, ct));
         }
 
         this.rows[item.Id] = vm;
@@ -893,6 +963,7 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
                 };
                 vm.IsError = c.Status == "failed";
                 vm.Detail = c.Output ?? string.Empty;
+                vm.HasLocation = c.Locations.Count > 0;
                 break;
             case PermissionItem p:
                 vm.Title = p.Request.Title;
@@ -906,7 +977,11 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
                 vm.Icon = n.IsError ? "KnownMonikers.StatusError" : "KnownMonikers.StatusInformation";
                 if (n.IsError)
                 {
-                    vm.RetryCommand ??= this.RetryCommand;
+                    if (n.CanRetry)
+                    {
+                        vm.RetryCommand ??= this.RetryCommand;
+                    }
+
                     if (SetupProblems.IsModelServerDown(n.Text))
                     {
                         this.setupDismissed = false;
@@ -920,24 +995,30 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
 
     private void InitBlock(BlockViewModel block)
     {
-        block.CopyCommand = new AsyncCommand((_, _) => this.service.CopyAsync(block.Text));
-        block.InsertCommand = new AsyncCommand((_, ct) => this.service.InsertAtCursorAsync(block.Text, ct));
-        block.ApplyCommand = new AsyncCommand((_, ct) => this.service.ApplyCodeAsync(block.Text, block.FilePath.Length > 0 ? block.FilePath : null, block.Language, ct));
+        block.CopyCommand = this.Guarded("Copy", (_, _) => this.service.CopyAsync(block.Text));
+        block.InsertCommand = this.Guarded("Insert at cursor", (_, ct) => this.service.InsertAtCursorAsync(block.Text, ct));
+        block.ApplyCommand = this.Guarded("Apply", (_, ct) => this.service.ApplyCodeAsync(block.Text, block.FilePath.Length > 0 ? block.FilePath : null, block.Language, ct));
     }
 
     /// <summary>Refilters the command list from the prompt (only a lone <c>/word</c> being typed opens it).</summary>
     private void UpdateSlash()
     {
+        if (this.slashDismissedFor is not null && this.slashDismissedFor != this.Prompt)
+        {
+            // Typing again after Esc brings the list back.
+            this.slashDismissedFor = null;
+        }
+
         var matches = this.PendingCommand.Length > 0
             ? Array.Empty<SlashCommand>()
-            : SlashCommands.Filter(this.service.SlashCommands, this.Prompt);
+            : SlashCommands.Visible(this.service.SlashCommands, this.Prompt, this.slashDismissedFor);
         if (!matches.Select(m => m.Name).SequenceEqual(this.SlashMatches.Select(m => m.Name)))
         {
             this.SlashMatches.Clear();
             foreach (var m in matches)
             {
                 SlashCommandViewModel? vm = null;
-                vm = new SlashCommandViewModel(m, new AsyncCommand((_, _) => this.OnUiAsync(() => this.PickSlash(vm))));
+                vm = new SlashCommandViewModel(m, this.Guarded("Pick the command", (_, _) => this.OnUiAsync(() => this.PickSlash(vm))));
                 this.SlashMatches.Add(vm);
             }
 
@@ -982,9 +1063,8 @@ internal sealed class ChatViewModel : NotifyPropertyChangedObject
     {
         if (this.ShowSlashMenu)
         {
-            this.SlashMatches.Clear();
-            this.slashIndex = -1;
-            this.ShowSlashMenu = false;
+            // Closed until the text changes (UpdateSlash would otherwise list the same matches again at once).
+            this.slashDismissedFor = this.Prompt;
         }
         else
         {

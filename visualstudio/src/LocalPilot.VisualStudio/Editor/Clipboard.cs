@@ -33,7 +33,26 @@ internal static class Clipboard
 
     private static bool TrySetText(string text)
     {
-        if (!OpenClipboard(IntPtr.Zero))
+        // The clipboard needs an owner window: with OpenClipboard(NULL), EmptyClipboard leaves no owner and
+        // SetClipboardData fails (documented for OpenClipboard). A message-only window, created and destroyed on this
+        // thread, owns it; the text stays on the clipboard after the window is gone (it is not delay-rendered).
+        IntPtr owner = CreateWindowEx(0, "STATIC", string.Empty, 0, 0, 0, 0, 0, HwndMessage, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            return TrySetText(text, owner);
+        }
+        finally
+        {
+            if (owner != IntPtr.Zero)
+            {
+                DestroyWindow(owner);
+            }
+        }
+    }
+
+    private static bool TrySetText(string text, IntPtr owner)
+    {
+        if (!OpenClipboard(owner))
         {
             return false;
         }
@@ -79,6 +98,15 @@ internal static class Clipboard
             CloseClipboard();
         }
     }
+
+    private static readonly IntPtr HwndMessage = new(-3);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "CreateWindowExW")]
+    private static extern IntPtr CreateWindowEx(int exStyle, string className, string windowName, int style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyWindow(IntPtr window);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -39,6 +39,9 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     private bool modeApplied;
     private WorkspaceChoice? folder;
     private string? offeredFolder;
+    private readonly SemaphoreSlim folderGate = new(1, 1);
+    private readonly SemaphoreSlim logGate = new(1, 1);
+    private readonly DateTime loadedAt = DateTime.UtcNow;
     private SettingsViewModel? settingsViewModel;
     private int watching;
 
@@ -55,6 +58,16 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             if (this.host.Status == AgentStatus.Ready)
             {
                 this.modeApplied = false;
+            }
+        };
+        // An approval card waits for the user: bring the chat forward (without taking focus) so a hidden or
+        // collapsed window does not leave the agent waiting unseen.
+        this.host.Chat.ItemAdded += item =>
+        {
+            if (item is PermissionItem)
+            {
+                // Raised under the chat's lock: queue the work, do not start it here.
+                _ = Task.Run(this.RevealForApprovalAsync);
             }
         };
         string threads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalPilot", "visualstudio-chats.json");
@@ -98,11 +111,30 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     /// </summary>
     public bool ShowRequested { get; private set; }
 
+    /// <summary>
+    /// Whether a first show is the one Visual Studio does at startup (the visibility constraint or the saved layout),
+    /// which "Show the chat when Visual Studio starts" may undo. A first show long after the extension loaded is the
+    /// user clicking the LocalPilot tab, which must never be hidden again.
+    /// </summary>
+    public bool IsStartupShow => DateTime.UtcNow - this.loadedAt < TimeSpan.FromSeconds(60);
+
     /// <summary>Shows (and focuses) the chat because the user asked for it.</summary>
     public Task ShowChatAsync(bool activate, CancellationToken cancellationToken)
     {
         this.ShowRequested = true;
         return this.extensibility.Shell().ShowToolWindowAsync<ChatToolWindow>(activate, cancellationToken);
+    }
+
+    private async Task RevealForApprovalAsync()
+    {
+        try
+        {
+            await this.ShowChatAsync(activate: false, this.disposed.Token);
+        }
+        catch (Exception e)
+        {
+            await this.LogAsync($"Could not show the chat for an approval: {e.Message}");
+        }
     }
 
     /// <summary>Whether the chat may stay open at startup ("Show the chat when Visual Studio starts").</summary>
@@ -163,7 +195,11 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             return;
         }
 
-        await this.host.StartAsync(cancellationToken);
+        if (!this.IsReady)
+        {
+            await this.WithProgressAsync("Starting LocalPilot", ct => this.host.StartAsync(ct), cancellationToken);
+        }
+
         await this.CheckFolderAsync(cancellationToken);
         await this.ApplyDefaultModeAsync(cancellationToken);
         if (this.host.Chat.SessionId is { } sid && this.host.WorkingDirectory is { } cwd)
@@ -187,6 +223,20 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
     /// <summary>New chat: a new session (and a new agent if the working folder changed).</summary>
     public async Task NewChatAsync(CancellationToken cancellationToken)
+    {
+        // One folder decision at a time: the solution watch, a send and this button must not each restart the agent.
+        await this.folderGate.WaitAsync(cancellationToken);
+        try
+        {
+            await this.NewChatLockedAsync(cancellationToken);
+        }
+        finally
+        {
+            this.folderGate.Release();
+        }
+    }
+
+    private async Task NewChatLockedAsync(CancellationToken cancellationToken)
     {
         var next = await this.ChooseFolderAsync(cancellationToken);
         if (this.host.Status != AgentStatus.Ready || !WorkspaceFolder.SameFolder(next.Path, this.host.WorkingDirectory))
@@ -430,6 +480,12 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         {
             this.host.Chat.AddNotice($"Could not switch to {modeId}: {e.Message}", isError: true);
         }
+        finally
+        {
+            // The picker shows what the session has: the new mode, or the old one when the switch failed or no
+            // session was running to take it.
+            this.ViewModel.Resync();
+        }
     }
 
     public async Task SetModelAsync(string modelId)
@@ -442,7 +498,22 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         {
             this.host.Chat.AddNotice($"Could not switch to {modelId}: {e.Message}", isError: true);
         }
+        finally
+        {
+            this.ViewModel.Resync();
+        }
     }
+
+    /// <summary>A chat action failed: an error row says so (and the log has the details).</summary>
+    public void ReportFailure(string action, Exception e)
+    {
+        this.Trace($"{action} failed: {e}");
+        // A send that failed before its turn ran can be retried (Retry re-sends it); other actions are just reported.
+        this.host.Chat.AddNotice($"{action} failed: {e.Message}", isError: true, canRetry: action is "Send" or "Retry");
+    }
+
+    /// <summary>A line for the LocalPilot output pane.</summary>
+    public void Trace(string line) => _ = this.LogAsync(line);
 
     public void Respond(int permissionItemId, string optionId) => this.host.Chat.Respond(permissionItemId, optionId);
 
@@ -457,7 +528,17 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     public async Task AskAsync(string text, IReadOnlyList<JsonNode> context, string display, CancellationToken cancellationToken)
     {
         await this.ShowChatAsync(true, cancellationToken);
-        _ = Task.Run(() => this.SendAsync(text, context, display, CancellationToken.None));
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await this.SendAsync(text, context, display, CancellationToken.None);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                this.ReportFailure(display, e);
+            }
+        });
     }
 
     /// <summary>"Attach file…": the file picker, starting in the working folder.</summary>
@@ -537,7 +618,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
         bool sure = await this.extensibility.Shell().ShowPromptAsync(
             $"Undo LocalPilot's changes to {changes.Count} file(s)? Each file goes back to its text from before LocalPilot changed it.",
-            PromptOptions.OKCancel,
+            PromptOptions.OKCancel with { Title = "LocalPilot" },
             cancellationToken);
         if (!sure)
         {
@@ -693,17 +774,32 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
             return;
         }
 
-        var next = await this.ChooseFolderAsync(cancellationToken);
-        switch (WorkspaceFolder.Decide(this.host.WorkingDirectory, next, this.host.Chat.Items.Count > 0))
+        await this.folderGate.WaitAsync(cancellationToken);
+        try
         {
-            case FolderSwitch.SwitchNow:
-                await this.NewChatAsync(cancellationToken);
-                break;
-            case FolderSwitch.Offer when !WorkspaceFolder.SameFolder(this.offeredFolder, next.Path):
-                // Offered once per folder: dismissing the bar is an answer.
-                this.offeredFolder = next.Path;
-                this.ViewModel.OfferFolderSwitch(next.Path);
-                break;
+            // Decided under the gate, from the state after any switch that was running: a second caller sees the
+            // new folder and does nothing, instead of replacing the chat the first one just started.
+            if (this.host.Status != AgentStatus.Ready)
+            {
+                return;
+            }
+
+            var next = await this.ChooseFolderAsync(cancellationToken);
+            switch (WorkspaceFolder.Decide(this.host.WorkingDirectory, next, this.host.Chat.Items.Count > 0 || this.host.Chat.IsBusy))
+            {
+                case FolderSwitch.SwitchNow:
+                    await this.NewChatLockedAsync(cancellationToken);
+                    break;
+                case FolderSwitch.Offer when !WorkspaceFolder.SameFolder(this.offeredFolder, next.Path):
+                    // Offered once per folder: dismissing the bar is an answer.
+                    this.offeredFolder = next.Path;
+                    this.ViewModel.OfferFolderSwitch(next.Path);
+                    break;
+            }
+        }
+        finally
+        {
+            this.folderGate.Release();
         }
     }
 
@@ -762,10 +858,7 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         Directory.CreateDirectory(choice.Path);
         this.folder = choice;
         this.ViewModel.SetFolder(choice);
-        if (choice.IsFallback)
-        {
-            this.WatchForSolution();
-        }
+        this.WatchForSolution();
 
         await this.LogAsync($"Starting node {node.Version} ({node.Path}) {cli} --acp {extraArgs} in {choice.Path}{(choice.IsFallback ? " (no solution open)" : string.Empty)}");
         return AgentLaunch.ForCli(node.Path, cli, choice.Path, extraArgs);
@@ -789,8 +882,9 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
     }
 
     /// <summary>
-    /// While the chat runs without a solution, look for one every few seconds (VisualStudio.Extensibility has no
-    /// solution-opened event for out-of-process extensions), so an empty chat follows the solution the user opens.
+    /// Looks at the open solution every few seconds (VisualStudio.Extensibility has no solution-opened event for
+    /// out-of-process extensions), so an empty chat follows the solution the user opens or switches to, and a chat with a
+    /// conversation offers to.
     /// </summary>
     private void WatchForSolution()
     {
@@ -803,10 +897,18 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         {
             try
             {
-                while (!this.disposed.IsCancellationRequested && this.folder is { IsFallback: true })
+                while (!this.disposed.IsCancellationRequested)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(5), this.disposed.Token);
-                    await this.CheckFolderAsync(this.disposed.Token);
+                    try
+                    {
+                        await this.CheckFolderAsync(this.disposed.Token);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        // One failed look (a restart that did not come up) must not end the watch.
+                        await this.LogAsync($"Solution check failed: {e.Message}");
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -904,6 +1006,8 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
 
     private async Task LogAsync(string line)
     {
+        // One writer at a time: concurrent first lines would each create an output channel, and lines keep their order.
+        await this.logGate.WaitAsync();
         try
         {
             this.log ??= await this.extensibility.Views().Output.CreateOutputChannelAsync("LocalPilot", CancellationToken.None);
@@ -913,13 +1017,17 @@ internal sealed class LocalPilotService : System.IAsyncDisposable
         {
             this.trace.TraceInformation($"LocalPilot: {line} ({e.Message})");
         }
+        finally
+        {
+            this.logGate.Release();
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
+        // The token source is not disposed: the solution watch may still be reading its token as it winds down.
         await this.disposed.CancelAsync();
         await this.host.DisposeAsync();
         this.log?.Dispose();
-        this.disposed.Dispose();
     }
 }

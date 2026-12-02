@@ -185,7 +185,7 @@
             <Expander.Header>
               <DockPanel>
                 <vs:Image Source="{Binding Icon}" DockPanel.Dock="Left" VerticalAlignment="Center" />
-                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding OpenCommand}"
+                <Button x:Name="ToolOpen" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding OpenCommand}" Visibility="Collapsed"
                         ToolTip="Open the file" AutomationProperties.Name="Open the file this step used">
                   <vs:Image Source="KnownMonikers.OpenFile" />
                 </Button>
@@ -276,6 +276,14 @@
             <Setter TargetName="NoticeText" Property="Foreground" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowValidationErrorTextBrushKey}}" />
             <Setter TargetName="NoticeRetry" Property="Visibility" Value="Visible" />
           </MultiDataTrigger>
+          <!-- Retry re-sends the last prompt: only errors of a prompt that could not run carry it (after the trigger above, so it wins). -->
+          <DataTrigger Binding="{Binding RetryCommand}" Value="{x:Null}">
+            <Setter TargetName="NoticeRetry" Property="Visibility" Value="Collapsed" />
+            <Setter TargetName="AnswerRetry" Property="Visibility" Value="Collapsed" />
+          </DataTrigger>
+          <DataTrigger Binding="{Binding HasLocation}" Value="True">
+            <Setter TargetName="ToolOpen" Property="Visibility" Value="Visible" />
+          </DataTrigger>
         </DataTemplate.Triggers>
       </DataTemplate>
     </Grid.Resources>
