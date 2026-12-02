@@ -1,4 +1,6 @@
 .vscode/**
+# Also as a bare name: a .vscode-test symlink (a shared download cache) is a file, which "/**" does not match.
+.vscode-test
 .vscode-test/**
 out/**
 scripts/**
@@ -7,6 +9,8 @@ dev/**
 visualstudio/**
 .github/**
 media/logo-128.png
+# esbuild input for dist/webview/mermaid.js, not loaded at runtime.
+media/vendor-src/**
 node_modules/**
 src/**
 .gitignore
