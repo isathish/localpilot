@@ -29,4 +29,12 @@ internal static class PackageIds
     public const int ExplainError = 0x0113;
     public const int FormatSql = 0x0114;
     public const int DatabaseObject = 0x0115;
+
+    // Native integration (Native/SsmsNative.cs): the LocalPilot toolbar, the Error List and the Tools menu. The toolbar's
+    // New Chat and Stop reuse the chat commands above (NewChat, StopChat).
+    public const int AgentStatus = 0x0300;
+    public const int FixErrors = 0x0301;
+    public const int ShowOutput = 0x0302;
+    public const int WhatsNew = 0x0303;
+    public const int OpenOptions = 0x0304;
 }

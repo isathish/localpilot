@@ -6,9 +6,11 @@ using EnvDTE;
 using EnvDTE80;
 using LocalPilot.Acp.Chat;
 using LocalPilot.Acp.FileSystem;
+using LocalPilot.Acp.Hosting;
 using LocalPilot.Acp.Sql;
 using LocalPilot.Ssms.Chat;
 using LocalPilot.Ssms.Editor;
+using LocalPilot.Ssms.Native;
 using LocalPilot.Ssms.Settings;
 using LocalPilot.Ssms.Ui;
 using Microsoft.VisualStudio;
@@ -31,11 +33,12 @@ namespace LocalPilot.Ssms;
 [ProvideOptionPage(typeof(SsmsOptions), "LocalPilot", "General", 0, 0, true)]
 [ProvideOptionPage(typeof(Sql.SqlOptions), "LocalPilot", "SQL", 0, 0, true)]
 [Guid(PackageIds.PackageGuidString)]
-public sealed class LocalPilotSsmsPackage : AsyncPackage, IChatHostServices
+public sealed class LocalPilotSsmsPackage : AsyncPackage, IChatHostServices, INativeHost
 {
     private DTE2? dte;
     private IVsOutputWindowPane? output;
     private ChatPaneViewModel? viewModel;
+    private SsmsNative? native;
     private SettingsPaneViewModel? settings;
     private WindowEvents? windowEvents;
 
@@ -79,7 +82,7 @@ public sealed class LocalPilotSsmsPackage : AsyncPackage, IChatHostServices
         _ = this.JoinableTaskFactory.RunAsync(async () =>
         {
             await this.JoinableTaskFactory.SwitchToMainThreadAsync();
-            this.output?.OutputStringThreadSafe(line + Environment.NewLine);
+            this.output?.OutputStringThreadSafe(AgentActivities.Stamp(DateTime.Now, line) + Environment.NewLine);
         });
     }
 
@@ -308,12 +311,17 @@ public sealed class LocalPilotSsmsPackage : AsyncPackage, IChatHostServices
                 monitor,
                 this.Log).Register(commands);
         }
+
+        // Status bar, LocalPilot toolbar, the approval InfoBar, Task Status Center, Error List (Native/SsmsNative.cs).
+        this.native = await SsmsNative.CreateAsync(this, this, this.ViewModel.Host, commands, cancellationToken);
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            this.native?.Dispose();
+            this.native = null;
             this.viewModel?.Dispose();
             this.viewModel = null;
         }
@@ -414,6 +422,46 @@ public sealed class LocalPilotSsmsPackage : AsyncPackage, IChatHostServices
 
         this.ViewModel.RefreshCurrentQuery();
         this.ViewModel.EnsureStarted();
+        this.native?.ChatShown();
         return window;
+    }
+
+    // INativeHost: what the status bar, InfoBars, toolbar and Error List command use.
+    EnvDTE80.DTE2? INativeHost.Dte => this.dte;
+
+    IVsWindowFrame? INativeHost.ChatFrame
+    {
+        get
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            return this.FindToolWindow(typeof(ChatToolWindow), 0, create: false)?.Frame as IVsWindowFrame;
+        }
+    }
+
+    Task INativeHost.ShowChatAsync() => this.ShowChatAsync();
+
+    void INativeHost.RestartAgent() => _ = this.ViewModel.RestartAsync();
+
+    void INativeHost.NewChat() => this.ViewModel.NewChat();
+
+    void INativeHost.StopTurn() => this.ViewModel.Stop();
+
+    void INativeHost.OpenOptions() => this.ShowOptionPage(typeof(SsmsOptions));
+
+    Task INativeHost.SendAsync(string text, string display) => this.ViewModel.SendAsync(text, display);
+
+    void INativeHost.ShowOutput()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (this.GetService(typeof(SVsUIShell)) is IVsUIShell shell)
+        {
+            var outputWindow = new Guid(ToolWindowGuids80.Outputwindow);
+            if (ErrorHandler.Succeeded(shell.FindToolWindow((uint)__VSFINDTOOLWIN.FTW_fForceCreate, ref outputWindow, out var frame)) && frame is not null)
+            {
+                frame.Show();
+            }
+        }
+
+        this.output?.Activate();
     }
 }

@@ -5,6 +5,7 @@ using LocalPilot.Acp.Hosting;
 using LocalPilot.Acp.Protocol;
 using LocalPilot.Acp.Workspace;
 using LocalPilot.VisualStudio.Editor;
+using LocalPilot.VisualStudio.Native;
 using LocalPilot.VisualStudio.ToolWindows;
 using Microsoft.VisualStudio.Extensibility;
 using Microsoft.VisualStudio.Extensibility.Documents;
@@ -44,6 +45,7 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
     private readonly DateTime loadedAt = DateTime.UtcNow;
     private SettingsViewModel? settingsViewModel;
     private int watching;
+    private int updateChecked;
 
     public LocalPilotService(VisualStudioExtensibility extensibility, TraceSource trace)
     {
@@ -52,6 +54,7 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
         var files = new VsFileSystem(extensibility, ct => this.ReadSettingAsync(LocalPilotSettings.OpenEditedFiles, true, ct));
         this.host = new AgentHost(this.LaunchAsync, files, typeof(LocalPilotService).Assembly.GetName().Version?.ToString(3) ?? "0.0.0");
         this.host.Log += line => _ = this.LogAsync(line);
+        this.Activity = new AgentActivityMonitor(this.host, this.LogAsync);
         this.host.StatusChanged += () =>
         {
             this.trace.TraceInformation($"LocalPilot: {this.host.Status} {this.host.StatusDetail}");
@@ -84,6 +87,9 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
     }
 
     public ChatViewModel ViewModel => this.viewModel.Value;
+
+    /// <summary>What the agent is doing, for the native surfaces (toolbar status, Task Status Center, Output).</summary>
+    public AgentActivityMonitor Activity { get; }
 
     /// <summary>The LocalPilot Settings page's data context.</summary>
     public SettingsViewModel Settings => this.settingsViewModel ??= new SettingsViewModel(this);
@@ -180,6 +186,7 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
 
             await this.ApplyDefaultModeAsync(CancellationToken.None);
             await this.CheckFolderAsync(CancellationToken.None);
+            this.AnnounceUpdate();
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -222,7 +229,8 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
                 await this.host.SendAndDrainAsync(text, context, display, CancellationToken.None);
             },
             cancellationToken,
-            cancellable: true);
+            cancellable: true,
+            trackTurn: true);
     }
 
     public Task StopAsync() => this.host.StopTurnAsync();
@@ -957,7 +965,7 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
     }
 
     /// <summary>Runs work with a Task Status Center entry (the standard progress UI); cancelling it cancels the work.</summary>
-    private async Task WithProgressAsync(string title, Func<CancellationToken, Task> work, CancellationToken cancellationToken, bool cancellable = false)
+    private async Task WithProgressAsync(string title, Func<CancellationToken, Task> work, CancellationToken cancellationToken, bool cancellable = false, bool trackTurn = false)
     {
         ProgressReporter? progress = null;
         try
@@ -972,6 +980,8 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
 
         try
         {
+            // A turn's entry follows it: "Waiting for your approval: Run npm test" while an approval card is open.
+            using var tracked = trackTurn ? this.Activity.TrackTurn(progress) : null;
             using var linked = progress is null
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
                 : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, progress.CancellationToken);
@@ -1026,7 +1036,7 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
         try
         {
             this.log ??= await this.extensibility.Views().Output.CreateOutputChannelAsync("LocalPilot", CancellationToken.None);
-            await this.log.WriteLineAsync(line);
+            await this.log.WriteLineAsync(AgentActivities.Stamp(DateTime.Now, line));
         }
         catch (Exception e)
         {
@@ -1035,6 +1045,26 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
         finally
         {
             this.logGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Once after an update, a notice in the chat says so and points to the release notes (no telemetry: the last
+    /// version is kept in %LOCALAPPDATA%\LocalPilot\visualstudio-version.txt).
+    /// </summary>
+    private void AnnounceUpdate()
+    {
+        if (Interlocked.Exchange(ref this.updateChecked, 1) == 1)
+        {
+            return;
+        }
+
+        string version = typeof(LocalPilotService).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+        string state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalPilot", "visualstudio-version.txt");
+        if (WhatsNew.CheckAndRecord(state, version))
+        {
+            this.host.Chat.AddNotice($"{WhatsNew.Notice(version)} See Extensions > What's New in LocalPilot.");
+            _ = this.LogAsync(WhatsNew.Notice(version) + " Release notes: " + WhatsNew.ReleaseNotesUrl);
         }
     }
 

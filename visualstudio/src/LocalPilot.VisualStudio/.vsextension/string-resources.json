@@ -49,5 +49,12 @@
   "LocalPilot.Settings.ShowCodeLens": "Show the LocalPilot CodeLens",
   "LocalPilot.Settings.ShowCodeLens.Description": "Add a LocalPilot CodeLens above methods (in languages with CodeLens, such as C# and Visual Basic) with Explain, Fix, Edit, Tests, Docs and Add to Chat. CodeLens itself must be on (Tools > Options > Text Editor > All Languages > CodeLens).",
   "LocalPilot.Settings.PreviewEdits": "Preview Edit with LocalPilot in the diff viewer",
-  "LocalPilot.Settings.PreviewEdits.Description": "Open the proposed change in Visual Studio's diff viewer before Edit with LocalPilot asks to apply it."
+  "LocalPilot.Settings.PreviewEdits.Description": "Open the proposed change in Visual Studio's diff viewer before Edit with LocalPilot asks to apply it.",
+  "LocalPilot.MainToolbar": "LocalPilot",
+  "LocalPilot.Status": "LocalPilot: Not started",
+  "LocalPilot.Status.Tooltip": "What the LocalPilot agent is doing. Click to open the chat.",
+  "LocalPilot.WhatsNew": "What's New in LocalPilot",
+  "LocalPilot.WhatsNew.Tooltip": "Open LocalPilot's release notes in the browser",
+  "LocalPilot.AskAboutNode": "Ask LocalPilot",
+  "LocalPilot.AddNodeToChat": "Add to LocalPilot Chat"
 }

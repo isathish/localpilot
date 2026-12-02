@@ -26,6 +26,13 @@
           <CommandName>LocalPilot SQL</CommandName>
         </Strings>
       </Menu>
+      <Menu guid="guidLocalPilotSsmsCmdSet" id="LocalPilotToolbar" type="Toolbar">
+        <CommandFlag>DefaultDocked</CommandFlag>
+        <Strings>
+          <ButtonText>LocalPilot</ButtonText>
+          <CommandName>LocalPilot</CommandName>
+        </Strings>
+      </Menu>
     </Menus>
 
     <Groups>
@@ -56,6 +63,22 @@
       </Group>
       <Group guid="guidLocalPilotSsmsCmdSet" id="SqlObjectGroup" priority="0x0200">
         <Parent guid="guidLocalPilotSsmsCmdSet" id="SqlMenu" />
+      </Group>
+      <!-- Native integration: the LocalPilot toolbar, the Error List's and the document tab's context menus. -->
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ToolbarStatusGroup" priority="0x0100">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="LocalPilotToolbar" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ToolbarChatGroup" priority="0x0200">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="LocalPilotToolbar" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ToolbarAgentGroup" priority="0x0300">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="LocalPilotToolbar" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ErrorListGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_ERRORLIST" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="DocumentTabGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_EZDOCWINTAB" />
       </Group>
     </Groups>
 
@@ -192,6 +215,55 @@
           <LocCanonicalName>.LocalPilot.Sql.DatabaseObject</LocCanonicalName>
         </Strings>
       </Button>
+      <!-- Native integration (Native/SsmsNative.cs). -->
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidAgentStatus" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolbarStatusGroup" />
+        <Icon guid="ImageCatalogGuid" id="StatusInformation" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>TextChanges</CommandFlag>
+        <Strings>
+          <ButtonText>LocalPilot: Not started</ButtonText>
+          <ToolTipText>What the LocalPilot agent is doing. Click to open the chat.</ToolTipText>
+          <LocCanonicalName>.LocalPilot.Status</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidFixErrors" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ErrorListGroup" />
+        <Icon guid="ImageCatalogGuid" id="StatusError" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Fix Errors with LocalPilot</ButtonText>
+          <LocCanonicalName>.LocalPilot.FixErrors</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidShowOutput" priority="0x0101" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolsGroup" />
+        <Icon guid="ImageCatalogGuid" id="Output" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>LocalPilot Output</ButtonText>
+          <LocCanonicalName>.LocalPilot.ShowOutput</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidWhatsNew" priority="0x0102" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolsGroup" />
+        <Icon guid="ImageCatalogGuid" id="StatusInformation" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>What's New in LocalPilot</ButtonText>
+          <LocCanonicalName>.LocalPilot.WhatsNew</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidOpenOptions" priority="0x0104" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolbarAgentGroup" />
+        <Icon guid="ImageCatalogGuid" id="Settings" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>LocalPilot Options</ButtonText>
+          <LocCanonicalName>.LocalPilot.Options</LocCanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
 
@@ -211,6 +283,34 @@
     <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="SqlMenu" priority="0x0101">
       <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolsGroup" />
     </CommandPlacement>
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidShowChat" priority="0x0100">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolbarChatGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidExplainQuery" priority="0x0101">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolbarChatGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidAddQueryToChat" priority="0x0102">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolbarChatGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidFixErrors" priority="0x0103">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolbarChatGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidExplainQuery" priority="0x0100">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="DocumentTabGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidAddQueryToChat" priority="0x0101">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="DocumentTabGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidShowOutput" priority="0x0103">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolbarAgentGroup" />
+    </CommandPlacement>
+    <!-- The toolbar's New Chat and Stop are the chat commands (Tools > LocalPilot). -->
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidNewChat" priority="0x0101">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolbarAgentGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidLocalPilotSsmsCmdSet" id="cmdidStopChat" priority="0x0102">
+      <Parent guid="guidLocalPilotSsmsCmdSet" id="ToolbarAgentGroup" />
+    </CommandPlacement>
   </CommandPlacements>
 
   <KeyBindings>
@@ -227,6 +327,18 @@
       <IDSymbol name="cmdidExplainQuery" value="0x0101" />
       <IDSymbol name="cmdidAddQueryToChat" value="0x0102" />
       <IDSymbol name="cmdidShowChatTools" value="0x0103" />
+      <!-- Native integration (PackageIds.cs): commands 0x0300, toolbar and groups 0x1200. -->
+      <IDSymbol name="LocalPilotToolbar" value="0x1200" />
+      <IDSymbol name="ToolbarStatusGroup" value="0x1201" />
+      <IDSymbol name="ToolbarChatGroup" value="0x1202" />
+      <IDSymbol name="ToolbarAgentGroup" value="0x1203" />
+      <IDSymbol name="ErrorListGroup" value="0x1204" />
+      <IDSymbol name="DocumentTabGroup" value="0x1205" />
+      <IDSymbol name="cmdidAgentStatus" value="0x0300" />
+      <IDSymbol name="cmdidFixErrors" value="0x0301" />
+      <IDSymbol name="cmdidShowOutput" value="0x0302" />
+      <IDSymbol name="cmdidWhatsNew" value="0x0303" />
+      <IDSymbol name="cmdidOpenOptions" value="0x0304" />
       <IDSymbol name="SqlMenu" value="0x1030" />
       <IDSymbol name="SqlMenuGroup" value="0x1031" />
       <IDSymbol name="SqlCommandsGroup" value="0x1032" />
