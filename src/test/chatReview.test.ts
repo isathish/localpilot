@@ -35,7 +35,7 @@ function loadReview(): Review {
     return l;
   };
   const html = fs.readFileSync(path.join(EXT_ROOT, 'scripts', 'ui-preview.html'), 'utf8');
-  const markup = /<div id="changes" class="panel hidden">[\s\S]*?<\/ul><\/div>/.exec(html);
+  const markup = /<div id="changes" class="panel hidden">[\s\S]*?<\/ul>\s*<\/div>/.exec(html);
   assert.ok(markup, 'changes panel markup not found in scripts/ui-preview.html');
   const doc = miniDocument();
   const host = doc.body.appendChild(doc.createElement('div'));
