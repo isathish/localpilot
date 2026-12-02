@@ -66,6 +66,9 @@ public sealed class ChatPaneViewModel : Observable, IDisposable
         chat.StateChanged += () => this.Post(this.RefreshState);
     }
 
+    /// <summary>The agent, for SSMS's native surfaces (status bar, InfoBars, Task Status Center).</summary>
+    public AgentHost Host => this.host;
+
     public ObservableCollection<RowViewModel> Rows { get; } = new();
 
     public ObservableCollection<SessionMode> Modes { get; } = new();

@@ -13,4 +13,13 @@ internal static class PackageIds
     public const int ExplainQuery = 0x0101;
     public const int AddQueryToChat = 0x0102;
     public const int ShowChatTools = 0x0103;
+
+    // Native integration (Native/SsmsNative.cs): the LocalPilot toolbar, the Error List and the Tools menu.
+    public const int AgentStatus = 0x0110;
+    public const int FixErrors = 0x0111;
+    public const int ShowOutput = 0x0112;
+    public const int WhatsNew = 0x0113;
+    public const int OpenOptions = 0x0114;
+    public const int NewChat = 0x0115;
+    public const int StopTurn = 0x0116;
 }
