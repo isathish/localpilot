@@ -17,7 +17,7 @@ You need:
 
 Then install the extension in one of two ways:
 
-- **Visual Studio Marketplace.** In Visual Studio, open **Extensions > Manage Extensions**, search for **LocalPilot**, choose **Install** and restart Visual Studio.
+- **[Visual Studio Marketplace]({{ site.vs_marketplace }}).** In Visual Studio, open **Extensions > Manage Extensions**, search for **LocalPilot**, choose **Install** and restart Visual Studio.
 - **GitHub release.** Download `localpilot-visualstudio-<version>.vsix` from the [latest release](https://github.com/isathish/localpilot/releases/latest), close Visual Studio and double-click the file.
 
 ## First run
@@ -27,7 +27,7 @@ LocalPilot opens by itself, like Copilot Chat: when Visual Studio starts, the **
 - **View > LocalPilot Chat**, next to Error List and Output.
 - The **LocalPilot Chat** button on the Standard toolbar.
 - **Extensions > LocalPilot Chat**.
-- <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+L</kbd> (the same chord style as Copilot Chat's <kbd>Ctrl+\\</kbd>, <kbd>Ctrl+C</kbd>; <kbd>Ctrl+Alt+L</kbd> is Solution Explorer in Visual Studio). Change it in **Tools > Options > Environment > Keyboard** (command `LocalPilot Chat`).
+- <kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd> (the same chord style as Copilot Chat's <kbd>Ctrl+\</kbd>, <kbd>Ctrl+C</kbd>; <kbd>Ctrl+Alt+L</kbd> is Solution Explorer in Visual Studio). Change it in **Tools > Options > Environment > Keyboard** (command `LocalPilot Chat`).
 
 The agent starts in the open solution's folder. **With no solution or folder open**, it starts in `%USERPROFILE%\LocalPilot` and the window says *No folder open: chatting without project files. Open a folder or solution to let LocalPilot edit it.* You can still ask questions. When you then open a solution, an empty chat moves to its folder by itself; a chat that already has messages shows **Start a new chat there**, so nothing is lost.
 

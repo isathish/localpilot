@@ -1,7 +1,7 @@
 ---
 layout: landing
 title: LocalPilot — Free local AI coding agent for VS Code
-description: Free, open-source coding agent for VS Code that runs on your own models (Ollama, LM Studio, llama.cpp, vLLM, colibri), or on OpenAI, Claude, Gemini, OpenRouter and more with your own key. No subscription, no account.
+description: Free, open-source coding agent for VS Code and Visual Studio that runs on your own models (Ollama, LM Studio, llama.cpp, vLLM, colibri), or on OpenAI, Claude, Gemini, OpenRouter and more with your own key. No subscription, no account.
 permalink: /
 ---
 <div class="lp-progress" aria-hidden="true"></div>
@@ -9,9 +9,9 @@ permalink: /
   <div class="lp-grain" aria-hidden="true"></div>
   <div class="lp-orbs" aria-hidden="true"><span></span><span></span><span></span></div>
   <div class="wrap">
-    <a class="lp-badge" href="{{ '/docs/continuity/' | relative_url }}"><span class="lp-badge-tag">New in v{{ site.version }}</span>Conversations, memory and encrypted sync<span aria-hidden="true">→</span></a>
+    <a class="lp-badge" href="#visual-studio"><span class="lp-badge-tag">New in v{{ site.version }}</span>LocalPilot for Visual Studio 2022 and 2026<span aria-hidden="true">→</span></a>
     <h1>The coding agent<br><span>that runs on your machine.</span></h1>
-    <p class="lp-sub">Build, debug, test and review code in VS Code with the models you run yourself, or a cloud model with your own key. It makes the edit, runs your tests and shows you the diff before anything is kept.</p>
+    <p class="lp-sub">Build, debug, test and review code in VS Code or Visual Studio with the models you run yourself, or a cloud model with your own key. It makes the edit, runs your tests and shows you the diff before anything is kept.</p>
     <div class="lp-cta">
       <a class="btn btn-primary btn-lg" href="{{ site.marketplace }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Install for VS Code</a>
       <a class="btn btn-lg" href="{{ site.repo }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>View on GitHub</a>
@@ -47,10 +47,10 @@ permalink: /
       <h2>An AI teammate that lives on your computer</h2>
       <p>You describe a task in plain words. LocalPilot reads your project, changes the code, runs your tests and shows you exactly what changed. The AI model runs on your own machine, so your code stays with you.</p>
     </div>
-    <div class="lp-flow" role="img" aria-label="Diagram: your editor, the LocalPilot agent and your AI model all run on your machine and pass work between them. A cloud model is outside and is used only if you add your own key.">
+    <div class="lp-flow" role="img" aria-label="Diagram: your editor (VS Code or Visual Studio), the LocalPilot agent and your AI model all run on your machine and pass work between them. A cloud model is outside and is used only if you add your own key.">
       <div class="lp-machine">
         <span class="lp-machine-label">Your machine</span>
-        <div class="lp-node"><span class="lp-node-ico"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M7 9l3 3-3 3M12 15h4"/></svg></span><b>VS Code</b><small>You ask, review and keep changes</small></div>
+        <div class="lp-node"><span class="lp-node-ico"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M7 9l3 3-3 3M12 15h4"/></svg></span><b>Your editor</b><small>VS Code or Visual Studio: you ask, review and keep changes</small></div>
         <div class="lp-wire"><i></i><i></i><i></i></div>
         <div class="lp-node lp-node-main"><span class="lp-node-ico"><img src="{{ '/assets/logo.svg' | relative_url }}" width="28" height="28" alt=""></span><b>LocalPilot</b><small>Plans, edits, runs tests, fixes</small></div>
         <div class="lp-wire"><i></i><i></i><i></i></div>
@@ -77,7 +77,7 @@ permalink: /
       <p>No account, no API key, no configuration file. If you have no model yet, LocalPilot sets one up for you.</p>
     </div>
     <ol class="lp-start">
-      <li><span class="lp-start-n">1</span><b>Install the extension</b><p>From the VS Code Marketplace, in one click.</p></li>
+      <li><span class="lp-start-n">1</span><b>Install the extension</b><p>From the <a href="{{ site.marketplace }}">VS Code Marketplace</a> or, for Visual Studio, the <a href="{{ site.vs_marketplace }}">Visual Studio Marketplace</a>.</p></li>
       <li><span class="lp-start-n">2</span><b>Get a model</b><p>Click <em>Set up automatically</em>: it installs Ollama and a model sized for your computer.</p></li>
       <li><span class="lp-start-n">3</span><b>Ask in plain words</b><p>"The discount test fails, fix it." Then review the diff and keep it.</p></li>
     </ol>
@@ -97,7 +97,7 @@ permalink: /
       </article>
       <article class="lp-card">
         <div class="lp-card-head"><span class="lp-ico"><svg viewBox="0 0 24 24"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/></svg></span><h3>Other editors</h3></div>
-        <p>Zed, JetBrains IDEs and Neovim through the Agent Client Protocol, on your local models. Visual Studio 2022 and 2026 have <a href="{{ '/docs/visual-studio/' | relative_url }}">their own extension</a>.</p>
+        <p>Zed, JetBrains IDEs and Neovim through the Agent Client Protocol, on your local models. Visual Studio has <a href="#visual-studio">its own extension</a>.</p>
         <div class="lp-cmd"><code><span class="lp-prompt">$</span> localpilot acp</code><button type="button" class="lp-copy" data-copy="localpilot acp" aria-label="Copy the ACP command"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
         <a class="lp-link" href="{{ '/docs/acp/' | relative_url }}">Set up ACP</a>
       </article>
@@ -107,6 +107,33 @@ permalink: /
         <div class="lp-cmd"><code><span class="lp-prompt">$</span> ollama pull gemma4:e4b</code><button type="button" class="lp-copy" data-copy="ollama pull gemma4:e4b" aria-label="Copy the model download command"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
         <a class="lp-link" href="#setup">Find my setup</a>
       </article>
+    </div>
+    <div class="lp-panel lp-vs" id="visual-studio">
+      <div class="lp-panel-text">
+        <span class="lp-kicker">New · Visual Studio</span>
+        <h3>The same agent in Visual Studio</h3>
+        <p>LocalPilot runs in Visual Studio 2022 version 17.14 and later, and Visual Studio 2026, on x64 and Arm64. It uses the same providers, models and settings as VS Code and the CLI, and needs Node.js 18.17 or newer.</p>
+        <ul class="checks">
+          <li>The chat docks next to Solution Explorer and opens at start, like Copilot Chat. <kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd> brings it back</li>
+          <li>Every edit, command and network call waits for Allow once, Allow for this chat or Deny</li>
+          <li>Edits go through the editor: Diff, Keep and Undo per file, and <kbd>Ctrl+Z</kbd> works</li>
+          <li>A LocalPilot Settings page for providers, models, approvals, MCP servers and secrets</li>
+          <li>Slash commands, Apply on code blocks, and chats you can reopen, rename and delete</li>
+        </ul>
+        <a class="more" href="{{ '/docs/visual-studio/' | relative_url }}">Visual Studio guide</a>
+      </div>
+      <div class="lp-vs-install">
+        <article class="lp-card">
+          <div class="lp-card-head"><span class="lp-ico"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 13l2 2-2 2M12 17h4"/></svg></span><h3>Visual Studio 2022 17.14+ and 2026</h3></div>
+          <p>In Visual Studio, open <b>Extensions &gt; Manage Extensions</b>, search for <b>LocalPilot</b> and install it. Or get it from the Marketplace, or as the <code>localpilot-visualstudio</code> VSIX on each GitHub release.</p>
+          <div class="lp-cta lp-vs-cta"><a class="btn btn-primary" href="{{ site.vs_marketplace }}">Install for Visual Studio</a></div>
+        </article>
+        <article class="lp-card">
+          <div class="lp-card-head"><span class="lp-ico"><svg viewBox="0 0 24 24"><path d="M17 3l4 2v14l-4 2-10-9 10-9zM7 12l-4 3V9l4 3"/></svg></span><h3>VS Code</h3></div>
+          <div class="lp-cmd"><code><span class="lp-prompt">$</span> code --install-extension {{ site.extension_id }}</code><button type="button" class="lp-copy" data-copy="code --install-extension {{ site.extension_id }}" aria-label="Copy the VS Code install command"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+          <div class="lp-cta lp-vs-cta"><a class="btn" href="{{ site.marketplace }}">Install for VS Code</a></div>
+        </article>
+      </div>
     </div>
     <div class="lp-runs">
       <span class="lp-runs-label">Runs on</span>
@@ -420,7 +447,7 @@ permalink: /
 
     <div class="lp-inc">
       <div class="lp-inc-head"><h3>Everything included, free</h3><p>No tiers, no credits, no feature behind a plan. This is the whole product.</p></div>
-      <div class="lp-inc-grid"><div class="lp-inc-col"><h3>Agent</h3><ul><li>Auto mode picks the mode and model per message</li><li>12 modes: Agent, Plan, Ask, Debug, Review, Test…</li><li>An Agent map of every mode, subagent, skill and tool</li><li>Questions before it starts, with a recommendation</li><li>Pause, steer or stop any run or subagent</li><li>Parallel agents in worktrees, Best-of-N across models</li><li>Task queue that survives a reload</li><li>Self-healing: runs build, tests and linters, fixes what broke</li></ul></div><div class="lp-inc-col"><h3>Review &amp; safety</h3><ul><li>Side-by-side diffs, keep or undo per file</li><li>Approvals: Careful, Balanced or Autonomous</li><li>Auto-approve reviewer for clearly safe steps</li><li>A checkpoint every turn, restore files or chat</li><li>Crash recovery: Resume a cut-off run, Continue an answer</li><li>Claude Code permission rules and hooks honoured</li></ul></div><div class="lp-inc-col"><h3>Memory &amp; conversations</h3><ul><li>Six kinds of memory with versions and Trash</li><li>Context library: <code>#context:</code> and <code>#chat:</code></li><li>Search messages, code and errors with filters</li><li>Branches instead of overwrites, Compare answers</li><li>Favorites, tags, Archive, Trash with restore</li><li>Export to Markdown, HTML, PDF, JSON; encrypted share</li></ul></div><div class="lp-inc-col"><h3>Models</h3><ul><li>Ollama, LM Studio, llama.cpp, vLLM, SGLang, Docker…</li><li>OpenAI, Claude, Gemini, OpenRouter and more, your key</li><li>Images, completions and plans routed to the right model</li><li>Model manager and gallery sized to your hardware</li><li>Learns from usage which models work best</li><li>colibri for huge MoE models on modest RAM</li></ul></div><div class="lp-inc-col"><h3>Everywhere you work</h3><ul><li>VS Code: side bar, panel or editor tab</li><li>The <code>localpilot</code> CLI for shells and CI</li><li>Zed, JetBrains and Neovim through ACP</li><li><code>@localpilot</code> in Chat, your models in the LM API</li><li>Inline completions, inline edit, notebooks</li><li>Commit messages, light-bulb fixes, Markdown and PDF viewers</li></ul></div><div class="lp-inc-col"><h3>Data &amp; privacy</h3><ul><li>End-to-end encrypted sync: folder, Git, S3, WebDAV</li><li>Offline queue and conflict resolution across devices</li><li>Automatic backups, restore from file</li><li>No account and no telemetry upload</li><li>Local dashboard: tokens, speed, tool errors</li><li>MIT licensed, checksummed releases</li></ul></div></div>
+      <div class="lp-inc-grid"><div class="lp-inc-col"><h3>Agent</h3><ul><li>Auto mode picks the mode and model per message</li><li>12 modes: Agent, Plan, Ask, Debug, Review, Test…</li><li>An Agent map of every mode, subagent, skill and tool</li><li>Questions before it starts, with a recommendation</li><li>Pause, steer or stop any run or subagent</li><li>Parallel agents in worktrees, Best-of-N across models</li><li>Task queue that survives a reload</li><li>Self-healing: runs build, tests and linters, fixes what broke</li></ul></div><div class="lp-inc-col"><h3>Review &amp; safety</h3><ul><li>Side-by-side diffs, keep or undo per file</li><li>Approvals: Careful, Balanced or Autonomous</li><li>Auto-approve reviewer for clearly safe steps</li><li>A checkpoint every turn, restore files or chat</li><li>Crash recovery: Resume a cut-off run, Continue an answer</li><li>Claude Code permission rules and hooks honoured</li></ul></div><div class="lp-inc-col"><h3>Memory &amp; conversations</h3><ul><li>Six kinds of memory with versions and Trash</li><li>Context library: <code>#context:</code> and <code>#chat:</code></li><li>Search messages, code and errors with filters</li><li>Branches instead of overwrites, Compare answers</li><li>Favorites, tags, Archive, Trash with restore</li><li>Export to Markdown, HTML, PDF, JSON; encrypted share</li></ul></div><div class="lp-inc-col"><h3>Models</h3><ul><li>Ollama, LM Studio, llama.cpp, vLLM, SGLang, Docker…</li><li>OpenAI, Claude, Gemini, OpenRouter and more, your key</li><li>Images, completions and plans routed to the right model</li><li>Model manager and gallery sized to your hardware</li><li>Learns from usage which models work best</li><li>colibri for huge MoE models on modest RAM</li></ul></div><div class="lp-inc-col"><h3>Everywhere you work</h3><ul><li>VS Code: side bar, panel or editor tab</li><li>Visual Studio 2022 17.14+ and 2026</li><li>The <code>localpilot</code> CLI for shells and CI</li><li>Zed, JetBrains and Neovim through ACP</li><li><code>@localpilot</code> in Chat, your models in the LM API</li><li>Inline completions, inline edit, notebooks</li><li>Commit messages, light-bulb fixes, Markdown and PDF viewers</li></ul></div><div class="lp-inc-col"><h3>Data &amp; privacy</h3><ul><li>End-to-end encrypted sync: folder, Git, S3, WebDAV</li><li>Offline queue and conflict resolution across devices</li><li>Automatic backups, restore from file</li><li>No account and no telemetry upload</li><li>Local dashboard: tokens, speed, tool errors</li><li>MIT licensed, checksummed releases</li></ul></div></div>
       <p class="lp-foot"><a class="more" href="{{ '/docs/features/' | relative_url }}">Every feature, in detail</a></p>
     </div>
     <ul class="proof" aria-label="Facts you can check">
@@ -443,6 +470,7 @@ permalink: /
     <details><summary>Which models work best?</summary><p>Automatic setup installs <code>gemma4:e4b</code> (or <code>gemma4:e2b</code> on machines with less memory). It calls tools and reads screenshots, so one model covers agent work and images. With more memory, <code>qwen2.5-coder</code> 14B or 32B, <code>qwen3</code>, <code>devstral</code>, <code>gpt-oss</code> and <code>mistral-small</code> are stronger agent models. For inline completions use <code>qwen2.5-coder:1.5b</code>, <code>starcoder2</code> or <code>codestral</code>. After a few days, the Dashboard ranks your installed models by how they actually performed for you.</p></details>
     <details><summary>What hardware do I need?</summary><p>A 7B model needs about 8 GB of RAM and runs on most recent laptops; 14B to 32B models want 16 to 32 GB. A GPU or Apple Silicon makes responses much faster but is not required. For very large mixture-of-experts models on modest RAM, use <a href="{{ '/guides/colibri-vscode/' | relative_url }}">colibri</a>, which streams the experts from disk.</p></details>
     <details><summary>Does any data leave my machine?</summary><p>Your code and prompts go only to the model servers you configure, which are all <code>localhost</code> by default. A cloud provider you add receives what you send to its models. Two optional features make other requests: the skill registry fetches an index from GitHub at most once a day, and the web search and fetch tools follow <code>localpilot.approvals.network</code>. Both can be switched off. Dashboard metrics stay in <code>~/.localpilot/telemetry</code>. See the <a href="{{ '/privacy/' | relative_url }}">privacy page</a>.</p></details>
+    <details><summary>Does it work in Visual Studio?</summary><p>Yes. The <a href="{{ site.vs_marketplace }}">LocalPilot extension for Visual Studio</a> runs in Visual Studio 2022 version 17.14 and later, and Visual Studio 2026. It is the same agent as in VS Code, with a docked chat (<kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd>), approvals, edits you review with Diff, Keep and Undo, and a LocalPilot Settings page. It needs Node.js 18.17 or newer. See <a href="{{ '/docs/visual-studio/' | relative_url }}">Visual Studio</a>.</p></details>
     <details><summary>Can I use OpenAI, Claude, Gemini or OpenRouter?</summary><p>Yes, with your own API key. <strong>Settings → Providers → Cloud APIs</strong> has presets for OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, Together, Fireworks, Cerebras, Hugging Face, NVIDIA NIM, Moonshot, Alibaba Qwen, Azure OpenAI and Ollama Cloud, plus the OmniRoute and LiteLLM gateways. A pasted key goes to your OS keychain. Cloud models are marked <b>cloud</b>; Auto, subagents and inline completions keep using local models unless you pick a cloud one. See <a href="{{ '/guides/cloud-models-vscode/' | relative_url }}">Cloud models</a>.</p></details>
     <details><summary>My model doesn't support tool calling. Does agent mode still work?</summary><p>Yes. When a model has no native tool support, LocalPilot switches to a text protocol and reads the tool calls out of the model's reply. Results depend on the model, but 7B coder models handle it well.</p></details>
     <details><summary>Can I use my existing Claude Code or Cursor rules and skills?</summary><p>Yes. <code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>.cursorrules</code>, <code>.cursor/rules</code>, <code>.claude/skills</code>, <code>.claude/agents</code>, <code>.claude/settings.json</code> permissions and hooks, <code>.claude/commands</code> and <code>.github/copilot-instructions.md</code> are all read without changes. See <a href="{{ '/docs/claude-code-compatibility/' | relative_url }}">Claude Code compatibility</a>.</p></details>
@@ -456,7 +484,8 @@ permalink: /
     <h2>Try it on your next bug fix.</h2>
     <p>Free, MIT-licensed, no account. Install it, point it at Ollama, and keep your code at home.</p>
     <div class="lp-cta">
-      <a class="btn btn-primary btn-lg" href="{{ site.marketplace }}">Install LocalPilot</a>
+      <a class="btn btn-primary btn-lg" href="{{ site.marketplace }}">Install for VS Code</a>
+      <a class="btn btn-lg" href="{{ site.vs_marketplace }}">Install for Visual Studio</a>
       <a class="btn btn-lg" href="{{ '/docs/getting-started/' | relative_url }}">Read the docs</a>
     </div>
   </div>

@@ -7,6 +7,8 @@ keywords: agent client protocol, ACP agent, Zed external agent, JetBrains ACP, N
 
 `localpilot --acp` runs the LocalPilot agent as an [Agent Client Protocol](https://agentclientprotocol.com) server: JSON-RPC over stdin and stdout, one message per line. Editors that speak ACP start it as a subprocess and show the conversation, tool calls, plans and approval prompts in their own UI. The agent is the same one as in VS Code and the terminal: same tools, skills, rules, memory, MCP servers and providers.
 
+The [Visual Studio extension](visual-studio.md) uses this same server: it bundles the CLI and starts `localpilot --acp` itself, so the steps below are only for other editors.
+
 You need the `localpilot` command on your PATH (**LocalPilot: Install 'localpilot' CLI in PATH** in VS Code). Settings come from the same places as for the CLI (see [Terminal & CLI](terminal-and-cli.md#settings)).
 
 ## Zed
@@ -71,7 +73,7 @@ CodeCompanion.nvim and other ACP clients work the same way: point them at `local
 
 ### LocalPilot extensions
 
-The agent also serves a few extension methods (ACP reserves names starting with `_`). Clients can check for them in `agentCapabilities._meta.localpilot.methods` in the `initialize` result:
+The agent also serves a few extension methods (ACP reserves names starting with `_`). Clients can check for them in `agentCapabilities._meta.localpilot.methods` in the `initialize` result (the list holds only the methods this build serves), and `_meta.localpilot.slashCommands: true` says the agent advertises and runs slash commands as described above:
 
 | Method | Params | Result |
 |---|---|---|
@@ -85,7 +87,7 @@ Settings and management (used by the Visual Studio extension's **LocalPilot Sett
 | Methods | What they do |
 |---|---|
 | `_localpilot/manage/info`, `_localpilot/manage/dashboard` (`days`) | Version, Node.js, config, log and secret-store paths; usage totals from the local telemetry store (runs, tokens, cost, tool calls, top models) |
-| `_localpilot/providers/list` (`probe`), `/presets`, `/add` (`target`, `id`, `key`), `/test` (`id`), `/setKey` (`id`, `key` or `remove`), `/setEnabled` (`id`, `enabled`), `/remove` (`id`) | Providers with key state and reachability, and `localpilot providers …` |
+| `_localpilot/providers/list` (`probe`), `/presets`, `/add` (`target`, `id`, `key`, `name`), `/test` (`id`), `/setKey` (`id`, `key` or `remove`), `/setEnabled` (`id`, `enabled`), `/remove` (`id`) | Providers with key state and reachability, and `localpilot providers …` |
 | `_localpilot/models/list`, `/setDefault` (`id`), `/pull` (`model`, `target`), `/jobs`, `/cancel` (`jobId`), `/startOllama` | Models of every provider, the default model, and downloads with progress through the model manager |
 | `_localpilot/settings/get`, `/set` (`key`, `value`) | `defaultModel`, `approvals.*`, `approvals.dangerousAlwaysAsk`, `maxIterations`, `memoryEnabled`, `telemetry.enabled`, saved to `~/.localpilot/config.json` |
 | `_localpilot/mcp/list`, `/add` (`name`, `target`, `scope`), `/setEnabled`, `/remove` | `localpilot mcp …` |

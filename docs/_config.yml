@@ -1,11 +1,12 @@
 title: LocalPilot
 tagline: Local-first AI coding agent for VS Code
-description: LocalPilot is a free, open-source coding agent for VS Code that runs on local models from Ollama, LM Studio, llama.cpp, vLLM or colibri, and can install a model for you in one click. Add OpenAI, Claude, Gemini, OpenRouter, Groq and more with your own key when you want a cloud model. Agent mode, parallel agents, skills, subagents, screenshots and MCP, with no subscription or account, and no telemetry sent from the extension. A private, offline alternative to GitHub Copilot, Cursor and Claude Code.
+description: LocalPilot is a free, open-source coding agent for VS Code and Visual Studio that runs on local models from Ollama, LM Studio, llama.cpp, vLLM or colibri, and can install a model for you in one click. Add OpenAI, Claude, Gemini, OpenRouter, Groq and more with your own key when you want a cloud model. Agent mode, parallel agents, skills, subagents, screenshots and MCP, with no subscription or account, and no telemetry sent from the extension. A private, offline alternative to GitHub Copilot, Cursor and Claude Code.
 url: https://isathish.github.io
 baseurl: /localpilot
 repo: https://github.com/isathish/localpilot
 download: https://github.com/isathish/localpilot/releases/latest/download/localpilot.vsix
 marketplace: https://marketplace.visualstudio.com/items?itemName=localpilot.localpilot-agent
+vs_marketplace: https://marketplace.visualstudio.com/items?itemName=localpilot.localpilot-visualstudio
 openvsx: https://open-vsx.org/extension/localpilot/localpilot-agent
 extension_id: localpilot.localpilot-agent
 releases: https://github.com/isathish/localpilot/releases
@@ -39,7 +40,8 @@ keywords: >-
   AI agent VS Code extension, MCP VS Code, agentic coding, open source copilot,
   bring your own key VS Code, BYOK coding agent, Claude in VS Code, Anthropic API VS Code, OpenAI API VS Code agent,
   Gemini VS Code, OpenRouter VS Code, Groq VS Code, Mistral VS Code, DeepSeek VS Code, Azure OpenAI VS Code,
-  OmniRoute VS Code, LiteLLM VS Code, Ollama Cloud VS Code
+  OmniRoute VS Code, LiteLLM VS Code, Ollama Cloud VS Code, Visual Studio AI agent, Visual Studio 2026 AI,
+  Ollama Visual Studio, Copilot alternative for Visual Studio
 markdown: kramdown
 kramdown:
   input: GFM
@@ -122,6 +124,8 @@ guides:
     url: /guides/cloud-models-vscode/
   - title: OmniRoute & LiteLLM gateways
     url: /guides/omniroute-vscode/
+  - title: Visual Studio AI agent
+    url: /guides/visual-studio-ai-agent/
 # "Ask AI" buttons rendered by _includes/ask-ai.html. Each product opens with the prompt pre-filled via its public query parameter.
 # Gemini has no public prefill parameter in the Gemini app, so it uses Google AI Mode (udm=50), which is powered by Gemini.
 ask_ai:
@@ -197,6 +201,10 @@ topics:
     url: /docs/parallel-agents/
   - title: Open source Copilot
     url: /guides/github-copilot-alternative/
+  - title: Visual Studio AI agent
+    url: /guides/visual-studio-ai-agent/
+  - title: Copilot alternative for Visual Studio
+    url: /guides/visual-studio-ai-agent/
   - title: Skills & subagents
     url: /docs/skills-and-agents/
   - title: Screenshots & vision models

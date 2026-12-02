@@ -6,6 +6,8 @@ permalink: /docs/getting-started/
 
 These steps take you from nothing installed to your first accepted edit. You need VS Code 1.104 or later.
 
+Using Visual Studio? LocalPilot has an extension for Visual Studio 2022 version 17.14 and later, and Visual Studio 2026, on the [Visual Studio Marketplace]({{ site.vs_marketplace }}). Its setup is on the [Visual Studio]({{ '/docs/visual-studio/' | relative_url }}) page; the hardware and model advice below applies to it too.
+
 ## What your machine can run
 
 LocalPilot runs models on your own hardware, so your RAM and GPU decide which models are practical. It works out a model budget from your hardware:

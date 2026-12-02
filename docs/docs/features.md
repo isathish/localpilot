@@ -28,6 +28,7 @@ LocalPilot is a coding agent for VS Code. It reads your project, edits files, ru
   - Together, Fireworks, Cerebras, Hugging Face, NVIDIA NIM, Moonshot, Alibaba Qwen, Azure OpenAI and Ollama Cloud
 
   Claude uses its native API, with tool use, thinking and prompt caching. See [Cloud models]({{ '/guides/cloud-models-vscode/' | relative_url }}).
+- **Azure OpenAI lists your deployments.** The model picker shows the resource's deployments, each with the context window, vision support and prices of the model behind it. Claude deployments on Azure go through Anthropic's Messages API on the same resource. See [Azure OpenAI and Claude on Azure]({{ '/docs/models/' | relative_url }}#azure-openai-and-claude-on-azure).
 - **Gateways.** OmniRoute and LiteLLM run on your machine and forward to many cloud providers. They are treated as cloud. See [OmniRoute & LiteLLM]({{ '/guides/omniroute-vscode/' | relative_url }}).
 - **Keys stay out of settings.json.** A pasted key goes to LocalPilot's encrypted secret store (AES-256-GCM, unlocked by your OS keychain, shared with the CLI), and settings hold only `${secret:<id>}`. A key in an environment variable is copied in once. The provider card says when a key is missing, never what it is.
 - **Local first, cloud when you choose.** Cloud models are marked **cloud** everywhere. Auto, subagents, images and ghost text prefer local models and use a cloud model only when nothing local fits, or when you pick it.
@@ -42,6 +43,9 @@ LocalPilot is a coding agent for VS Code. It reads your project, edits files, ru
   - Cloud rate limits are waited out as long as the provider asks.
   - Parameters a model rejects are adjusted, and the fix is remembered.
   - A rejected key or an exhausted quota is reported at once, with where to fix it.
+  - One failure, one card: what happened, the next step, **Retry** and the fix that fits (**Pick another model**, **Start Ollama**, **Check provider**, **Set API key**), with the provider's own error under **Details**. Each button acts.
+  - *The provider rejected the request* (a model, deployment or API it does not accept) is told apart from *the model server is unavailable*, and a model that is not on its server says so and points to installing it. See [Troubleshooting]({{ '/docs/troubleshooting/' | relative_url }}).
+  - When the model keeps failing mid-turn, the turn continues once on the first usable `localpilot.routing.fallbackModels` entry.
 
 See [Models & providers]({{ '/docs/models/' | relative_url }}).
 
@@ -81,6 +85,9 @@ See [Models & providers]({{ '/docs/models/' | relative_url }}).
 - **Prompt library.** Keep the prompts you reuse. Write one in the message box and choose ⋯ → **Save as prompt…** (or the bookmark on a message you sent), name it, and save it for this workspace (`.localpilot/commands/<name>.md`, shareable through git) or just for you (`~/.localpilot/commands`). ⋯ → **Prompt library…** or `/prompts` lists them with search and a Workspace / You / Plugins filter; click one to insert it, or edit and delete it. Each saved prompt also runs as `/name`, and the welcome screen shows the first few.
 - **Marketplace.** Settings → **Marketplace** (or ⋯ → **Marketplace…**) searches skills, MCP servers, plugins and subagents together, shows where each comes from and whether it is installed, and installs it ([details]({{ '/docs/skills-and-agents/#marketplace' | relative_url }})).
 - **Slash commands.** `/help`, `/model`, `/mode`, `/compact` (or `/smol`), `/newtask` (continue in a new chat that starts from a summary of this one), `/deep-planning <task>` (investigate, ask, then write `implementation_plan.md`), `/team <task>` (split the work for background workers and the shared board), `/newrule` (or `/init`, write a project rule file in `.localpilot/rules/`), `/<skill-name> <task>`, `/clear`, `/skills`, `/agents`, `/commands`, `/prompts`, `/skill`, `/agent`, `/memory`, `/permissions`, `/hooks`, `/context`.
+- **Nothing scrolls sideways.** Text, paths, URLs, model ids and table cells wrap or shorten (the full value is in the tooltip) in the chat, Settings and the viewers. Code, terminal output, file lists and diffs wrap long lines by default; each block has a **Wrap** button to switch it off. In a narrow side bar answer tables become a card per row, and buttons show icons when space is short and labels when there is room.
+- **Appearance.** **Settings → Appearance** (or **Appearance…** in the chat's **⋯** menu) sets density (`comfortable` or `compact`), text size (`small`, `default` or `large`, code included) and motion (`system` or `reduced`), with a live sample. Changes apply at once. See [Configuration]({{ '/docs/configuration/' | relative_url }}).
+- **Usage and cost.** `/cost` (or `/usage`) shows the chat's totals: tokens with cache reads and writes, cost and where it came from, unpriced and estimated requests, reasoning tokens, per model, subagents and side requests. Each answer's footer shows what that turn used. A cloud model without a known price is shown as unpriced, never as free.
 - **The chat goes where you want it.** Primary or Secondary Side Bar, bottom Panel or an editor tab (**Move Chat To…**). It works the same in each, down to narrow widths.
 
 ![A finished agent turn: a step summary (read, searched, edited +6 −4, ran pytest), the answer with a list, inline code and a syntax-highlighted code block with Copy, Insert and Save actions]({{ '/assets/screenshots/chat-rendering.png' | relative_url }})
@@ -90,6 +97,7 @@ See [Models & providers]({{ '/docs/models/' | relative_url }}).
 - **Approvals.** Commands and deletes ask first by default, while edits and web access are allowed. Each action can be set to Always, Ask or Never, or use a preset: *Careful*, *Balanced* or *Autonomous*.
 - **Auto mode** (⚡ in the status bar). A small local model reviews actions that would ask for approval, and approves the ones that clearly serve your request inside the project. Pushes, `sudo`, recursive deletes, publishing and writes to secrets or `.git` always ask. The reviewer can only approve, never deny.
 - **Pause, steer, stop.** Pause after the current step, type a correction the agent reads when it resumes, or stop. Works for the whole run or a single subagent. While it runs, <kbd>Enter</kbd> adds your message to the run and <kbd>Alt+Enter</kbd> (**Send after this turn**) queues it for the next turn; a hint under the message box says so. A banner lists queued messages so you can cancel or edit them before they are sent.
+- **Spending limits.** `localpilot.budget.maxCostUsdPerRun`, `maxTokensPerRun` and `maxCostUsdPerChat` (CLI `--max-budget-usd`, `--max-tokens`) warn at 80% and stop the run at 100%.
 - **Permission rules and hooks.** Claude Code `settings.json` allow, ask and deny rules and hooks apply as written.
 - **Safe commands.** Destructive commands are detected. Stop and timeouts kill the whole process tree.
 - **Self-healing.** After each change the agent runs your build, type checks, tests and linters, reads what failed and fixes it, within a budget of attempts, before it reports the task as done. You can roll fix attempts back. See [Self-healing]({{ '/docs/self-healing/' | relative_url }}).
@@ -164,6 +172,8 @@ See [Parallel agents & change review]({{ '/docs/parallel-agents/' | relative_url
 - **Jupyter notebooks.** In a `.ipynb` notebook, the toolbar's **Generate Cell with LocalPilot** asks what to add and has the agent insert a cell after the selected one; each cell's title bar has **Explain Cell** (starts a chat) and **Improve Cell** (asks what to change, then replaces the cell). The agent edits cells with the `notebook_edit` tool (insert, replace or delete by cell number; asks like any edit), so it never rewrites the notebook JSON; it sees the cell's type, source, execution count and text outputs plus the two cells on either side. In the CLI, `notebook_edit` edits the `.ipynb` file directly.
 - A **[Markdown reader]({{ '/docs/viewers/' | relative_url }})** for long answers and the plans and reports the agent writes, with Mermaid diagrams, math, scroll sync with the source and an "Open With…" editor for any `.md` file.
 - **Agent terminal.** Commands run in a visible **LocalPilot Agent** terminal. Right-click any terminal for **Explain Terminal Output**, **Fix Failed Command** or **Add Terminal Output to Chat**.
+- **Visual Studio.** The same agent in Visual Studio 2022 version 17.14 and later, and Visual Studio 2026: a chat docked next to Solution Explorer (<kbd>Ctrl+\</kbd>, <kbd>Ctrl+L</kbd>), approval cards, edits through the editor with Undo and **Diff**, **Keep** and **Undo** per file, slash commands, **Apply** on code blocks, **Chats** with Rename and Delete, a setup bar that fixes common problems, and a **LocalPilot Settings** page. See [Visual Studio]({{ '/docs/visual-studio/' | relative_url }}).
+- **Zed, JetBrains and Neovim.** `localpilot --acp` serves the agent over the Agent Client Protocol, with approvals, slash commands and editor buffers. See [ACP]({{ '/docs/acp/' | relative_url }}).
 - **The `localpilot` CLI.** It is the same agent in any shell, with approvals, a REPL, isolation in a worktree, skills, `models` and `doctor`. `localpilot providers` adds and checks local and cloud providers and sets keys in the encrypted secret store it shares with VS Code; `localpilot secrets` manages that store. See [Terminal & CLI]({{ '/docs/terminal-and-cli/' | relative_url }}).
 
 ## 9. Measure, configure, extend
@@ -174,6 +184,7 @@ See [Parallel agents & change review]({{ '/docs/parallel-agents/' | relative_url
   - Configured providers grouped under Local and Cloud, with live status.
   - **Add a provider** by kind (On this machine, Cloud APIs, Gateways) or by search.
   - A **Get an API key** link for each cloud provider, and **Test connection** to list a provider's models.
+  - **Default model** picks from the discovered models (**Other…** for any id); Azure cards show **Deployments**; **Remove key** and **Remove provider** do what they say.
 - **VS Code platform.**
   - `@localpilot` in the built-in Chat view (`/agent`, `/ask`, `/plan`).
   - Your models in VS Code's language-model picker, with cloud ones labelled.

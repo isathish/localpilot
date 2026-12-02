@@ -354,7 +354,14 @@ Ways to give a key:
 | `${env:NAME}` | An environment variable, read when the key is used. Still works for providers set up this way, but Settings and `localpilot providers` show **Move into secret store**, which copies the value in once and replaces the reference. |
 | the key itself | settings.json, in plain text. Avoid this if you sync settings. |
 
+### Azure OpenAI and Claude on Azure
+
 Azure OpenAI uses the v1 endpoint, `https://<resource>.openai.azure.com/openai/v1`, and the key is sent as `api-key`. For a deployment-style URL (`…/openai/deployments/<name>`), set **Azure api-version** (`apiVersion`) and it is added to every request.
+
+- **Deployments are listed for you.** A chat request on Azure names a deployment, not a model, so LocalPilot lists the resource's deployments through the data-plane deployments list (`/openai/deployments`, which an API key can read) and shows them in the model picker. Only deployments that finished provisioning are listed. A resource that does not answer that call falls back to its `/models` listing. The list is skipped when the base URL already names one deployment or a **Model list URL** (`modelsUrl`) is set.
+- **Facts come from the model behind each deployment.** A deployment called `prod-chat` that runs `gpt-4o` gets `gpt-4o`'s context window, vision support and prices.
+- **Claude deployments work too.** Claude on Azure (Microsoft Foundry) does not answer the OpenAI chat API, so LocalPilot sends Claude deployments to Anthropic's Messages API on the same resource, `/anthropic/v1/messages`, with the same key. They are priced at Anthropic's rates.
+- **The Deployments field.** On an Azure provider card the **Models** field is labelled **Deployments**. It shows what was found; type deployment names there (comma-separated) only when none appear. **Test connection** counts the deployments, or says the resource listed none.
 
 ### Provider options
 
