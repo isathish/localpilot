@@ -4,6 +4,12 @@ All notable changes to LocalPilot are documented here. The format follows [Keep 
 
 ## Unreleased
 
+### Added
+- **Visual Studio: choose where the chat goes.** **Tools > Options > LocalPilot > Chat position and appearance** has **Chat position**: beside Solution Explorer (as before), right or left of the editor in a pane of its own, at the bottom with Output and Error List, an editor tab, or a floating window. **Window > Move LocalPilot Chat To** (also in **Extensions > LocalPilot**) and the chat toolbar's new **Move Chat** button move an open chat and save the choice; **Reset Chat Position** puts it back beside Solution Explorer. Visual Studio still remembers where you drag the window.
+- **Visual Studio: chat appearance.** The same page sets **Density**, **Text size** (Visual Studio's 90%, 100% or 111% environment font size, also in LocalPilot Settings), **Motion** (System follows Windows' animation setting, Reduced shows a still progress bar), **Chat font** and **Code font**, **Message width** (full, readable or narrow, centred), the welcome **Suggestions**, **Tool steps** (collapsed, expanded or hidden), a **Compact message box**, the **Accent colour** for your messages and **Rounded corners**. Changes apply to the open chat at once, and colours stay your theme's.
+- **SSMS: the same position and appearance options.** **Tools > Options > LocalPilot > Chat position and appearance** and **Window > Move LocalPilot Chat To** dock the chat, tab it with Output, make it a document tab or float it (SSMS moves its window frame directly), with **Reset Chat Position**. Density, text size, fonts, message width, tool steps, the message box, accent and corners apply when you click OK.
+- **Shared appearance settings.** Density, text size and motion are now `appearance.density`, `appearance.textSize` and `appearance.motion` in `~/.localpilot/config.json` for Visual Studio and SSMS: the agent's `_localpilot/settings/get` returns them and `_localpilot/settings/set` accepts VS Code's values. Each editor saves what you changed there since the agent last started and takes what changed elsewhere, including VS Code's `localpilot.appearance.*` user settings.
+
 ## 1.13.0 — 2026-12-02
 
 ### Added
