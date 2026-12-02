@@ -486,6 +486,32 @@ export function loadSettings(workspaceRoot?: string): void {
   }
   saved = { ...settings };
   Object.assign(settings, cliOverrides);
+  loadedStamp = fileStamp(CLI_SETTINGS_PATH);
+}
+
+/** Size and modification time of a file ('' when it is missing), to notice another process writing it. */
+function fileStamp(file: string): string {
+  try {
+    const st = fs.statSync(file);
+    return `${st.size}:${st.mtimeMs}`;
+  } catch {
+    return '';
+  }
+}
+let loadedStamp = '';
+
+/**
+ * Re-reads the settings when ~/.localpilot/config.json changed on disk since they were loaded (another Visual Studio
+ * window's agent, a terminal `localpilot` or VS Code wrote it), and tells the listeners, so a long-running agent
+ * (`--acp`) shows and uses what is saved now. Returns whether anything was reloaded.
+ */
+export function reloadSettingsIfChanged(): boolean {
+  if (fileStamp(CLI_SETTINGS_PATH) === loadedStamp) {
+    return false;
+  }
+  loadSettings(workspaceRoot);
+  configEmitter.fire({ affectsConfiguration: (s: string) => s === 'localpilot' || s.startsWith('localpilot.') });
+  return true;
 }
 
 /** The settings as the files set them, without this run's flags (an editor's settings page shows and edits these). */
@@ -521,10 +547,32 @@ export function readCliConfig(): Record<string, unknown> {
   return readJsonc(CLI_SETTINGS_PATH);
 }
 
+/**
+ * Writes ~/.localpilot/config.json through a temporary file and a rename, so another process reading it at the same
+ * moment (a second editor's agent, a terminal run) never sees half a file and marks it broken. Falls back to a plain
+ * write when the rename is refused (Windows, the file held open elsewhere).
+ */
+async function writeSettingsFile(cfg: Record<string, unknown>): Promise<void> {
+  await fsp.mkdir(path.dirname(CLI_SETTINGS_PATH), { recursive: true });
+  const text = JSON.stringify(cfg, null, 2) + '\n';
+  const tmp = `${CLI_SETTINGS_PATH}.${process.pid}.${Date.now()}.tmp`;
+  if (fs.lstatSync(CLI_SETTINGS_PATH, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    // A linked config (dotfiles repo): write through the link rather than replacing it with a file.
+    await fsp.writeFile(CLI_SETTINGS_PATH, text);
+    return;
+  }
+  try {
+    await fsp.writeFile(tmp, text);
+    await fsp.rename(tmp, CLI_SETTINGS_PATH);
+  } catch {
+    await fsp.rm(tmp, { force: true }).catch(() => undefined);
+    await fsp.writeFile(CLI_SETTINGS_PATH, text);
+  }
+}
+
 export async function writeCliConfig(cfg: Record<string, unknown>): Promise<void> {
   assertWritable(CLI_SETTINGS_PATH);
-  await fsp.mkdir(path.dirname(CLI_SETTINGS_PATH), { recursive: true });
-  await fsp.writeFile(CLI_SETTINGS_PATH, JSON.stringify(cfg, null, 2) + '\n');
+  await writeSettingsFile(cfg);
   loadSettings(workspaceRoot);
   configEmitter.fire({ affectsConfiguration: (s: string) => s === 'localpilot' || s.startsWith('localpilot.providers') });
 }
@@ -704,8 +752,7 @@ export const workspace = {
         } else {
           cfg[prefix + key] = value;
         }
-        await fsp.mkdir(path.dirname(CLI_SETTINGS_PATH), { recursive: true });
-        await fsp.writeFile(CLI_SETTINGS_PATH, JSON.stringify(cfg, null, 2) + '\n');
+        await writeSettingsFile(cfg);
         loadSettings(workspaceRoot);
         configEmitter.fire({ affectsConfiguration: (s: string) => s === 'localpilot' || `localpilot.${prefix}${key}`.startsWith(s) });
       },

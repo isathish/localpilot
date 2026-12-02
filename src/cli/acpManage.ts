@@ -2,10 +2,11 @@
 // Studio extension). Every method calls the CLI's own code (`providers`, `secrets`, `mcp`, `/settings`, the model
 // manager, telemetry, memory): nothing here re-implements what those commands do. Secret values are write-only: no
 // method returns one.
+import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { getConfig } from '../config';
-import { isCloudProvider, keyStatus } from '../providers/cloud';
+import { getConfig, setSkillEnabled } from '../config';
+import { isCloudProvider, isRemoteUrl, keyStatus } from '../providers/cloud';
 import { probeProvider } from '../providers/discovery';
 import { PROVIDER_PRESETS } from '../providers/presets';
 import type { ModelManager } from '../providers/modelManager';
@@ -16,10 +17,15 @@ import type { MemoryStore } from '../agent/memory';
 import type { WorkspaceContext } from '../context/workspaceContext';
 import type { TelemetrySummary } from '../telemetry/telemetry';
 import type { InstallTarget } from '../providers/catalog';
-import { getManagedPolicy, isManaged } from '../agent/managedPolicy';
+import { createGalleryRegistries, galleryInstallRef, GallerySource, isValidInstallRef } from '../providers/modelGallery';
+import type { RegistryCapability, RegistrySort, RegistryTag } from '../providers/ollamaRegistry';
+import type { SkillManager } from '../agent/skills';
+import { getManagedPolicy, isManaged, policyLocks } from '../agent/managedPolicy';
+import { signInMcpServer } from '../mcp/mcpManager';
+import { cliMcpOAuth } from './mcpOAuth';
 import { addProvider, configured, removeProvider, setProviderEnabled, setProviderKey, Style, testProviders } from './providers';
 import { cmdMcp, McpCmdOptions, parseMcpArgs } from './mcpCmd';
-import { CLI_SETTINGS_PATH, LOG_FILE, savedSettings } from './vscodeShim';
+import { CLI_SETTINGS_PATH, LOG_FILE, reloadSettingsIfChanged, savedSettings } from './vscodeShim';
 
 type Json = Record<string, unknown>;
 export type ManageHandler = (params: Json) => Promise<unknown>;
@@ -32,6 +38,8 @@ export interface ManageDeps {
   memory?: MemoryStore;
   workspace?: WorkspaceContext;
   models?: ModelManager;
+  /** Skills and subagents (the Skills & subagents section). */
+  skills?: SkillManager;
   /** The folder project-scoped things (`.mcp.json`) belong to. */
   cwd(): string;
   /** Plugin servers and trust for `mcp list` (as `localpilot mcp` passes them). */
@@ -48,7 +56,10 @@ async function run(fn: (out: (s: string) => void) => Promise<number>): Promise<{
   return { ok: code === 0, code, message: lines.join('\n').replace(/\u001b\[[0-9;]*m/g, '').trim() };
 }
 
-/** The settings the panel may change (others stay in config.json / VS Code settings). */
+/**
+ * The settings the panel may change (others stay in config.json / VS Code settings), with the values each accepts:
+ * the same as package.json declares (`maxIterations` is clamped to 5–500 when read, so other numbers are refused).
+ */
 export const MANAGED_SETTINGS: Record<string, (v: unknown) => boolean> = {
   defaultModel: (v) => typeof v === 'string',
   'approvals.terminal': (v) => ['always', 'safe', 'ask', 'never'].includes(String(v)),
@@ -57,10 +68,69 @@ export const MANAGED_SETTINGS: Record<string, (v: unknown) => boolean> = {
   'approvals.network': (v) => ['always', 'ask', 'never'].includes(String(v)),
   'approvals.mcp': (v) => ['always', 'ask', 'never'].includes(String(v)),
   'approvals.dangerousAlwaysAsk': (v) => typeof v === 'boolean',
-  maxIterations: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 1000,
-  memoryEnabled: (v) => typeof v === 'boolean',
+  maxIterations: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 5 && v <= 500,
+  'memory.enabled': (v) => typeof v === 'boolean',
   'telemetry.enabled': (v) => typeof v === 'boolean',
 };
+
+/** Names older clients sent for a setting (Visual Studio 1.x sent `memoryEnabled`, which nothing reads). */
+const SETTING_ALIASES: Record<string, string> = { memoryEnabled: 'memory.enabled' };
+
+/** Pure: the setting key a client's name stands for. */
+export function settingKey(name: string): string {
+  return SETTING_ALIASES[name] ?? name;
+}
+
+/** What the organization's policy decides for the panel's settings: locked keys and refused values, with the reason. */
+export interface SettingLocks {
+  locked: Record<string, string>;
+  disabledOptions: Record<string, string[]>;
+}
+
+/** Pure: why the policy refuses `value` for `key`, or undefined (VS Code's Settings page refuses the same). */
+export function policyRefusal(locks: SettingLocks | undefined, key: string, value: unknown): string | undefined {
+  if (!locks) {
+    return undefined;
+  }
+  if (locks.locked[key]) {
+    return `${key} is set by your organization: ${locks.locked[key]}`;
+  }
+  if (value !== null && value !== undefined && locks.disabledOptions[key]?.includes(String(value))) {
+    return `Your organization does not allow ${key} = ${String(value)}`;
+  }
+  return undefined;
+}
+
+function settingLocks(): SettingLocks | undefined {
+  const l = policyLocks(getManagedPolicy());
+  return l ? { locked: l.locked, disabledOptions: l.disabledOptions } : undefined;
+}
+
+/** Pure: the downloads a gallery tag offers, one per runtime that can install it (`qwen3:8b` for Ollama…). */
+export function galleryInstalls(source: GallerySource, tag: Pick<RegistryTag, 'model' | 'tag'>): { target: InstallTarget; ref: string }[] {
+  const out: { target: InstallTarget; ref: string }[] = [];
+  for (const target of ['ollama', 'docker', 'lmstudio'] as InstallTarget[]) {
+    const ref = galleryInstallRef(source, target, tag);
+    if (ref && isValidInstallRef(target, ref)) {
+      out.push({ target, ref });
+    }
+  }
+  return out;
+}
+
+const GALLERY_SOURCES: readonly GallerySource[] = ['ollama', 'docker', 'huggingface'];
+const GALLERY_CAPABILITIES = new Set(['tools', 'vision', 'thinking', 'embedding']);
+const GALLERY_SORTS = new Set(['popular', 'newest', 'name']);
+
+/** The provider a runtime's download refreshes (as VS Code's Settings page picks it). */
+function runtimeProvider(target: InstallTarget): string | undefined {
+  const providers = getConfig().providers;
+  return target === 'ollama'
+    ? providers.find((p) => p.type === 'ollama' && !isRemoteUrl(p.baseUrl))?.id
+    : target === 'docker'
+      ? providers.find((p) => /:12434\//.test(p.baseUrl) || p.id === 'docker')?.id
+      : providers.find((p) => /:1234\//.test(p.baseUrl) || p.id === 'lmstudio')?.id;
+}
 
 /** The settings the panel shows, as the CLI reads them (VS Code settings < config.json; editor flags excluded). */
 function settingsSnapshot(): Json {
@@ -68,6 +138,7 @@ function settingsSnapshot(): Json {
   // `--acp` overrides approvals for its own run (every action asks the editor); the page shows what is saved.
   const files = savedSettings();
   const saved = (key: string, fallback: unknown) => files[key] ?? fallback;
+  const locks = settingLocks();
   return {
     defaultModel: cfg.defaultModel,
     approvals: {
@@ -78,10 +149,13 @@ function settingsSnapshot(): Json {
       mcp: saved('approvals.mcp', 'always'),
     },
     dangerousAlwaysAsk: saved('approvals.dangerousAlwaysAsk', true) !== false,
-    maxIterations: saved('maxIterations', 40),
-    memoryEnabled: saved('memoryEnabled', cfg.memoryEnabled) !== false,
-    telemetryEnabled: saved('telemetry.enabled', true),
+    maxIterations: Math.max(5, Math.min(500, Math.floor(Number(saved('maxIterations', 40)) || 40))),
+    memoryEnabled: saved('memory.enabled', true) !== false,
+    telemetryEnabled: saved('telemetry.enabled', true) !== false,
     configFile: CLI_SETTINGS_PATH,
+    // Only the panel's keys: what the organization locks, and the values it refuses.
+    locked: Object.fromEntries(Object.entries(locks?.locked ?? {}).filter(([k]) => k in MANAGED_SETTINGS)),
+    disabledOptions: Object.fromEntries(Object.entries(locks?.disabledOptions ?? {}).filter(([k]) => k in MANAGED_SETTINGS)),
   };
 }
 
@@ -105,6 +179,7 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
     }
     return v.trim();
   };
+  const gallery = createGalleryRegistries();
   const mcpOpts = (p: Json, out: (s: string) => void): McpCmdOptions => ({ cwd: typeof p.cwd === 'string' && p.cwd ? p.cwd : d.cwd(), st: PLAIN, out, err: out, ...(d.mcp?.() ?? {}) });
   const methods: Record<string, ManageHandler> = {
     '_localpilot/manage/info': async () => ({
@@ -139,6 +214,7 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
     },
 
     '_localpilot/providers/list': async (p) => {
+      reloadSettingsIfChanged();
       const list = configured();
       const probes = p.probe === false ? new Map() : new Map((await Promise.all(list.filter((x) => x.enabled !== false).map((x) => probeProvider(x, true)))).map((r) => [r.id, r]));
       const org = getManagedPolicy();
@@ -175,6 +251,7 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
     '_localpilot/providers/remove': async (p) => run((out) => removeProvider(str(p, 'id'), PLAIN, out)),
 
     '_localpilot/models/list': async (p) => {
+      reloadSettingsIfChanged();
       const models = await d.providers.listModels(p.refresh === true);
       const def = getConfig().defaultModel;
       return { defaultModel: def, models: models.map((m) => ({ id: m.id, name: m.name, providerId: m.providerId, remote: !!m.remote, contextWindow: m.contextWindow, sizeBytes: m.sizeBytes ?? null, isDefault: m.id === def })) };
@@ -191,9 +268,40 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
       }
       const target = (['ollama', 'docker', 'lmstudio'].includes(String(p.target)) ? p.target : 'ollama') as InstallTarget;
       const model = str(p, 'model');
-      void d.models.pull(target, model).catch(() => undefined);
+      if (!isValidInstallRef(target, model)) {
+        throw Object.assign(new Error(`Not a valid ${target === 'lmstudio' ? 'LM Studio' : target === 'docker' ? 'Docker Model Runner' : 'Ollama'} model name: ${model}`), { code: -32602 });
+      }
+      // The job is registered before pull() first awaits, so it is in allJobs right away (a running duplicate is reused).
+      void d.models.pull(target, model, runtimeProvider(target)).catch(() => undefined);
       const job = d.models.allJobs.find((j) => j.kind === 'pull' && j.model === model);
       return { job: job ?? null };
+    },
+    // The model gallery: the Ollama library, Docker Hub's ai/ models and Hugging Face GGUF repositories.
+    '_localpilot/models/gallery': async (p) => {
+      const source = GALLERY_SOURCES.includes(p.source as GallerySource) ? (p.source as GallerySource) : 'ollama';
+      const q = typeof p.q === 'string' ? p.q.slice(0, 100) : '';
+      const capability = GALLERY_CAPABILITIES.has(String(p.capability)) ? (p.capability as RegistryCapability) : '';
+      const sort = GALLERY_SORTS.has(String(p.sort)) ? (p.sort as RegistrySort) : 'popular';
+      const page = Math.max(1, Math.min(50, Math.floor(Number(p.page) || 1)));
+      try {
+        const r = await gallery[source].search({ q, capability, sort, page });
+        return { source, q, page, hasMore: r.hasMore, models: r.models.map((m) => ({ name: m.name, description: m.description, capabilities: m.capabilities, sizes: m.sizes, pulls: m.pulls ?? null, cloud: m.cloud, url: m.url })) };
+      } catch (e) {
+        return { source, q, page, hasMore: false, models: [], error: `Could not search ${source === 'huggingface' ? 'Hugging Face' : source === 'docker' ? 'Docker Hub' : 'the Ollama library'}: ${e instanceof Error ? e.message : String(e)}` };
+      }
+    },
+    '_localpilot/models/galleryTags': async (p) => {
+      const source = GALLERY_SOURCES.includes(p.source as GallerySource) ? (p.source as GallerySource) : 'ollama';
+      const name = str(p, 'name');
+      try {
+        const r = await gallery[source].tags(name);
+        return {
+          source, name, description: r.description ?? null,
+          tags: r.tags.map((t) => ({ tag: t.tag, model: t.model, sizeGb: t.sizeGb ?? null, context: t.context ?? null, isLatest: t.isLatest, installs: galleryInstalls(source, t) })),
+        };
+      } catch (e) {
+        return { source, name, tags: [], error: e instanceof Error ? e.message : String(e) };
+      }
     },
     '_localpilot/models/jobs': async () => ({ jobs: d.models?.allJobs ?? [] }),
     '_localpilot/models/cancel': async (p) => {
@@ -208,9 +316,12 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
       return { ok: job.status === 'done', message: job.status === 'done' ? 'Ollama is running.' : job.error ?? job.detail };
     },
 
-    '_localpilot/settings/get': async () => settingsSnapshot(),
+    '_localpilot/settings/get': async () => {
+      reloadSettingsIfChanged();
+      return settingsSnapshot();
+    },
     '_localpilot/settings/set': async (p) => {
-      const key = str(p, 'key');
+      const key = settingKey(str(p, 'key'));
       const check = MANAGED_SETTINGS[key];
       if (!check) {
         throw Object.assign(new Error(`${key} cannot be changed here; edit ${CLI_SETTINGS_PATH}`), { code: -32602 });
@@ -218,7 +329,12 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
       if (p.value !== null && p.value !== undefined && !check(p.value)) {
         throw Object.assign(new Error(`Invalid value for ${key}: ${JSON.stringify(p.value)}`), { code: -32602 });
       }
-      // The same write as `/settings set`: ~/.localpilot/config.json (null removes the key).
+      const refused = policyRefusal(settingLocks(), key, p.value);
+      if (refused) {
+        throw Object.assign(new Error(refused), { code: -32602 });
+      }
+      // The same write as `/settings set`: ~/.localpilot/config.json (null removes the key). The write re-reads the
+      // file first, so a change another window or a terminal run saved meanwhile is kept.
       await vscode.workspace.getConfiguration('localpilot').update(key, p.value ?? undefined, vscode.ConfigurationTarget.Global);
       return settingsSnapshot();
     },
@@ -237,6 +353,23 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
     },
     '_localpilot/mcp/remove': async (p) => run((out) => cmdMcp(parseMcpArgs(['remove', str(p, 'name'), ...(p.scope === 'project' ? ['--scope', 'project'] : [])]), mcpOpts(p, out))),
     '_localpilot/mcp/setEnabled': async (p) => run((out) => cmdMcp(parseMcpArgs([p.enabled === true ? 'enable' : 'disable', str(p, 'name')]), mcpOpts(p, out))),
+    // Signs in to a remote server in the system browser (OAuth; tokens go to the secret store), as `localpilot mcp auth`.
+    '_localpilot/mcp/auth': async (p) => {
+      await secretStore();
+      const log = vscode.window.createOutputChannel('LocalPilot MCP sign-in', { log: true });
+      return run((out) => cmdMcp(parseMcpArgs(['auth', str(p, 'name')]), {
+        ...mcpOpts(p, out),
+        authenticate: async (name, cfg) => {
+          const oauth = cliMcpOAuth((m) => log.info(m));
+          try {
+            const r = await signInMcpServer(name, cfg, oauth, log, d.version);
+            return `${r.signedIn ? 'Signed in to' : 'Connected to'} "${name}": ${r.tools} tool${r.tools === 1 ? '' : 's'}`;
+          } finally {
+            oauth.dispose();
+          }
+        },
+      }));
+    },
 
     '_localpilot/secrets/list': async () => {
       const store = await secretStore();
@@ -290,6 +423,71 @@ export function manageMethods(d: ManageDeps): Record<string, ManageHandler> {
         throw Object.assign(new Error(`No memory note "${String(p.name)}"`), { code: -32602 });
       }
       return { ok: true };
+    },
+    // Creates or replaces a note (the user wrote it: never pruned as the agent's own).
+    '_localpilot/memory/save': async (p) => {
+      if (!d.memory) {
+        throw Object.assign(new Error('Memory is not available here.'), { code: -32601 });
+      }
+      const name = str(p, 'name');
+      const content = typeof p.content === 'string' ? p.content : '';
+      if (!content.trim()) {
+        throw Object.assign(new Error('A note needs some text.'), { code: -32602 });
+      }
+      const r = await d.memory.write(name, content, p.scope === 'global' ? 'global' : 'project', 'replace', 'user');
+      return { ok: true, message: `Saved ${path.basename(r.path)}.`, path: r.path };
+    },
+
+    '_localpilot/skills/list': async () => {
+      if (!d.skills) {
+        return { available: false, skills: [], agents: [] };
+      }
+      reloadSettingsIfChanged();
+      await d.skills.refresh();
+      return {
+        available: true,
+        skills: d.skills.allSkills
+          .map((x) => ({ name: x.name, description: x.description, source: x.source, disabled: !!x.disabled, alwaysEnabled: !!x.alwaysEnabled, path: x.path, removable: x.source !== 'builtin' && x.source !== 'managed' }))
+          .sort((a, b) => Number(a.disabled) - Number(b.disabled) || a.name.localeCompare(b.name)),
+        agents: d.skills.allAgents.map((a) => ({ name: a.name, description: a.description, source: a.source })).sort((a, b) => a.name.localeCompare(b.name)),
+      };
+    },
+    // The same switch as VS Code's Skills page: `skills.disabled` in config.json; the skill stays on disk.
+    '_localpilot/skills/setEnabled': async (p) => {
+      const skills = d.skills;
+      if (!skills) {
+        throw Object.assign(new Error('Skills are not available here.'), { code: -32601 });
+      }
+      const skill = skills.getSkill(str(p, 'name'));
+      if (!skill) {
+        throw Object.assign(new Error(`Unknown skill "${String(p.name)}"`), { code: -32602 });
+      }
+      const enabled = p.enabled === true;
+      if (!enabled && skill.alwaysEnabled) {
+        return { ok: false, message: `"${skill.name}" is always on: your organization requires it.` };
+      }
+      reloadSettingsIfChanged();
+      await setSkillEnabled(skill.name, enabled);
+      await skills.refresh();
+      return { ok: true, message: enabled ? `"${skill.name}" enabled.` : `"${skill.name}" disabled: the agent no longer sees it.` };
+    },
+    '_localpilot/skills/remove': async (p) => {
+      const skills = d.skills;
+      if (!skills) {
+        throw Object.assign(new Error('Skills are not available here.'), { code: -32601 });
+      }
+      const skill = skills.getSkill(str(p, 'name'));
+      if (!skill) {
+        throw Object.assign(new Error(`Unknown skill "${String(p.name)}"`), { code: -32602 });
+      }
+      if (skill.source === 'managed' || skill.source === 'builtin') {
+        return { ok: false, message: skill.source === 'managed' ? `"${skill.name}" is provided by your organization and cannot be deleted.` : 'Bundled skills cannot be deleted; disable them instead.' };
+      }
+      await fs.rm(skill.dir, { recursive: true, force: true });
+      reloadSettingsIfChanged();
+      await setSkillEnabled(skill.name, true);
+      await skills.refresh();
+      return { ok: true, message: `Deleted "${skill.name}" (${skill.dir}).` };
     },
   };
   return methods;
