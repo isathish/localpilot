@@ -31,6 +31,7 @@ namespace LocalPilot.Ssms;
 [ProvideToolWindow(typeof(ChatToolWindow), Style = VsDockStyle.Tabbed, Window = ToolWindowGuids.SolutionExplorer, Orientation = ToolWindowOrientation.Right)]
 [ProvideToolWindow(typeof(SettingsToolWindow), Style = VsDockStyle.MDI, MultiInstances = false)]
 [ProvideOptionPage(typeof(SsmsOptions), "LocalPilot", "General", 0, 0, true)]
+[ProvideOptionPage(typeof(SsmsAppearanceOptions), "LocalPilot", "Chat position and appearance", 0, 0, true)]
 [ProvideOptionPage(typeof(Sql.SqlOptions), "LocalPilot", "SQL", 0, 0, true)]
 [Guid(PackageIds.PackageGuidString)]
 public sealed class LocalPilotSsmsPackage : AsyncPackage, IChatHostServices, INativeHost
@@ -314,6 +315,10 @@ public sealed class LocalPilotSsmsPackage : AsyncPackage, IChatHostServices, INa
 
         // Status bar, LocalPilot toolbar, the approval InfoBar, Task Status Center, Error List (Native/SsmsNative.cs).
         this.native = await SsmsNative.CreateAsync(this, this, this.ViewModel.Host, commands, cancellationToken);
+
+        // Chat position and appearance: Window > Move LocalPilot Chat To, and the options page (Chat/SsmsChatLayout.cs).
+        SsmsChatLayout.Current = new SsmsChatLayout(this, (SsmsAppearanceOptions)this.GetDialogPage(typeof(SsmsAppearanceOptions)), () => this.ViewModel, this.Log);
+        SsmsChatLayout.Current.Register(commands, this.dte);
     }
 
     protected override void Dispose(bool disposing)

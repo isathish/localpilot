@@ -70,6 +70,7 @@
       <!-- Your message: a card in the tab colours. -->
       <DataTemplate DataType="{x:Type local:UserRowViewModel}">
         <Border Style="{StaticResource Card}" Margin="24,6,0,4" Background="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTabSelectedTabBrushKey}}"
+                BorderBrush="{DynamicResource LocalPilot.UserCardBorderBrush}"
                 AutomationProperties.Name="Your message">
           <TextBox Style="{StaticResource ReadOnlyText}" Text="{Binding Text, Mode=OneWay}"
                    Foreground="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowTabSelectedTextBrushKey}}" />
@@ -101,7 +102,7 @@
 
       <!-- A tool call: state icon, title, state word, Open, and its output collapsed. -->
       <DataTemplate DataType="{x:Type local:ToolRowViewModel}">
-        <StackPanel Margin="0,2" AutomationProperties.Name="{Binding AutomationName}">
+        <StackPanel Margin="0,2" AutomationProperties.Name="{Binding AutomationName}" Visibility="{DynamicResource LocalPilot.ToolStepVisibility}">
           <DockPanel>
             <imaging:CrispImage Moniker="{Binding Icon}" Width="16" Height="16" DockPanel.Dock="Left" Margin="0,0,6,0" VerticalAlignment="Center" />
             <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Command="{Binding OpenCommand}"
@@ -345,7 +346,7 @@
     <!-- 3. The conversation (following the newest content unless you scroll up), or the welcome screen while it is empty. -->
     <ScrollViewer x:Name="Scroller" Grid.Row="3" Style="{StaticResource Scroller}" Padding="10,0" ScrollChanged="OnScrollChanged"
                   Visibility="{Binding IsEmpty, Converter={StaticResource InvertedBoolToVisibility}}" AutomationProperties.Name="Conversation">
-      <ItemsControl ItemsSource="{Binding Rows}" Focusable="False" Margin="0,4" />
+      <ItemsControl ItemsSource="{Binding Rows}" Focusable="False" Margin="0,4" MaxWidth="{DynamicResource LocalPilot.MessageMaxWidth}" />
     </ScrollViewer>
     <Button Grid.Row="3" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" Padding="10,3" Click="OnJumpToLatest"
             Visibility="{Binding AwayFromLatest, Converter={StaticResource BoolToVisibility}}"
@@ -456,7 +457,7 @@
     </StackPanel>
 
     <!-- 5. Composer: context chips, slash commands, the prompt, add files or the query, mode, model, Send / Stop. -->
-    <Border Grid.Row="5" Margin="10,6,10,10" Padding="6" BorderThickness="1"
+    <Border Grid.Row="5" Margin="{DynamicResource LocalPilot.ComposerMargin}" Padding="6" BorderThickness="1" CornerRadius="{DynamicResource LocalPilot.CornerRadius}"
             BorderBrush="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}">
       <StackPanel>
         <WrapPanel>
@@ -531,7 +532,7 @@
         </Border>
         <Grid>
           <TextBox x:Name="Input" Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap"
-                   MinHeight="52" MaxHeight="200" VerticalScrollBarVisibility="Auto" Padding="4" PreviewKeyDown="OnInputKeyDown"
+                   MinHeight="{DynamicResource LocalPilot.ComposerMinHeight}" MaxHeight="200" VerticalScrollBarVisibility="Auto" Padding="4" PreviewKeyDown="OnInputKeyDown"
                    AutomationProperties.Name="Message to LocalPilot" AutomationProperties.HelpText="{Binding Placeholder}" ToolTip="{Binding Placeholder}">
             <TextBox.InputBindings>
               <!-- Only while the command list (or a picked command) shows; otherwise the keys keep their usual meaning. -->

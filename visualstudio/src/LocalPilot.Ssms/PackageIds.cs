@@ -37,4 +37,11 @@ internal static class PackageIds
     public const int ShowOutput = 0x0302;
     public const int WhatsNew = 0x0303;
     public const int OpenOptions = 0x0304;
+
+    // Window > Move LocalPilot Chat To (Chat/SsmsChatLayout.cs).
+    public const int MoveChatDocked = 0x0400;
+    public const int MoveChatBottom = 0x0401;
+    public const int MoveChatDocument = 0x0402;
+    public const int MoveChatFloating = 0x0403;
+    public const int ResetChatPosition = 0x0404;
 }

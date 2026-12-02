@@ -33,6 +33,13 @@
           <CommandName>LocalPilot</CommandName>
         </Strings>
       </Menu>
+      <!-- Window > Move LocalPilot Chat To. -->
+      <Menu guid="guidLocalPilotSsmsCmdSet" id="MoveChatMenu" priority="0x0200" type="Menu">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_WINDOW_LAYOUT" />
+        <Strings>
+          <ButtonText>Move LocalPilot Chat To</ButtonText>
+        </Strings>
+      </Menu>
     </Menus>
 
     <Groups>
@@ -79,6 +86,12 @@
       </Group>
       <Group guid="guidLocalPilotSsmsCmdSet" id="DocumentTabGroup" priority="0x0600">
         <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_EZDOCWINTAB" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" priority="0x0100">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatMenu" />
+      </Group>
+      <Group guid="guidLocalPilotSsmsCmdSet" id="ResetChatGroup" priority="0x0200">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatMenu" />
       </Group>
     </Groups>
 
@@ -264,6 +277,42 @@
           <LocCanonicalName>.LocalPilot.Options</LocCanonicalName>
         </Strings>
       </Button>
+      <!-- Window > Move LocalPilot Chat To. -->
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidMoveChatDocked" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" />
+        <Strings>
+          <ButtonText>Docked</ButtonText>
+          <LocCanonicalName>.Window.MoveLocalPilotChatDocked</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidMoveChatBottom" priority="0x0101" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" />
+        <Strings>
+          <ButtonText>Bottom, with Output</ButtonText>
+          <LocCanonicalName>.Window.MoveLocalPilotChatBottom</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidMoveChatDocument" priority="0x0102" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" />
+        <Strings>
+          <ButtonText>Document Tab</ButtonText>
+          <LocCanonicalName>.Window.MoveLocalPilotChatDocument</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidMoveChatFloating" priority="0x0103" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="MoveChatGroup" />
+        <Strings>
+          <ButtonText>Floating Window</ButtonText>
+          <LocCanonicalName>.Window.MoveLocalPilotChatFloating</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidLocalPilotSsmsCmdSet" id="cmdidResetChatPosition" priority="0x0100" type="Button">
+        <Parent guid="guidLocalPilotSsmsCmdSet" id="ResetChatGroup" />
+        <Strings>
+          <ButtonText>Reset Chat Position</ButtonText>
+          <LocCanonicalName>.Window.ResetLocalPilotChatPosition</LocCanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
 
@@ -327,6 +376,15 @@
       <IDSymbol name="cmdidExplainQuery" value="0x0101" />
       <IDSymbol name="cmdidAddQueryToChat" value="0x0102" />
       <IDSymbol name="cmdidShowChatTools" value="0x0103" />
+      <!-- Window > Move LocalPilot Chat To (Chat/SsmsChatLayout.cs): commands 0x0400, menu and groups 0x1300. -->
+      <IDSymbol name="MoveChatMenu" value="0x1300" />
+      <IDSymbol name="MoveChatGroup" value="0x1301" />
+      <IDSymbol name="ResetChatGroup" value="0x1302" />
+      <IDSymbol name="cmdidMoveChatDocked" value="0x0400" />
+      <IDSymbol name="cmdidMoveChatBottom" value="0x0401" />
+      <IDSymbol name="cmdidMoveChatDocument" value="0x0402" />
+      <IDSymbol name="cmdidMoveChatFloating" value="0x0403" />
+      <IDSymbol name="cmdidResetChatPosition" value="0x0404" />
       <!-- Native integration (PackageIds.cs): commands 0x0300, toolbar and groups 0x1200. -->
       <IDSymbol name="LocalPilotToolbar" value="0x1200" />
       <IDSymbol name="ToolbarStatusGroup" value="0x1201" />

@@ -90,7 +90,7 @@ Below the box are **Mode** (**Agent** reads, edits and runs commands; **Ask** gi
 
 **Chats** (top right) lists the chats of this folder, newest first, from the same store as the CLI and VS Code. Pick one to reopen it with its messages, **Rename** it, **Delete** it (after a confirmation), or choose **New chat**. The search box filters by title and, from two characters on, searches the messages too, showing the matching line. The star marks a favourite, listed first (VS Code shows it pinned), and **Export** saves the chat as a Markdown file and opens it. With an older LocalPilot CLI that cannot list chats, the list shows the chats started from Visual Studio in this folder, without Rename and Delete. Chats are saved like CLI sessions, so `localpilot -r` in the same folder and VS Code's history (marked **CLI**) list them too.
 
-The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot** and **LocalPilot Settings** (the gear). Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends), and every icon button has a name for screen readers.
+The window's toolbar has **New chat**, **Stop**, **Restart LocalPilot**, **Move Chat** and **LocalPilot Settings** (the gear). Everything works from the keyboard: <kbd>Tab</kbd> moves through the window, underlined letters are access keys (<kbd>Alt+S</kbd> sends), and every icon button has a name for screen readers.
 
 ## Approvals
 
@@ -228,6 +228,31 @@ Out-of-process extensions cannot set a command's canonical name, so Visual Studi
 
 Complete Here, Edit with LocalPilot and Generate Commit Message use the models of your LocalPilot settings: completions go to the completion model (`inlineCompletion.model`, else the smallest code model that fits your machine), the others to the default model. Because you run them yourself, one request at a time, Complete Here may use a cloud model when that is what routing picks; VS Code's gray text never does unless you choose one for it.
 
+### Chat position and appearance
+
+**Tools > Options > LocalPilot > Chat position and appearance** decides where the chat opens and how it looks. Changes apply to the open chat at once, and colours always come from your Visual Studio theme (Light, Dark, Blue and High Contrast).
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Chat position** | Beside Solution Explorer | Where the chat opens: **Beside Solution Explorer** (a tab in its group), **Right of the Editor** or **Left of the Editor** (a pane of its own), **Bottom, with Output and Error List**, **Editor Tab** or **Floating Window**. Changing it moves an open chat. |
+| **Density** | Comfortable | **Compact** tightens the space around messages, cards and the message box. Shared, see below. |
+| **Text size** | Default | **Small** and **Large** use Visual Studio's 90% and 111% environment font sizes, so they follow Tools > Options > Environment > Fonts and Colors. Applies to the chat and LocalPilot Settings. Shared. |
+| **Motion** | System | **System** animates the progress bar while LocalPilot writes, unless Windows has animations turned off; **Reduced** shows a still bar. Shared. |
+| **Chat font** | empty | A font family for the chat. Empty uses Visual Studio's environment font. |
+| **Code font** | Cascadia Mono, Consolas, Courier New | The font of code blocks and step output. Set it to your editor font to match the editor. |
+| **Message width** | Full | **Readable** (about 100 characters) and **Narrow** (about 75) centre the conversation, which helps when the chat is an editor tab. |
+| **Show suggestions on the welcome screen** | on | The **Try** list on an empty chat. |
+| **Tool steps** | Collapsed | **Expanded** shows each step's output, **Hidden** shows only answers, approvals and notices. |
+| **Compact message box** | off | The message box starts one line high. |
+| **Accent colour** | Subtle | **Accent** outlines your messages in the theme's accent colour. Pending approvals always use it. |
+| **Rounded corners** | off | Rounds messages, code blocks, approvals and the message box. |
+
+**Density**, **Text size** and **Motion** are LocalPilot's shared `appearance.density`, `appearance.textSize` and `appearance.motion` settings. The agent reads them as the CLI does: `~/.localpilot/config.json` first, then VS Code's `localpilot.appearance.*` user settings. Each time the agent starts, Visual Studio compares its values with the agent's: a value you changed in Visual Studio since the last start is saved to `config.json` (so SSMS and the CLI get it), and a value changed elsewhere is taken into Tools > Options. VS Code itself reads only its own settings, so a change made in Visual Studio does not reach VS Code, and once `config.json` has a value it wins over VS Code's for Visual Studio and SSMS. With a CLI older than this release, Visual Studio keeps its own values.
+
+**Moving the chat.** **Window > Move LocalPilot Chat To** (next to **Reset Window Layout**, and in the **Extensions > LocalPilot** menu) and the chat toolbar's **Move Chat** button move the chat to any of the positions above and save it as **Chat position**. **Reset Chat Position** puts it back beside Solution Explorer. You can still drag the window anywhere, and Visual Studio remembers where you leave it.
+
+How it works: the out-of-process VisualStudio.Extensibility API fixes a tool window's default position when the extension is built and has no call to dock or float a window that is open. Each position is therefore its own LocalPilot window (with the same chat inside), and moving the chat closes one and opens another. Visual Studio remembers where you drag each of them, so a position you dragged elsewhere earlier opens where you left it. **Window > Reset Window Layout** resets them all.
+
 Anything the page does not cover is in `%USERPROFILE%\.localpilot\config.json` (**Open settings file** in Advanced). The keys are listed in [Terminal & CLI](terminal-and-cli.md#settings). After a change that affects how the agent starts, press **Restart LocalPilot**.
 
 ## SQL Server Management Studio
@@ -328,6 +353,8 @@ What SSMS does not let LocalPilot do through a public API:
 - add items to **Object Explorer**'s right-click menu.
 
 Community extensions do these through SSMS's private assemblies (`SqlWorkbench.Interfaces`, `SQLEditors`), which Microsoft marks as unsupported and which change between SSMS versions.
+
+**Tools > Options > LocalPilot > Chat position and appearance** has **Chat position** (**Docked**, **Bottom, with the Output window**, **Document tab** or **Floating window**), the shared **Density**, **Text size** and **Motion** (kept in step with `~/.localpilot/config.json` as in Visual Studio), **Chat font**, **Code font**, **Message width**, **Tool steps** (shown or hidden), **Compact message box**, **Accent colour** and **Rounded corners**. **OK** applies them to the open chat. SSMS moves the chat's own window: **Window > Move LocalPilot Chat To** docks it, tabs it with Output, makes it a document tab or floats it, and **Reset Chat Position** docks it beside Solution Explorer again. SSMS remembers where you drag it. The SSMS chat has no animations, so **Motion** only matters for the other editors.
 
 **Tools > Options > LocalPilot > General** has **Node.js path**, **Extra CLI arguments** and **Default mode** (`agent`, `ask` or `plan`), with the same meaning as in Visual Studio, plus **Open edited files** (off by default, because in SSMS a `.sql` file opens in a new query window) and **Show the chat for approvals**. The agent works in the open solution's folder, or in `%USERPROFILE%\LocalPilot` when none is open, which is the usual case in SSMS. Providers, models, approvals and MCP servers are shared with the CLI, VS Code and Visual Studio through `~/.localpilot/config.json`, so a change on any of their Settings pages, or with `localpilot` in a terminal, applies here too. The agent's log is in **Output > LocalPilot**.
 

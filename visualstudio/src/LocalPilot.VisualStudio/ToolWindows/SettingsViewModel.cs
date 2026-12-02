@@ -104,6 +104,10 @@ internal sealed class SettingsViewModel : NotifyPropertyChangedObject
         ("advanced", "Advanced", "KnownMonikers.Settings"),
     ];
 
+    /// <summary>Text size and font of Tools > Options > LocalPilot > Chat position and appearance (SettingsControl.xaml binds Appearance.*).</summary>
+    [DataMember]
+    public AppearanceViewModel Appearance => this.service.Appearance;
+
     [DataMember]
     public ObservableList<SettingsSectionViewModel> Sections { get; } = new();
 

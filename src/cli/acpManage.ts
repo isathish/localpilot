@@ -71,6 +71,10 @@ export const MANAGED_SETTINGS: Record<string, (v: unknown) => boolean> = {
   maxIterations: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 5 && v <= 500,
   'memory.enabled': (v) => typeof v === 'boolean',
   'telemetry.enabled': (v) => typeof v === 'boolean',
+  // Shared with VS Code (localpilot.appearance.*), Visual Studio and SSMS: each editor shows the chat this way.
+  'appearance.density': (v) => ['comfortable', 'compact'].includes(String(v)),
+  'appearance.textSize': (v) => ['small', 'default', 'large'].includes(String(v)),
+  'appearance.motion': (v) => ['system', 'reduced'].includes(String(v)),
 };
 
 /** Names older clients sent for a setting (Visual Studio 1.x sent `memoryEnabled`, which nothing reads). */
@@ -152,6 +156,8 @@ function settingsSnapshot(): Json {
     maxIterations: Math.max(5, Math.min(500, Math.floor(Number(saved('maxIterations', 40)) || 40))),
     memoryEnabled: saved('memory.enabled', true) !== false,
     telemetryEnabled: saved('telemetry.enabled', true) !== false,
+    // The chat's look, shared by every editor (as getConfig() reads it: unknown values fall back to the defaults).
+    appearance: { ...cfg.appearance },
     configFile: CLI_SETTINGS_PATH,
     // Only the panel's keys: what the organization locks, and the values it refuses.
     locked: Object.fromEntries(Object.entries(locks?.locked ?? {}).filter(([k]) => k in MANAGED_SETTINGS)),

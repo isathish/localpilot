@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib"
                     xmlns:ui="clr-namespace:LocalPilot.Ssms.Ui"
                     xmlns:shell="clr-namespace:Microsoft.VisualStudio.Shell;assembly=Microsoft.VisualStudio.Shell.15.0"
                     xmlns:colors="clr-namespace:Microsoft.VisualStudio.PlatformUI;assembly=Microsoft.VisualStudio.Shell.15.0">
@@ -8,6 +9,16 @@
     as DynamicResources, so the chat and the Settings page follow SSMS's Light, Dark and Blue themes and switch with them
     at once. Shared by ChatControl.xaml and SettingsControl.xaml.
   -->
+  <!-- Defaults for the appearance resources (Tools > Options > LocalPilot > Chat position and appearance). The chat
+       window sets its own copies (Chat/ChatAppearanceResources.cs), which take precedence; other windows keep these. -->
+  <FontFamily x:Key="LocalPilot.CodeFontFamily">Cascadia Mono, Consolas, Courier New</FontFamily>
+  <CornerRadius x:Key="LocalPilot.CornerRadius">3</CornerRadius>
+  <Thickness x:Key="LocalPilot.CardPadding">8,6</Thickness>
+  <Thickness x:Key="LocalPilot.CardMargin">0,4</Thickness>
+  <Thickness x:Key="LocalPilot.ComposerMargin">10,6,10,10</Thickness>
+  <sys:Double x:Key="LocalPilot.ComposerMinHeight">52</sys:Double>
+  <sys:Double x:Key="LocalPilot.MessageMaxWidth">100000</sys:Double>
+  <Visibility x:Key="LocalPilot.ToolStepVisibility">Visible</Visibility>
   <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
   <ui:InvertedBoolToVisibility x:Key="InvertedBoolToVisibility" />
   <ui:EqualsToVisibility x:Key="SectionVisibility" />
@@ -82,16 +93,16 @@
   </Style>
 
   <Style x:Key="CodeText" TargetType="TextBox" BasedOn="{StaticResource ReadOnlyText}">
-    <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New" />
+    <Setter Property="FontFamily" Value="{DynamicResource LocalPilot.CodeFontFamily}" />
     <Setter Property="TextWrapping" Value="NoWrap" />
     <Setter Property="HorizontalScrollBarVisibility" Value="Auto" />
   </Style>
 
   <Style x:Key="Card" TargetType="Border">
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="3" />
-    <Setter Property="Padding" Value="8,6" />
-    <Setter Property="Margin" Value="0,4" />
+    <Setter Property="CornerRadius" Value="{DynamicResource LocalPilot.CornerRadius}" />
+    <Setter Property="Padding" Value="{DynamicResource LocalPilot.CardPadding}" />
+    <Setter Property="Margin" Value="{DynamicResource LocalPilot.CardMargin}" />
     <Setter Property="BorderBrush" Value="{DynamicResource {x:Static colors:EnvironmentColors.ToolWindowBorderBrushKey}}" />
   </Style>
 

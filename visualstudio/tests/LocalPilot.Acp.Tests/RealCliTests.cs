@@ -313,6 +313,16 @@ public sealed class RealCliTests : IAsyncLifetime
         await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "providers", ["value"] = "x" }));
         Assert.Equal(25, AgentSettings.Parse(await Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = "maxIterations", ["value"] = 25 })).MaxIterations);
 
+        // The shared chat appearance (VS Code's localpilot.appearance.*): defaults, then saved to config.json and read back.
+        Assert.Equal(SharedAppearance.Default, SharedAppearance.FromSettings(await Call(ManageMethods.SettingsGet)));
+        var look = SharedAppearance.FromSettings(await Call(ManageMethods.SettingsSet, AppearanceSync.SetRequest(AppearanceKeys.Density, "compact")));
+        Assert.Equal("compact", look?.Density);
+        await Call(ManageMethods.SettingsSet, AppearanceSync.SetRequest(AppearanceKeys.TextSize, "large"));
+        await Call(ManageMethods.SettingsSet, AppearanceSync.SetRequest(AppearanceKeys.Motion, "reduced"));
+        Assert.Equal(new SharedAppearance("compact", "large", "reduced"), SharedAppearance.FromSettings(await Call(ManageMethods.SettingsGet)));
+        Assert.Contains("\"appearance.density\": \"compact\"", await File.ReadAllTextAsync(settings.ConfigFile), StringComparison.Ordinal);
+        await Assert.ThrowsAsync<JsonRpcException>(() => Call(ManageMethods.SettingsSet, new JsonObject { ["key"] = AppearanceKeys.TextSize, ["value"] = "huge" }));
+
         // MCP servers in the user file: add, disable, enable, remove.
         var mcpAdd = ManageResult.Parse(await Call(ManageMethods.McpAdd, new JsonObject { ["name"] = "echo", ["target"] = "node -e \"process.stdin.resume()\"" }));
         Assert.True(mcpAdd.Ok, mcpAdd.Message);

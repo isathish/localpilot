@@ -84,6 +84,9 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
             vm.SetCurrentFile(this.Editors.CurrentFile);
             return vm;
         });
+
+        // Chat position and appearance (LocalPilotService.Layout.cs).
+        this.InitializeLayout();
     }
 
     public ChatViewModel ViewModel => this.viewModel.Value;
@@ -128,7 +131,7 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
     public Task ShowChatAsync(bool activate, CancellationToken cancellationToken)
     {
         this.ShowRequested = true;
-        return this.extensibility.Shell().ShowToolWindowAsync<ChatToolWindow>(activate, cancellationToken);
+        return this.ShowChatWindowAsync(activate, cancellationToken);
     }
 
     private async Task RevealForApprovalAsync()
@@ -1074,5 +1077,6 @@ internal sealed partial class LocalPilotService : System.IAsyncDisposable
         await this.disposed.CancelAsync();
         await this.host.DisposeAsync();
         this.log?.Dispose();
+        this.appearanceSubscription?.Dispose();
     }
 }
