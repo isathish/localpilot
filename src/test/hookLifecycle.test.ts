@@ -181,6 +181,35 @@ suite('Hooks in the agent loop: session start and resume, cancel and error, hook
       dispose();
     }
   });
+
+  test('Stop pressed while a PreToolUse hook runs: the tool never starts and the turn is stopped, not completed', async () => {
+    const { root, hooks } = await workspaceWith({ 'PreToolUse.sh': 'cat > /dev/null; sleep 5; exit 0' });
+    const ac = new AbortController();
+    const calling = provider(async function* () {
+      yield { type: 'tool_call', call: { id: 'c1', name: 'write_thing', arguments: '{}' } };
+      yield { type: 'done', finishReason: 'tool_calls' };
+    });
+    const ran: string[] = [];
+    const write: Tool = { approvalKind: 'write', definition: { name: 'write_thing', description: 'writes', parameters: { type: 'object', properties: {} } }, async execute() { ran.push('write'); return { content: 'written' }; } };
+    const { runner, dispose } = runnerWith(calling, hooks, [write]);
+    const events: AgentEvent[] = [];
+    const emit = (e: AgentEvent) => {
+      events.push(e);
+      if (e.type === 'hook' && (e.payload as HookRunInfo).event === 'PreToolUse' && (e.payload as HookRunInfo).status === 'running') {
+        setTimeout(() => ac.abort(), 50);
+      }
+    };
+    try {
+      await runner.run({ session: session(), userMessage: { role: 'user', content: 'Write it.' }, emit, signal: ac.signal, requestApproval: async () => true, unattended: true, workspaceRoot: root, maxIterations: 3 }).catch(() => '');
+      assert.deepStrictEqual(ran, [], 'the tool did not run after Stop');
+      const end = events.find((e) => e.type === 'tool_end')?.payload as { isError?: boolean } | undefined;
+      assert.strictEqual(end?.isError, true, 'the call has a not-run result');
+      const turnEnd = events.find((e) => e.type === 'turn_end')?.payload as { completed?: boolean } | undefined;
+      assert.ok(!turnEnd?.completed, JSON.stringify(turnEnd));
+    } finally {
+      dispose();
+    }
+  });
 });
 
 suite('Customize: a hook named .disabled never runs; the switch renames it on Windows', () => {
